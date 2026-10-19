@@ -20,9 +20,12 @@ hlyn is security software, and bugs hide in code only we have run. A kernel faci
 - **Say "environment", never "sandbox"**, in code, comments, docs, messages, tests and commits: "the agent's environment", "outside the environment", "confined" for the adjective. Exceptions, kept exact: `sandbox_init`, `sandbox-exec`, `(target same-sandbox)`, the macOS log sender `Sandbox`, other products' names (Docker Sandboxes, sandbox-runtime), URLs, verbatim quotes, and the PyPI search keyword in `pyproject.toml`.
 
 ## Code
-- **Follow what is there.** One way to do each thing: match the neighbouring module's naming, comment density and idiom before inventing a new one. A new subsystem gets its own module; no catch-all files.
+- **The proper fix, not the workaround.** If the right fix is bigger than the quick one, say so and do the right one; a workaround in a security tool becomes the hole.
+- **Follow what is there.** One way to do each thing: match the neighbouring module's naming, comment density and idiom before inventing a new one.
+- **Small modules.** New work goes in a module of its own, not onto the end of an already large file (`guard.py`, `jail.py`, `cli.py`); no catch-all files.
 - **Repeated work is a script.** A mechanical change (a rename, a migration, a check run by hand more than once) becomes a script or codemod in `tools/`, not a sequence of hand edits.
-- **The same mistake twice gets a check.** When a kind of mistake comes up a second time, or a bad pattern repeats in the code, fix it and also propose the check that would have stopped it: a lint rule, a type, a test, a script. Add it once the user agrees. A check in code beats another line in this file.
+- **Patterns are reported, not quietly swept.** A bad pattern or a workaround met along the way is fixed where the task needs it and listed at the end, so the user decides whether it needs a rule. The same mistake a second time comes with a proposed check that would have stopped it (a lint rule, a type, a test, a script), added once the user agrees. A check in code beats another line in this file.
+- **Find it before asking.** Before asking the user something, look for the answer in the code, the logs, the git history or by running it. Ask only for what is truly theirs: a decision, a credential, a machine.
 
 ## Checks before done
 Run what CI runs, and fix the code until it passes. A green test run is not enough: on 2026-10-19 the release stopped on lint that the tests never saw.
@@ -31,15 +34,19 @@ Run what CI runs, and fix the code until it passes. A green test run is not enou
 - **No silencing.** Don't add `noqa`, `type: ignore` or a ruff `ignore` to get past a check. Where a rule is truly wrong for one line, the line says why, as the existing ones do (`# noqa: BLE001 - whatever it was, this call is refused and the gate goes on`).
 
 ## Evidence
+- **A bug is reproduced first.** Reproduce it, fix it, then run the same reproduction and show it no longer fails. A report that might be the reporter's setup or data is first checked against current `main`.
 - **Done means shown running.** Run the real thing (CLI command, library call, the FINDINGS reproduction) and show its full output next to the test log. Code only read or unit-tested is not done; never claim "fixed" from reading code.
 - **Tests show behaviour, in full.** Run `pytest -vv -rA` (the config adds `-q`) and paste the output. Tests print what they observed: the confined program's output, the report text, the errno. A pass showing the wrong behaviour is a failure; a count of passes is not evidence.
-- **Triple-check every test, fuzz target and harness** before counting it. A weak test that passes is worse than none: it gets quoted as proof.
+- **Triple-check every test, fuzz target and harness** before counting it. A test checks behaviour, never restates the implementation. A weak test that passes is worse than none: it gets quoted as proof.
   1. It can fail: plant the bug in a copy, watch it fail, remove it, watch it pass (`tools/fuzzcheck.sh` does this for fuzz targets).
   2. Nothing passes vacuously: `all()` over a possibly empty list, a limit inputs never reach, a check the types already guarantee, a runner watching only one failure mode.
   3. It measures the real thing at real scale: exact values from the input, not a plausible range; long runs bounded in memory.
 - **A refusal has an allowed twin.** A test that shows something is refused also shows the same kind of action working when it is permitted (an unconfined run, or a grant that allows it). `tests/promises.py` maps every promise in `SECURITY.md` to its tests and its twin; `tests/test_promises.py` fails when one is missing. Add the entry in the same change as the promise.
 - **Where tests run:** Linux via `tools/linuxtest.sh -vv -rA` (Docker Desktop's VM; Docker must be running); macOS via `python3 -m pytest -vv -rA`; x86_64 Linux in CI.
 - **No user-global state.** Experiments touch only what they create (a test once locked the real login keychain).
+
+## Finishing
+End every task with three short lists, in plain words: what changed; how it was checked (the commands and what they showed); what was not checked, and why. Patterns met along the way (see Code) go last.
 
 ## Git
 - Commit locally as checkpoints; never push without asking.
