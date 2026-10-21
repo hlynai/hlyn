@@ -4,6 +4,13 @@ A kernel-enforced environment for AI agents: Landlock, seccomp and a user-notify
 - Code: `src/hlyn/` (OS layers in `core/`), `native/` (Rust), `tests/`, `tools/`.
 - Docs: `DESIGN-host-allowlisting.md` (the contract), `RESEARCH-…` (evidence behind decisions), `FINDINGS.md` (verified memory), `REMAINING.md` (what's left). All four are private maintainer notes, not in the public repository; the public threat model is in `README.md` and `SECURITY.md`.
 
+## First priority: robust and reliable
+Robust and reliable comes before everything else: before features, speed of delivery and deadlines. People trust hlyn to contain their agents and to keep a true record of what they did.
+- **Nothing is done until it's proven:** tests that can fail, real runs on every OS we support, fuzzing for every parser, and the evidence rules below. "It worked on my run" is not proof.
+- **Every failure is designed:** for each bad input, crash, missing kernel feature or broken file we know what happens, and a test shows it. Nothing fails open; nothing is lost silently.
+- **Say what is not proven.** Every "done" lists what wasn't checked and why; a gap is a task, not a footnote.
+- When reliability and anything else conflict, reliability wins, and the user is told what it costs.
+
 ## Battle-tested first
 hlyn is security software, and bugs hide in code only we have run. A kernel facility, standard or widely used library has been attacked and debugged by thousands; our own copy by nobody.
 - Before building anything non-trivial, search for a proven, maintained solution. For security code this is required.
