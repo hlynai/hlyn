@@ -13,7 +13,9 @@ hlyn is security software, and bugs hide in code only we have run. A kernel faci
 
 ## Product rules
 - One line (`hlyn.on()` / `hlyn run -- cmd`) gives a safe, working minimum with strict defaults; each extra need is one obvious argument.
-- Names are plain English, one word where possible: guessable from the name alone.
+- Two kinds of names:
+  - **Names people work with** (modules, commands, flags, fields, messages): plain English, one word where possible, guessable from the name alone.
+  - **Names that make the market** (the product, the category, a new behaviour we create, a problem we name): a word we own, never the market's stock phrases ("AI security platform", "copilot for…", "guardrails"). Before choosing one, write down: what new behaviour it creates, what people should call it, what problem it names, and the one sentence someone should repeat after hearing it. `hlyn` is owned; `seal`, `verify`, `--net-any` are plain.
 - Every message says what to do next: a refusal names the flag or field that changes the outcome.
 - Human output by default, `--json` on every command that prints data.
 - **Understood at a glance.** Anything a person reads (a screen, a report, an error, a prompt) is a table or short rows with a mark, never paragraphs; the answer first, detail after; examples from the person's own situation; nothing repeated that hasn't changed. Check the real output at 60 and 100 columns.
