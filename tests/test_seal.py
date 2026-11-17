@@ -233,6 +233,114 @@ def test_hlyn_run_seals_its_log_and_verify_finds_a_later_edit(tmp_path):
     assert bad.returncode == 1 and json.loads(bad.stdout)["state"] == "edited"
 
 
+def forge_last_seal(path, field, value) -> None:
+    """Set one field of the log's last seal line, as someone with write access to
+    the file could. `json.dumps` writes a lone surrogate as the `\\ud800` escape,
+    which `json.loads` turns back into one."""
+    lines = path.read_bytes().splitlines(keepends=True)
+    row = json.loads(lines[-1])
+    row[field] = value
+    lines[-1] = (json.dumps(row) + "\n").encode()
+    path.write_bytes(b"".join(lines))
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("prev", "\ud800"), ("sha256", "\ud800"),  # a lone surrogate: once a traceback (REMAINING #71)
+    ("prev", "A" * 64), ("sha256", "A" * 64),  # a hash in capitals: `seal` never writes one
+    ("sha256", "x"),
+])
+def test_a_seal_whose_hash_is_not_a_hex_digest_is_malformed_not_a_crash(tmp_path, field, value):
+    path = tmp_path / "log.jsonl"
+    make(path, runs=2)
+    before = show(path)  # its allowed twin: the same log, the seal as `seal` wrote it
+    assert before["state"] == "sealed" and before["intact"] == 2
+    forge_last_seal(path, field, value)
+    out = show(path)
+    at = path.read_bytes().rindex(b"\n", 0, -1) + 1
+    assert out["state"] == "edited" and not out["ok"] and out["intact"] == 1
+    assert out["problems"] == [f"seal 2 at byte {at} is malformed"]
+    assert out["last"] is None  # a malformed seal's text is never handed back to be printed
+    json.dumps(out, ensure_ascii=False).encode()  # every string in it can be printed
+
+
+@pytest.mark.parametrize("forged", [False, True])
+def test_a_malformed_last_seal_never_matches_the_anchor_you_kept(tmp_path, forged):
+    # The forger keeps the last seal's hash, the one you hold, and breaks only `prev`.
+    path = tmp_path / "log.jsonl"
+    last = make(path, runs=2)
+    if forged:
+        forge_last_seal(path, "prev", "\ud800")
+    out = show(path, anchor=last[:16])
+    if forged:
+        assert out["state"] == "edited"
+        assert out["problems"][-1].startswith("the last seal is not the one you kept")
+    else:  # the allowed twin: the untouched log ends in the seal you kept
+        assert out["ok"] and out["state"] == "sealed" and not out["problems"]
+
+
+@pytest.mark.parametrize("forged", [False, True])
+def test_a_run_sealing_after_a_forged_seal_still_seals_and_the_edit_still_shows(tmp_path, forged):
+    path = tmp_path / "log.jsonl"
+    make(path, runs=2)
+    if forged:  # once: every later seal raised UnicodeEncodeError, so no run's record was sealed again
+        forge_last_seal(path, "sha256", "\ud800")
+    fd = os.open(path, os.O_RDWR | os.O_APPEND)
+    try:
+        os.write(fd, b'{"t": 9, "kind": "deny", "what": "read", "target": "/later"}\n')
+        digest = seal.seal(fd)
+    finally:
+        os.close(fd)
+    print("sealed:", digest)
+    out = show(path)
+    assert len(digest) == 64 and out["seals"] == 3 and out["last"] == digest
+    if forged:
+        assert out["state"] == "edited" and "seal 2 at byte" in out["problems"][0]
+    else:  # the allowed twin: the same run after an untouched seal chains to it
+        assert out["state"] == "sealed" and out["intact"] == 3
+
+
+def test_a_seal_nested_deeper_than_the_json_parser_goes_is_malformed_not_a_crash(tmp_path):
+    # 2,000 levels in under 4 KB: Python 3.10 and 3.11 raise RecursionError
+    # parsing it, which once escaped both `verify` and the seal at a run's end.
+    path = tmp_path / "log.jsonl"
+    make(path, runs=1)
+    deep = '{"kind": "log-seal", "a": ' + "[" * 2000 + "]" * 2000 + "}\n"
+    assert len(deep) < 4096
+    with open(path, "a") as handle:
+        handle.write(deep)
+    print(sys.version)
+    out = show(path)
+    assert out["state"] == "edited" and out["last"] is None
+    assert out["problems"][0].startswith("seal 2 at byte") and out["problems"][0].endswith("is malformed")
+    fd = os.open(path, os.O_RDWR | os.O_APPEND)
+    try:
+        assert len(seal.seal(fd)) == 64
+    finally:
+        os.close(fd)
+    assert show(path)["state"] == "edited"
+
+
+@pytest.mark.parametrize("field", ["prev", "sha256"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_hlyn_log_verify_reports_a_malformed_seal_as_edited_without_a_traceback(tmp_path, field, as_json):
+    env = {**os.environ, "PYTHONPATH": SRC}
+    path = tmp_path / "log.jsonl"
+    make(path, runs=2)
+    verify = [sys.executable, "-m", "hlyn.cli", "log", "verify", str(path), *(["--json"] if as_json else [])]
+    good = subprocess.run(verify, capture_output=True, text=True, check=False, env=env)
+    print(good.stdout, good.stderr, "exit", good.returncode)
+    assert good.returncode == 0 and not good.stderr  # the allowed twin: the untouched log
+    forge_last_seal(path, field, "\ud800")
+    bad = subprocess.run(verify, capture_output=True, text=True, check=False, env=env)
+    print(bad.stdout, bad.stderr, "exit", bad.returncode)
+    assert bad.returncode == 1 and not bad.stderr
+    if as_json:
+        assert json.loads(bad.stdout)["state"] == "edited"
+    else:
+        assert bad.stdout.startswith("EDITED  1 of 2 seals match") and "is malformed" in bad.stdout
+        assert "keep it" not in bad.stdout  # no hash to keep from a malformed seal
+
+
 def test_verify_says_so_when_the_file_cannot_be_read(tmp_path):
     env = {**os.environ, "PYTHONPATH": SRC}
     done = subprocess.run([sys.executable, "-m", "hlyn.cli", "log", "verify", str(tmp_path / "none")],

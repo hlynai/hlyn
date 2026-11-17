@@ -35,6 +35,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import time
 from typing import Any
 
@@ -43,6 +44,7 @@ __all__ = ["KIND", "seal", "verify"]
 KIND = "log-seal"
 _CHUNK = 1 << 20
 _LINE = 4096  # a seal line is far shorter; anything longer is not one
+_HASH = re.compile(r"[0-9a-f]{64}")  # what `hexdigest()` writes, and nothing else
 
 
 def _lines(fd: int, size: int) -> list[tuple[int, int, bytes]]:
@@ -101,6 +103,11 @@ def _seals(fd: int, size: int) -> list[dict[str, Any]]:
             row = json.loads(text)
         except ValueError:
             continue
+        except RecursionError:
+            # Nested deeper than this Python's parser goes (3.10 and 3.11 stop
+            # near 1,000 levels; a 4 KB line holds 2,000). hlyn never writes
+            # such a line, so one that names a seal counts as a malformed seal.
+            row = {"kind": KIND}
         if isinstance(row, dict) and row.get("kind") == KIND:
             row["_at"], row["_end"] = start, end
             found.append(row)
@@ -108,10 +115,16 @@ def _seals(fd: int, size: int) -> list[dict[str, Any]]:
 
 
 def _fields(row: dict[str, Any]) -> bool:
+    """Whether a seal has the shape `seal` writes: whole, non-negative offsets,
+    `sha256` a hex digest and `prev` one or empty. Anything else is malformed,
+    and its text is never hashed or handed back: a lone surrogate there once
+    crashed `verify`, every later `seal` and the printed report."""
+    sha256, prev = row.get("sha256"), row.get("prev")
     return (isinstance(row.get("from"), int) and isinstance(row.get("bytes"), int)
-            and isinstance(row.get("sha256"), str) and isinstance(row.get("prev"), str)
             and not isinstance(row.get("from"), bool) and not isinstance(row.get("bytes"), bool)
-            and row["from"] >= 0 and row["bytes"] >= 0)
+            and row["from"] >= 0 and row["bytes"] >= 0
+            and isinstance(sha256, str) and _HASH.fullmatch(sha256) is not None
+            and isinstance(prev, str) and (prev == "" or _HASH.fullmatch(prev) is not None))
 
 
 def seal(fd: int) -> str:
@@ -182,13 +195,16 @@ def verify(path: str, anchor: str | None = None) -> dict[str, Any]:
                     good += 1
             covered, prev = end, row["sha256"]
         last = marks[-1] if marks else None
+        # The last seal's hash, only from a well-formed seal: a malformed one's text is
+        # not printed, and can't match an anchor.
+        kept = last["sha256"] if last and _fields(last) else None
         # Bytes no seal covers: after the last seal's own line, and any written between
         # what it covered and its line (a record that landed during sealing).
-        if last and _fields(last):
+        if last and kept is not None:
             loose = max(0, size - (last["from"] + last["bytes"]) - (last["_end"] - last["_at"]))
         else:
             loose = size - last["_end"] if last else size
-        if anchor and (not last or not str(last.get("sha256", "")).startswith(anchor.lower())):
+        if anchor and (kept is None or not kept.startswith(anchor.lower())):
             problems.append("the last seal is not the one you kept: the log was rewritten or cut short")
         if problems:
             state = "edited"
@@ -202,7 +218,7 @@ def verify(path: str, anchor: str | None = None) -> dict[str, Any]:
             "seals": len(marks),
             "intact": good,
             "after_last_seal": loose,
-            "last": last["sha256"] if last and isinstance(last.get("sha256"), str) else None,
+            "last": kept,
             "problems": problems,
         }
     finally:
