@@ -27,21 +27,23 @@ import select
 import shutil
 import tempfile
 from collections.abc import Mapping
+from typing import Any
 
 from ..policy import Policy
 from ..report import Denial
 
-__all__ = ["Listener", "find", "parse", "static"]
+__all__ = ["Listener", "find", "parse", "unheard"]
 
 NAME = "libhlyn_report.so"
 VAR = "HLYN_REPORT"  # must match native/report/src/send.rs
 ALL = "HLYN_REPORT_ALL"  # likewise: tell allowed calls too (hlyn watch)
 
-# Bounds on what one run will take from the pipe. A record is at most
-# PIPE_BUF bytes by construction; anything longer without a newline is not a
-# record and is thrown away.
+# A record is at most PIPE_BUF bytes, written at once (native/report line.rs
+# CAP), so a longer line is not one. The pipe is writable by the command, so
+# anything may arrive; what isn't a record is counted (`junk`), never allowed
+# to cost a real one (ares 2026-11-18, findings 9, 24, 29).
 LINE = 4096
-LINES = 100_000
+START = b"hlyn1\t"  # how a record starts; its fields can't hold a tab
 
 KINDS = frozenset({"read", "write", "exec", "net", "bind"})
 OP = re.compile(rb"^[a-z_0-9]{1,24}$")
@@ -64,31 +66,93 @@ def find() -> str | None:
     return None
 
 
-def static(path: str) -> bool:
-    """True if `path` is an ELF program with no dynamic loader.
+def unheard(path: str, depth: int = 0) -> str | None:
+    """Why the reporter can't hear the program at `path`, or None if it can.
 
-    Such a program never loads the reporter, so a run of one hears nothing --
-    which the report should say, rather than let silence read as "nothing was
-    blocked". Only the ELF header and program headers are read.
+    The reporter is a 64-bit library preloaded by the dynamic loader, and it
+    hears C library calls. So it never loads into a program with no loader
+    (statically linked) or a 32-bit one, and hears little of a Go program,
+    which makes most system calls itself. A script is the program its `#!`
+    line names, followed as the kernel does (4 levels). Said in the report so
+    silence never reads as "nothing was refused" (ares 2026-11-18, finding
+    36). Headers only are read; a small reader of our own, as hlyn has no
+    dependencies (`pyelftools` would be one, for a few dozen lines).
     """
     import struct
 
     try:
         with open(path, "rb") as fh:
-            head = fh.read(64)
-            if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2:  # 64-bit only
-                return False
+            head = fh.read(256)
+            if head[:2] == b"#!":
+                return _script(path, head, depth)
+            if head[:4] != b"\x7fELF" or len(head) < 52:
+                return None
+            if head[4] == 1:
+                return "a 32-bit program"
+            if head[4] != 2 or len(head) < 64:
+                return "a program hlyn could not read to check"
             order = "<" if head[5] == 1 else ">"
-            phoff, = struct.unpack_from(order + "Q", head, 32)
-            size, count = struct.unpack_from(order + "HH", head, 54)
-            if not 0 < count <= 128 or size < 4:
-                return False
+            phoff, shoff = struct.unpack_from(order + "QQ", head, 32)
+            phsize, phnum, shsize, shnum, shstr = struct.unpack_from(order + "HHHHH", head, 54)
+            if not 0 < phnum <= 4096 or phsize < 4:
+                return "a program hlyn could not read to check"
             fh.seek(phoff)
-            table = fh.read(size * count)
-    except OSError:
+            table = fh.read(phsize * phnum)
+            if len(table) < phsize * phnum:
+                return "a program hlyn could not read to check"
+            kinds = {struct.unpack_from(order + "I", table, i * phsize)[0] for i in range(phnum)}
+            if 3 not in kinds:  # PT_INTERP
+                return "statically linked"
+            if _go(fh, order, shoff, shsize, shnum, shstr):
+                return "a Go program, which makes its own system calls"
+    except PermissionError:
+        return "a program hlyn could not read to check"
+    except (OSError, struct.error):
+        return None
+    return None
+
+
+def _script(path: str, head: bytes, depth: int) -> str | None:
+    """`unheard` for the interpreter a `#!` line names (`env NAME` looked up)."""
+    if depth >= 4:
+        return None
+    words = head[2:].split(b"\n", 1)[0].decode("utf-8", "replace").split()
+    if not words:
+        return None
+    program = words[0]
+    if os.path.basename(program) == "env":
+        rest = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+        if not rest:
+            return None
+        program = shutil.which(rest[0]) or ""
+    if not program or not os.path.isabs(program):
+        return None
+    why = unheard(program, depth + 1)
+    if why is None:
+        return None
+    return why if why.startswith("run by ") else f"run by {program}, {why}"
+
+
+def _go(fh: Any, order: str, shoff: int, shsize: int, shnum: int, shstr: int) -> bool:
+    """Whether the ELF file has Go's build-info section (`.go.buildinfo`)."""
+    import struct
+
+    if not (0 < shnum <= 4096 and shsize >= 64 and shstr < shnum):
         return False
-    kinds = [struct.unpack_from(order + "I", table, i * size)[0] for i in range(len(table) // size)]
-    return 3 not in kinds  # PT_INTERP
+    fh.seek(shoff)
+    table = fh.read(shsize * shnum)
+    if len(table) < shsize * shnum:
+        return False
+    names_at, names_size = struct.unpack_from(order + "QQ", table, shstr * shsize + 24)
+    if names_size > 1 << 20:
+        return False
+    fh.seek(names_at)
+    names = fh.read(names_size)
+    for i in range(shnum):
+        start = struct.unpack_from(order + "I", table, i * shsize)[0]
+        if names[start:start + 14] == b".go.buildinfo\0":
+            return True
+    return False
 
 
 def _widen(value: tuple[str, ...] | bool, item: str) -> tuple[str, ...] | bool:
@@ -159,7 +223,7 @@ class Listener:
         self._r = -1
         self._w = -1
         self._rest = b""
-        self._lines = 0
+        self.junk = 0  # lines that weren't records, or held junk before one
         if self.lib is None:
             self.why = (
                 f"{NAME} was not found; build it with `cargo build --release` in native/report"
@@ -231,15 +295,32 @@ class Listener:
             data = self._rest + chunk
             *lines, self._rest = data.split(b"\n")
             if len(self._rest) > LINE:
-                self._rest = b""
+                # No record is this long; keep only what could start one.
+                self.junk += 1
+                at = self._rest.rfind(START)
+                self._rest = self._rest[at:] if at >= 0 and len(self._rest) - at <= LINE else b""
             for line in lines:
-                if self._lines >= LINES:
-                    continue  # keep draining so writers never stall
-                self._lines += 1
-                found = parse(line, self.uses)
+                found = self._record(line)
                 if found is not None:
                     out.append(found)
         return out
+
+    def _record(self, line: bytes) -> Denial | None:
+        """The record a line ends with. A record is one write, so anything in
+        front of it was written by someone else without a newline: junk the
+        command left to swallow the next real record. The record is the text
+        after the last `START`, which no field of one can hold."""
+        at = line.rfind(START)
+        if at < 0:
+            self.junk += 1
+            return None
+        if at > 0:
+            self.junk += 1
+            line = line[at:]
+        found = parse(line, self.uses) if len(line) < LINE else None
+        if found is None:
+            self.junk += 1
+        return found
 
     def finish(self) -> list[Denial]:
         """What is still in the pipe once the command has exited."""
@@ -250,6 +331,11 @@ class Listener:
             with contextlib.suppress(OSError):
                 select.select([self._r], [], [], 0.05)
             out.extend(self.read())
+        if self.junk and not self.why:
+            # Only hlyn's library writes records here; anything else came from
+            # the command itself, which could as well have written false ones.
+            self.why = (f"something in the command wrote {self.junk} line{'s' if self.junk != 1 else ''} "
+                        "to hlyn's report pipe, so some entries may be its own")
         return out
 
     def close(self) -> None:

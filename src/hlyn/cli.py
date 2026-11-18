@@ -1063,8 +1063,9 @@ def _deaf(ear: Any, cmd: list[str]) -> str | None:
     from .core import preload
 
     where = shutil.which(cmd[0])
-    if where and preload.static(where):
-        return f"{os.path.basename(cmd[0])} is statically linked, so hlyn cannot see inside it"
+    why = preload.unheard(where) if where else None
+    if why:
+        return f"{os.path.basename(cmd[0])} is {why}, so hlyn cannot see inside it"
     return None
 
 

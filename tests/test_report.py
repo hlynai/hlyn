@@ -321,10 +321,10 @@ def test_pythons_bytecode_cache_is_quiet_and_folded(tmp_path):
     assert "--write" not in text
 
 
-def test_a_static_program_is_recognised(tmp_path):
-    assert not preload.static(sys.executable)
-    assert not preload.static(__file__)
-    assert not preload.static(str(tmp_path / "missing"))
+def test_a_program_the_reporter_hears_is_not_called_unheard(tmp_path):
+    assert preload.unheard(sys.executable) is None
+    assert preload.unheard(__file__) is None
+    assert preload.unheard(str(tmp_path / "missing")) is None
 
 
 def test_relative_paths_are_not_guessed_at(tmp_path):
