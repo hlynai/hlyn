@@ -309,6 +309,28 @@ def tilde(path: str) -> str:
     return path
 
 
+def ansi_c(text: str) -> str:
+    """`text` as a shell `$'...'` string: printable, so a terminal shows it as
+    it is, and still typed back as exactly these bytes. A path is the agent's
+    to choose, escape sequences and newlines included; `shlex.quote` would pass
+    those to the terminal (ares 2026-11-18). Each byte of anything a terminal
+    could interpret is written `\\xHH`, which bash (3.2 on macOS too), zsh and
+    ksh all read; a byte that wasn't UTF-8 (`os.fsdecode`) is that byte again."""
+    out = []
+    for ch in text:
+        if ch in "\\'":
+            out.append("\\" + ch)
+        elif ch.isprintable():
+            out.append(ch)
+        else:
+            try:
+                raw = ch.encode("utf-8", "surrogateescape")
+            except UnicodeEncodeError:  # a lone surrogate no file name can hold
+                raw = ch.encode("utf-8", "surrogatepass")
+            out.extend(f"\\x{byte:02x}" for byte in raw)
+    return "$'" + "".join(out) + "'"
+
+
 def flag(name: str, value: str) -> str:
     """A flag as it would be typed, quoted if the shell needs it.
 
@@ -316,6 +338,8 @@ def flag(name: str, value: str) -> str:
     flag works whether or not the shell does.
     """
     shown = tilde(value)
+    if not shown.isprintable():
+        return f"{name} {ansi_c(shown)}"
     quoted = shlex.quote(shown)
     if quoted != shown and (
         shown == "~" or (shown.startswith("~/") and shlex.quote(shown[2:]) == shown[2:])

@@ -13,6 +13,7 @@ import json
 import os
 import signal
 import stat
+import subprocess
 import sys
 
 import pytest
@@ -961,6 +962,108 @@ def test_each_operation_maps_to_a_field(message, kind, target):
 )
 def test_only_this_runs_kernel_reports_are_believed(line):
     assert oslog.parse(line, TAG) is None
+
+
+def test_a_path_made_to_look_like_a_report_cannot_replace_the_real_one():
+    """The agent chooses the paths it tries. Measured on macOS 27 (2026-11-18):
+    `cat 'secret(9) deny(1) file-write-data /fake'` under a refusing profile
+    is reported verbatim, so a greedy match once read pid 9 and a write of
+    /fake instead of cat's read (ares 2026-11-18, finding 3)."""
+    real = "/private/tmp/w/secret(9) deny(1) file-write-data /fake"
+    found = oslog.parse(event(f"Sandbox: cat(60695) deny(1) file-read-data {real}\n{TAG}"), TAG)
+    print(found)
+    assert found == Denial("read", "/tmp/w/secret(9) deny(1) file-write-data /fake", "file-read-data",
+                           "cat", 60695, 1, "kernel")
+
+
+def test_a_path_with_a_newline_is_reported_and_shown_escaped(tmp_path):
+    """Measured on macOS 27: a refused path holding a newline arrives with the
+    newline inside the message, and was dropped (finding 6). Its allowed twin
+    is `test_a_seatbelt_report_parses`."""
+    message = f"Sandbox: cat(60694) deny(1) file-read-data /private/tmp/w/secret\nx\n{TAG}"
+    found = oslog.parse(event(message), TAG)
+    entry = book(tmp_path).add(found)
+    print(found, "\n", safe(entry.target))
+    assert found is not None
+    assert (found.op, found.pid, found.target) == ("file-read-data", 60694, "/tmp/w/secret\nx")
+    assert safe(entry.target) == "/tmp/w/secret\\x0ax"
+
+
+NAME = st.text(st.characters(blacklist_characters="(\n", blacklist_categories=("Cs",)),
+               min_size=1, max_size=20)
+OPS = st.sampled_from(["file-read-data", "file-write-create", "network-outbound"])
+
+
+@settings(max_examples=500, deadline=None)
+@given(NAME, st.integers(1, 99999), OPS, st.text(max_size=80).map(lambda tail: "/a" + tail))
+def test_any_path_leaves_the_kernels_fields_as_they_were(name, pid, op, target):
+    """Whatever the path holds (forged fields, newlines, the tag of another
+    run), the name, pid and operation are the kernel's, and the path comes
+    back whole."""
+    found = oslog.parse(event(f"Sandbox: {name}({pid}) deny(1) {op} {target}\n{TAG}"), TAG)
+    assert found is not None and (found.by, found.pid, found.op) == (name, pid, op)
+    if op != "network-outbound":
+        assert found.target == target
+
+
+SHELLS = [sh for sh in ("/bin/bash", "/bin/zsh", "/bin/sh") if os.access(sh, os.X_OK)]
+PATHS = st.lists(st.one_of(st.characters(blacklist_characters="\0/", blacklist_categories=("Cs",)),
+                           st.integers(0x80, 0xFF).map(lambda b: os.fsdecode(bytes([b])))),
+                 min_size=1, max_size=12).map(lambda cs: "/tmp/" + "".join(cs))
+
+
+@pytest.mark.parametrize("path", ["/tmp/a\nb", "/tmp/evil\x1b[2Jgone", "/tmp/c1\x85x",
+                                  "/tmp/bidi\u202eexe.txt", os.fsdecode(b"/tmp/raw\xff\xfe"),
+                                  "/tmp/it's", "/tmp/caf\u00e9 ok"])
+def test_a_suggested_flag_never_carries_terminal_codes_and_types_back_the_same_path(path):
+    """A refused path is the agent's to choose. Its flag was printed with
+    `shlex.quote`, which passes an escape sequence or a newline straight to
+    the terminal (reproduced 2026-11-18: `ESC [2J` cleared the screen). Each
+    shell must read the printed flag back as exactly the refused bytes; the
+    allowed twin is any ordinary path, printed as before."""
+    shown = flag("--read", path)
+    value = shown.split(" ", 1)[1]
+    print(repr(path), "->", shown)
+    assert shown.isprintable()
+    for sh in SHELLS:
+        got = subprocess.run([sh, "-c", f"printf %s {value}"], capture_output=True, check=True).stdout
+        assert got == os.fsencode(path), sh
+    assert flag("--read", "/tmp/plain dir") == "--read '/tmp/plain dir'"
+
+
+@settings(max_examples=150, deadline=None)
+@given(PATHS)
+def test_any_path_is_shown_printable_and_types_back_exactly(path):
+    value = flag("--read", path).split(" ", 1)[1]
+    assert value.isprintable()
+    got = subprocess.run([SHELLS[0], "-c", f"printf %s {value}"], capture_output=True, check=True).stdout
+    assert got == os.fsencode(path)
+
+
+def _marker(pid, text):
+    return json.dumps({"eventMessage": text, "processID": pid, "processImagePath": "/x/Python",
+                       "senderImagePath": "/usr/lib/system/libsystem_trace.dylib"})
+
+
+@pytest.mark.parametrize(("writer", "behind"), [("ours", False), ("agent", True), ("none", True)])
+def test_only_our_own_end_marker_says_the_log_caught_up(monkeypatch, writer, behind):
+    """The agent can write to the system log, and once a line merely
+    containing our marker ended the wait, so a forged one hid that the log fell
+    behind (finding 35). Ours, written by this process, still counts."""
+    ear = oslog.Listener()
+    ear.tag, ear.why, ear._mark = TAG, None, f"{TAG}-mark"
+    ear._stream = object()
+    text = f"{TAG}-mark end"
+    by = {"ours": os.getpid(), "agent": os.getpid() + 4242}
+    lines = [_marker(by[writer], text)] if writer in by else []
+    batches = [lines]
+    monkeypatch.setattr(ear, "_lines", lambda timeout: batches.pop(0) if batches and timeout > 0 else [])
+    monkeypatch.setattr(ear, "_say", lambda word: ear._writers.add(os.getpid()))
+    monkeypatch.setattr(ear, "_kill", lambda: None)
+    monkeypatch.setattr(oslog, "CAUGHT", 0.3)
+    ear.finish()
+    print(writer, "->", ear.why)
+    assert (ear.why == "the system log fell behind") is behind
 
 
 @settings(max_examples=1000, deadline=None)

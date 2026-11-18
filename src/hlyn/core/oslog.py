@@ -50,9 +50,15 @@ LOGGER = "/usr/bin/logger"
 READY = 3.0  # seconds to wait for the stream to prove it is connected
 CAUGHT = 2.0  # seconds to wait for it to catch up after the command exits
 
+# The kernel writes `Sandbox: NAME(PID) deny(N) OP TARGET`, and the agent picks
+# both NAME (any program it can run) and TARGET (any path it tries). So the
+# first `(PID) deny(N) OP` is the kernel's: text forged inside a path always
+# comes after it. A name made to look like one is a limit, said in FINDINGS.
+# A path may hold any character, a newline included (measured, macOS 27).
 LINE = re.compile(
-    r"^(?:(?P<times>\d+) duplicate reports? for )?Sandbox: (?P<name>.+)\((?P<pid>\d+)\) "
-    r"deny\(\d+\) (?P<op>\S+)(?: (?P<target>.*))?$"
+    r"(?:(?P<times>\d+) duplicate reports? for )?Sandbox: (?P<name>.+?)\((?P<pid>\d+)\) "
+    r"deny\(\d+\) (?P<op>\S+)(?: (?P<target>.*))?",
+    re.DOTALL,
 )
 ADDRESS = re.compile(r"^(?:remote|local):(?P<host>.*):(?P<port>\d+)$")
 
@@ -104,7 +110,7 @@ def parse(line: str, tag: str) -> Denial | None:
     body, _, last = message.rpartition("\n")
     if last != tag:
         return None
-    found = LINE.match(body)
+    found = LINE.fullmatch(body)
     if not found:
         return None
     op = found["op"]
@@ -142,6 +148,7 @@ class Listener:
         self._stream: subprocess.Popen[bytes] | None = None
         self._rest = b""
         self._held: list[Denial] = []
+        self._writers: set[int] = set()  # the processes that wrote our markers
         if not (os.access(LOG, os.X_OK) and os.access(LOGGER, os.X_OK)):
             self.why = "the system log tools are missing"
             self.tag = None
@@ -199,13 +206,15 @@ class Listener:
 
             syslog.syslog(syslog.LOG_NOTICE, text)
             syslog.closelog()  # nothing of ours left open for the command to inherit
+            self._writers.add(os.getpid())
         except Exception:  # noqa: BLE001 - fall back to the program that does the same
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(  # noqa: S603 - fixed program; the marker is our own hex
+                writer = subprocess.Popen(  # noqa: S603 - fixed program; the marker is our own hex
                     [LOGGER, text],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    timeout=2, check=False,
                 )
+                self._writers.add(writer.pid)  # its marker counts: we started it
+                writer.wait(timeout=2)
 
     def _wait(self, word: str, limit: float, again: bool) -> bool:
         """Reads until our marker `word` comes back, holding any refusals seen.
@@ -223,12 +232,24 @@ class Listener:
                 self._say(word)
                 next_say = time.monotonic() + 0.03
             for line in self._lines(0.01):
-                if want in line:
+                if self._ours(line, want):
                     return True
                 found = parse(line, self.tag or "")
                 if found is not None:
                     self._held.append(found)
         return False
+
+    def _ours(self, line: str, want: str) -> bool:
+        """Whether `line` is our marker, written by this process. The agent can
+        write to the system log too, and a marker it forged would end the wait
+        and hide that the stream fell behind (measured: the stream gives the
+        writer's `processID`: this process for `syslog`, `logger`'s for the fallback)."""
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return False
+        return (isinstance(event, dict) and event.get("eventMessage") == want
+                and event.get("processID") in self._writers)
 
     def _lines(self, timeout: float) -> list[str]:
         stream = self._stream
