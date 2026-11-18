@@ -605,7 +605,10 @@ class Proxy:
         `localhost:P` in the profile also matches those addresses), and so is
         one whose `[::1]` side is taken. IPv6 being off is not an error.
         """
-        return await self.adopt(bind(port, self._taken))
+        # Off the event loop: checking a port dials each of this machine's
+        # addresses with a 0.5 s timeout, up to 20 ports (finding 41).
+        bound = await asyncio.get_running_loop().run_in_executor(None, bind, port, self._taken)
+        return await self.adopt(bound)
 
     async def adopt(self, bound: Sequence[socket.socket]) -> int:
         """Serve on sockets already bound and listening, all on one port: the

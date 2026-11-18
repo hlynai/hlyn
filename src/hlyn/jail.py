@@ -114,7 +114,9 @@ def _tried(known: Mapping[str, object]) -> dict[str, object]:
         except Error as exc:
             return {"ok": False, "why": str(exc)[:300]}
         except Exception as exc:  # noqa: BLE001 - a probe reports, it does not raise
-            return {"ok": None, "why": f"not tried: {type(exc).__name__}: {exc}"[:300]}
+            # Tried, and the confined child failed in a way nobody planned for:
+            # enforcement is not shown, so it can't be said (finding 30).
+            return {"ok": False, "why": f"the confined test failed: {type(exc).__name__}: {exc}"[:300]}
     if seen.get("granted") != "read":
         return {"ok": False, "why": f"the confined test program could not read what it was granted ({seen})"}
     if seen.get("refused") == "read":

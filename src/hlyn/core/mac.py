@@ -4,8 +4,9 @@
 `sandbox_init` is the only real option here. Apple deprecated it in 10.8 and
 never replaced it for this use, while continuing to rely on it: it confines
 every Mac App Store app and Chrome's renderer. Deprecated is not the same as
-absent, so the backend verifies at import time that it still enforces rather
-than trusting the header.
+absent, so the backend never trusts the header: `ready()` says only that
+`sandbox_init` is there to call, and `hlyn probe` confines a throwaway child
+and checks what it can read (`jail._tried`) before saying it enforces.
 
 Two traps shape this file.
 
@@ -21,6 +22,7 @@ allowances below are the minimum that leaves a working interpreter.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import re
@@ -153,6 +155,26 @@ REFUSED: tuple[str, ...] = (
 )
 
 
+def refused() -> tuple[str, ...]:
+    """`REFUSED`, and the same container folders under this user's real home
+    when it isn't under /Users (a home moved to another volume): written
+    only for /Users, their other sockets were reachable there (ares
+    2026-11-18, finding 16). From both `HOME` and the account's own entry."""
+    import pwd
+
+    homes = {os.path.expanduser("~")}
+    with contextlib.suppress(KeyError, OSError):
+        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
+    more = []
+    for home in sorted(homes):
+        real = os.path.realpath(home) if home and home.startswith("/") else ""
+        if not real or real.startswith("/Users/") or '"' in real or "\\" in real:
+            continue  # /Users is covered; a quote or backslash can't go in the profile's regex
+        base = "^" + re.escape(real)
+        more += [base + r"/Library/Containers/com\.docker\.docker/", base + r"/\.(colima|orbstack|lima|rd)/"]
+    return (*REFUSED, *more)
+
+
 _lib: ctypes.CDLL | None = None
 
 
@@ -173,14 +195,20 @@ def lib() -> ctypes.CDLL:
         if not found:
             raise Unsupported("libSystem could not be found, so Seatbelt is unavailable.") from None
         _lib = ctypes.CDLL(found, use_errno=True)
-    _lib.sandbox_init.argtypes = [
-        ctypes.c_char_p,
-        ctypes.c_uint64,
-        ctypes.POINTER(ctypes.c_char_p),
-    ]
-    _lib.sandbox_init.restype = ctypes.c_int
-    _lib.sandbox_free_error.argtypes = [ctypes.c_char_p]
-    _lib.sandbox_free_error.restype = None
+    try:
+        _lib.sandbox_init.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_char_p),
+        ]
+        _lib.sandbox_init.restype = ctypes.c_int
+        _lib.sandbox_free_error.argtypes = [ctypes.c_char_p]
+        _lib.sandbox_free_error.restype = None
+    except AttributeError:
+        # A macOS without them: Seatbelt can't be applied, said as such
+        # rather than an AttributeError from `ready()` (finding 34).
+        _lib = None
+        raise Unsupported("libSystem has no sandbox_init here, so Seatbelt is unavailable.") from None
     return _lib
 
 
@@ -479,7 +507,7 @@ def hosts(policy: Policy, port: int, tag: str | None = None) -> list[str]:
         for item in where(writes, None, granted(policy)):
             out.append(f"(allow network-outbound (remote unix-socket {item}))")
     said = f" (with message {quote(tag)})" if tag else ""
-    for pattern in REFUSED:
+    for pattern in refused():
         out.append(f'(deny network-outbound{said} (remote unix-socket (regex #"{pattern}")))')
     return out
 
