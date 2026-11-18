@@ -2,7 +2,7 @@
 
 A kernel-enforced environment for AI agents: Landlock, seccomp and a user-notify gate on Linux; Seatbelt on macOS; a proxy that checks hostnames. Everything not allowed is refused, and a report names the flag that would allow it.
 - Code: `src/hlyn/` (OS layers in `core/`), `native/` (Rust), `tests/`, `tools/`.
-- Docs: `DESIGN-host-allowlisting.md` (the contract), `RESEARCH-…` (evidence behind decisions), `FINDINGS.md` (verified memory), `REMAINING.md` (what's left). All four are private maintainer notes, not in the public repository; the public threat model is in `README.md` and `SECURITY.md`.
+- Docs: `DESIGN-host-allowlisting.md` (the contract), `RESEARCH-…` (evidence behind decisions), `FINDINGS.md` (verified memory), `REMAINING.md` (detail behind older tasks), `backlog/` (every pending item, one task per file: `backlog task list --plain`). All of these are private maintainer notes, not in the public repository; the public threat model is in `README.md` and `SECURITY.md`.
 
 ## First priority: robust and reliable
 Robust and reliable comes before everything else: before features, speed of delivery and deadlines. People trust hlyn to contain their agents and to keep a true record of what they did.
