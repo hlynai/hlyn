@@ -45,6 +45,7 @@ KIND = "log-seal"
 _CHUNK = 1 << 20
 _LINE = 4096  # a seal line is far shorter; anything longer is not one
 _HASH = re.compile(r"[0-9a-f]{64}")  # what `hexdigest()` writes, and nothing else
+ANCHOR = 16  # hex digits an anchor needs at least: what `hlyn log verify` prints to keep
 
 
 def _lines(fd: int, size: int) -> list[tuple[int, int, bytes]]:
@@ -159,7 +160,11 @@ def verify(path: str, anchor: str | None = None) -> dict[str, Any]:
     """Check the log at `path`. Returns a dict with `ok`, `state` (`sealed`,
     `unsealed` or `edited`), the seals found, what is wrong, and the hash of the
     last seal. `anchor`, a prefix of the hash you kept, must match the last
-    seal."""
+    seal: at least `ANCHOR` hex digits, or `ValueError`. An empty one once
+    matched every hash, so the check passed unasked (ares 2026-11-18)."""
+    if anchor is not None and not re.fullmatch(f"[0-9a-fA-F]{{{ANCHOR},64}}", anchor):
+        raise ValueError(f"--anchor needs {ANCHOR} to 64 hex digits of the last seal's hash, as "
+                         f"`hlyn log verify` prints it; got {anchor!r}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC
     fd = os.open(path, flags)
     try:
@@ -204,7 +209,7 @@ def verify(path: str, anchor: str | None = None) -> dict[str, Any]:
             loose = max(0, size - (last["from"] + last["bytes"]) - (last["_end"] - last["_at"]))
         else:
             loose = size - last["_end"] if last else size
-        if anchor and (kept is None or not kept.startswith(anchor.lower())):
+        if anchor is not None and (kept is None or not kept.startswith(anchor.lower())):
             problems.append("the last seal is not the one you kept: the log was rewritten or cut short")
         if problems:
             state = "edited"

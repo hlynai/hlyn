@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from typing import Any, NoReturn
 
 from . import __version__, jail, spec
-from .error import Error
+from .error import Error, Invalid
 from .policy import Policy, plain, ports, preset, presets
 
 __all__ = ["build", "main"]
@@ -263,12 +263,20 @@ def _watch(cmd: list[str], as_json: bool) -> int:
     this run -- the command itself and any Python it spawns -- which is what
     makes the observation cover the whole tree rather than one process.
     """
+    import shutil
+    box = tempfile.mkdtemp(prefix="hlyn-watch-")
+    try:
+        return _watching(cmd, as_json, box)
+    finally:
+        shutil.rmtree(box, ignore_errors=True)  # its seed and what it recorded (finding 31)
+
+
+def _watching(cmd: list[str], as_json: bool, box: str) -> int:
+    """`_watch`, with its folder `box` made, and removed by the caller."""
     import subprocess
-    import tempfile
 
     from . import watch
 
-    box = tempfile.mkdtemp(prefix="hlyn-watch-")
     with open(os.path.join(box, "sitecustomize.py"), "w", encoding="utf-8") as fh:
         fh.write(SEED)
 
@@ -314,7 +322,8 @@ def _watch(cmd: list[str], as_json: bool) -> int:
         else:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 process.wait(0.2)
-    code = process.returncode
+    # Killed by a signal: 128 + N, as a shell and `hlyn run` say it (finding 31).
+    code = process.returncode if process.returncode >= 0 else 128 - process.returncode
     if ear is not None:
         uses.extend(ear.finish())
         ear.close()
@@ -436,15 +445,39 @@ def _toml(data: dict[str, object]) -> str:
         if isinstance(value, bool):
             out.append(f"{field} = {str(value).lower()}")
         elif isinstance(value, str):
-            out.append(f"{field} = {json.dumps(value)}")
+            out.append(f"{field} = {_toml_string(value)}")
         elif not value:
             out.append(f"{field} = []")
         elif isinstance(value, (list, tuple)):
-            items = ",\n".join(f"  {json.dumps(item)}" for item in value)
+            items = ",\n".join(f"  {_toml_string(item) if isinstance(item, str) else json.dumps(item)}"
+                                for item in value)
             out.append(f"{field} = [\n{items},\n]")
         else:
             out.append(f"{field} = {json.dumps(value)}")
     return "\n".join(out) + "\n"
+
+
+def _toml_string(text: str) -> str:
+    """A TOML basic string. `json.dumps` wrote a character past U+FFFF as a
+    surrogate pair, which TOML rejects (ares 2026-11-18, finding 26); TOML
+    takes it as it is. Anything a terminal would interpret is escaped
+    (`\\uXXXX`, valid TOML). A path holding bytes that aren't UTF-8 can't be
+    written in TOML at all, and says so rather than print a broken file."""
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF:
+            raise Invalid(f"{text.encode('utf-8', 'surrogateescape')!r} isn't UTF-8, so TOML can't hold it; "
+                          f"use --json")
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ch.isprintable():
+            out.append(ch)
+        elif code <= 0xFFFF:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(f"\\U{code:08x}")
+    return '"' + "".join(out) + '"'
 
 
 def _machine(out: dict[str, object]) -> str:
@@ -546,7 +579,9 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     """
     from . import report
 
-    ear = _listener(quiet)
+    # --no-report hides the list, but the log still gets every refusal heard
+    # (finding 40); only with no log at all is there nothing to listen for.
+    ear = _listener(quiet and plan.log is False)
     # The agent's own list of refusals (`report.Blocked`), in its scratch
     # folder, which is made here so this process knows where it is. Not with
     # --no-report: the person asked for no list, and the agent gets none.
@@ -678,6 +713,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         os.set_blocking(fd, False)
     old_wake = signal.set_wakeup_fd(wake_w)
     old_chld = signal.signal(signal.SIGCHLD, lambda *_: None)
+    restore: dict[signal.Signals, Any] = {}  # the handlers set below, to put back on the way out
     r = -1
     # With one thread, the gate can serve in the forked process rather than
     # start a fresh interpreter (gate.become's `fresh`, as `hlyn.run(fn)`
@@ -745,9 +781,19 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         # Ctrl-C reaches the child through the terminal; this process only
         # waits. A signal sent to this process by pid is passed on, so killing
         # hlyn kills the command it launched.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        reaped = False
+
+        def forward(num: int, _frame: object) -> None:
+            # Only while the command is ours: once reaped, its pid may be
+            # another process's (ares 2026-11-18, finding 11).
+            if not reaped:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, num)
+
+        restore[signal.SIGINT] = old_int
         for sig in (signal.SIGTERM, signal.SIGHUP):
-            signal.signal(sig, lambda num, _: os.kill(pid, num))
+            restore[sig] = signal.signal(sig, forward)
 
         _log(plan)
         failed = False
@@ -777,6 +823,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 os.kill(os.getpid(), signal.SIGSTOP)
                 os.kill(pid, signal.SIGCONT)
             elif done:
+                reaped = True
                 status = found
         for denial in ear.finish():
             _file(book, denial)
@@ -792,6 +839,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             os.close(heard)
         signal.set_wakeup_fd(old_wake)
         signal.signal(signal.SIGCHLD, old_chld)
+        for sig, handler in restore.items():
+            signal.signal(sig, handler)
         for fd in (wake_r, wake_w):
             os.close(fd)
 
@@ -1155,6 +1204,9 @@ def _verify(args: argparse.Namespace) -> int:
 
     try:
         out = seal.verify(args.file, args.anchor)
+    except ValueError as exc:  # an anchor that can't be a kept hash
+        print(f"hlyn: {exc}", file=sys.stderr)
+        return 2
     except OSError as exc:
         print(f"hlyn: can't read {args.file}: {exc.strerror or exc}", file=sys.stderr)
         return 2
@@ -1241,6 +1293,8 @@ def _run(argv: Sequence[str] | None = None) -> int:
             "net": plain(p.net),
             "env": "all" if p.env is True else sorted(p.keep().keys()),
             "tmp": p.tmp,
+            "log": p.log,  # where the record goes: true for stderr, false for none, or a file
+            "shm": p.shm,
         }
         if p.hosts():
             # 4.7: where the agent's traffic goes, and what points it there.
