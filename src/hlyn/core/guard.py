@@ -1420,18 +1420,21 @@ class Reporter:
       distinct refusal goes at once; repeats are counted and sent as one
       line with a `count` now and then, and when the gate finishes.
 
-    It never blocks the gate: a line that can't be written now waits in a
-    short queue, and past that is dropped and counted. Distinct refusals sent
-    to the report are capped (`LIMIT`); past the cap they are counted, not
-    kept, and still logged (the log's own cap, `log.LIMIT`, bounds what it
-    remembers). So a flood of
-    connects to distinct addresses (matrix row 28) costs the gate a fixed
-    amount of memory, and the connects it answers keep their pace.
+    It never blocks the gate and never raises (`Guard._event` would drop the
+    refusal unseen): a line that can't be written now waits in a short queue,
+    and past that is dropped and counted, in refusals, not lines. Distinct
+    refusals sent to the report are capped (`LIMIT`); every refusal of one
+    not kept is counted in `more`, and still logged (the log's own cap,
+    `log.LIMIT`, bounds what it remembers). So a flood of connects to
+    distinct addresses (matrix row 28) costs the gate a fixed amount of
+    memory, and the connects it answers keep their pace. Whatever is lost is
+    said in the final `more` line, which may wait a moment for room (`LAST`).
     """
 
     LIMIT = 1000  # distinct refusals kept, as report.LIMIT
     QUEUE = 256  # log lines waiting for a writable log
     EVERY = 0.5  # seconds between sending repeat counts
+    LAST = 1.0  # seconds the final `more` line may wait for room in the pipe
 
     def __init__(self, log: int | None = None, events: int | None = None) -> None:
         import collections
@@ -1441,17 +1444,26 @@ class Reporter:
         self.seen: dict[str, int] = {}  # log.line's repeat tally
         self.counts: dict[tuple[str, str], int] = {}  # sent to the report so far
         self.owed: dict[tuple[str, str], dict[str, object]] = {}  # repeats not yet sent
-        self.more = 0  # distinct refusals past LIMIT
-        self.dropped = 0  # report lines that found no room in the pipe
-        self.unlogged = 0  # log lines that found no room in the queue
+        self.more = 0  # refusals of a kind not kept, past LIMIT (every one, as the report says)
+        self.dropped = 0  # refusals whose report line found no room in the pipe
+        self.unlogged = 0  # refusals whose log line couldn't be written
         self.queue: collections.deque[bytes] = collections.deque()
-        self.names: dict[int, str] = {}
+        self.logging = log is not None  # a log was asked for, even after it failed
         self.sent = time.monotonic()
         if events is not None:
             with contextlib.suppress(OSError):
                 os.set_blocking(events, False)
 
     def __call__(self, event: dict[str, object]) -> None:
+        try:
+            self._take(event)
+        except Exception:  # noqa: BLE001 - whatever it was, this refusal is counted as lost, never dropped unseen
+            self.dropped += 1
+            if self.logging:
+                self.unlogged += 1
+        self.flush()
+
+    def _take(self, event: dict[str, object]) -> None:
         pid = event.pop("pid", None)
         by = self._name(pid) if isinstance(pid, int) else ""
         key = (str(event.get("why")), str(event.get("target")))
@@ -1477,37 +1489,74 @@ class Reporter:
                     self.unlogged += 1
                 else:
                     self.queue.append((text + "\n").encode())
-        self.flush()
+        elif self.logging:
+            self.unlogged += 1  # the log failed for good: every refusal since is counted
 
     def flush(self, final: bool = False) -> None:
         """Write what can be written without waiting; with `final`, send
-        every repeat count still owed."""
+        every repeat count still owed, then what was lost. Never raises."""
+        try:
+            self._flush(final)
+        except Exception:  # noqa: BLE001 - the gate's loop calls this; it must go on answering
+            # What it may lose is the repeats it still owed: counted, not dropped unseen.
+            self.dropped += sum(n for w in self.owed.values() if isinstance(n := w.get("count"), int))
+            self.owed.clear()
+
+    def _flush(self, final: bool) -> None:
         if self.owed and (final or time.monotonic() - self.sent >= self.EVERY):
             for waiting in self.owed.values():
                 self._send(waiting)
             self.owed.clear()
             self.sent = time.monotonic()
-        if final and (self.more or self.dropped or self.unlogged):
-            self._send({"kind": "more", "count": self.more, "dropped": self.dropped,
-                        "unlogged": self.unlogged})
+        self._write_log()
+        if final:
+            if self.queue:  # left unwritten as the gate finishes
+                self.unlogged += len(self.queue)
+                self.queue.clear()
+            if self.more or self.dropped or self.unlogged:
+                self._send({"kind": "more", "count": self.more, "dropped": self.dropped,
+                            "unlogged": self.unlogged}, wait=self.LAST)
+
+    def _write_log(self) -> None:
+        """Queued log lines, as far as the log takes them now. A short write
+        keeps the rest of its line first in the queue. A full disk or an I/O
+        error may pass, so the line waits for the next try; any other error
+        means the log is gone, and its lines and every later refusal are
+        counted (`unlogged`), never dropped unseen (ares 2026-11-18)."""
         while self.queue and self.log is not None and self._writable(self.log):
             try:
-                os.write(self.log, self.queue[0])
+                written = os.write(self.log, self.queue[0])
             except BlockingIOError:
-                break
-            except OSError:
+                return
+            except OSError as exc:
+                if exc.errno in (errno.ENOSPC, errno.EDQUOT, errno.EIO):
+                    return
+                self.unlogged += len(self.queue)
                 self.queue.clear()
                 self.log = None
-                break
-            self.queue.popleft()
+                return
+            if written < len(self.queue[0]):
+                self.queue[0] = self.queue[0][written:]
+            else:
+                self.queue.popleft()
 
-    def _send(self, event: dict[str, object]) -> None:
+    def _send(self, event: dict[str, object], wait: float = 0.0) -> None:
+        """One line to the report, a single atomic write. A full pipe drops it,
+        and the refusals it carried are counted (`dropped`): the gate never
+        waits on a reader, except for its last line (`wait`)."""
         if self.events is None:
             return
+        line = _fit(event) + b"\n"
+        if wait:
+            poll = select.poll()
+            poll.register(self.events, select.POLLOUT)
+            poll.poll(int(wait * 1000))
         try:
-            os.write(self.events, _fit(event) + b"\n")
+            os.write(self.events, line)
         except BlockingIOError:
-            self.dropped += 1  # a full pipe: the gate never waits on a reader
+            if event.get("kind") != "more":
+                count = event.get("count", 1)
+                self.dropped += count if isinstance(count, int) and count > 0 else 1
         except OSError:
             self.events = None
 
@@ -1517,17 +1566,17 @@ class Reporter:
         poll.register(fd, select.POLLOUT)
         return any(event & select.POLLOUT for _, event in poll.poll(0))
 
-    def _name(self, pid: int) -> str:
-        """The program's name, from /proc (the thread's own `comm`)."""
-        if pid not in self.names:
-            if len(self.names) > 256:
-                self.names.clear()
-            try:
-                with open(f"/proc/{pid}/comm") as fh:
-                    self.names[pid] = fh.read().strip()[:32]
-            except OSError:
-                self.names[pid] = ""
-        return self.names[pid]
+    @staticmethod
+    def _name(pid: int) -> str:
+        """The program's name, from /proc (the thread's own `comm`), read
+        each time: a cache by pid named a reused pid's new program after the
+        old one. The agent sets its own name, so any bytes are kept as text
+        (`\\xff`), never an error that would lose the refusal."""
+        try:
+            with open(f"/proc/{pid}/comm", "rb") as fh:
+                return fh.read(64).strip().decode("utf-8", "backslashreplace")[:32]
+        except OSError:
+            return ""
 
 
 def _flag(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int) -> str | None:
@@ -1555,7 +1604,11 @@ def _fit(event: dict[str, object]) -> bytes:
     by cutting the encoded line, which could leave a line that isn't JSON
     and that the report drops (review, 2026-09-30)."""
     def encode(item: dict[str, object]) -> bytes:
-        return json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode()
+        # A path from the agent may hold bytes that aren't UTF-8, decoded as lone
+        # surrogates (`os.fsdecode`). `backslashreplace` writes each as `\\udcff`
+        # inside its JSON string: a valid escape that reads back as the same text.
+        text = json.dumps(item, separators=(",", ":"), ensure_ascii=False)
+        return text.encode("utf-8", "backslashreplace")
 
     line = encode(event)
     if len(line) < PIPE:

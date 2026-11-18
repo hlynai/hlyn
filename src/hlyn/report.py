@@ -527,7 +527,7 @@ class Report:
         self.entries: dict[tuple[str, str], Entry] = {}
         self.dropped = 0  # refusals the policy explains away: see `verify`
         self.system = 0  # refusals of OS plumbing no flag allows: see `judge`
-        self.more = 0  # distinct refusals past LIMIT
+        self.more = 0  # refusals not kept: every one past LIMIT distinct kinds, and the gate's dropped lines
         self.unlogged = 0  # log records a helper couldn't write (its log was full)
         self.why: str | None = None  # set when listening was degraded
         # --no-report: the person asked for no list of what was blocked. The
