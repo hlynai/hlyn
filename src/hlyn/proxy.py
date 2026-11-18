@@ -36,9 +36,11 @@ import contextvars
 import errno
 import ipaddress
 import os
+import select
 import socket
 import struct
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -513,16 +515,15 @@ def _server_name(block: _Reader) -> str:
 class Limits:
     """Bounds on what one client can make the proxy hold (5.5, "Limits").
 
-    Sizes in bytes, times in seconds. `wait` bounds the PROXY header and the
-    request head; `peek` is how long to wait for a client's first bytes after
-    a tunnel opens before treating it as a server-first protocol; `hello`
-    bounds reading the rest of a ClientHello once it has started.
+    Sizes in bytes, times in seconds. `wait` bounds the PROXY header, the
+    request head, and a ClientHello once it has started; `hello` bounds its
+    size. A tunnel's first bytes from the client are checked whenever they
+    come, with no wait of their own (`_peek`).
     """
 
     head: int = HEAD_MAX
     hello: int = HELLO_MAX
     wait: float = 5.0
-    peek: float = 1.0
     connect: float = 10.0
     idle: float = 900.0
     total: float = 86400.0
@@ -545,6 +546,10 @@ _arrived: contextvars.ContextVar[int] = contextvars.ContextVar("arrived", defaul
 Stream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 Dial = Callable[[Sequence[hosts.IPAddress], int], Awaitable[Stream]]
 Resolve = Callable[[str, int], Awaitable[Sequence[hosts.IPAddress]]]
+
+
+class _Closed(Exception):
+    """A tunnel `_peek` refused: ends both sides of `_pump`."""
 
 
 class _Refused(Exception):
@@ -588,6 +593,7 @@ class Proxy:
     # Each connection being served, and the port it arrived on.
     _active: dict[asyncio.Task[None], int] = field(default_factory=dict, init=False, repr=False)
     _own: tuple[float, tuple[hosts.IPAddress, ...]] = field(default=(0.0, ()), init=False, repr=False)
+    _read_own: bool = field(default=False, init=False, repr=False)
 
     # -- listening ------------------------------------------------------------
 
@@ -615,18 +621,23 @@ class Proxy:
 
     def _taken(self, port: int) -> bool:
         """`listen.taken`, against this proxy's cached view of its addresses."""
-        return taken(port, self._addresses())
+        return taken(port, self._addresses() or ())
 
-    def _addresses(self) -> tuple[hosts.IPAddress, ...]:
+    def _addresses(self) -> tuple[hosts.IPAddress, ...] | None:
         """This machine's own addresses, re-read at most every 5 s. If a
-        re-read fails, the last set read stays in force."""
+        re-read fails, the last set read stays in force; if none was ever
+        read, None, and the caller refuses rather than check against nothing
+        (finding 27). Read once before the proxy seals itself (`_main`)."""
         when, known = self._own
         now = time.monotonic()
         if not when or now - when > 5.0:
-            with contextlib.suppress(OSError):
+            try:
                 known = tuple(self.mine()) if self.mine else interfaces()
+                self._read_own = True
+            except OSError:
+                pass
             self._own = (now, known)
-        return known
+        return known if self._read_own else None
 
     async def unlisten(self, port: int) -> None:
         """Stop listening on `port` and end the connections that came in on it:
@@ -671,10 +682,16 @@ class Proxy:
         where = writer.get_extra_info("sockname")
         port = int(where[1]) if isinstance(where, tuple) and len(where) >= 2 else 0
         _arrived.set(port)  # this task's own context: see `_event`
-        if len(self._active) >= self.limits.clients or task is None:
-            limit = self.limits.clients
+        # Shared by several runs (5.8), each run's port gets an equal share, so
+        # one run holding idle tunnels can't take every slot (finding 21).
+        share = self.limits.clients // max(1, len(self.ports))
+        mine = sum(1 for where in self._active.values() if where == port)
+        full = len(self._active) >= self.limits.clients or (len(self.ports) > 1 and mine >= share)
+        if full or task is None:
+            limit = self.limits.clients if len(self.ports) <= 1 else share
+            whose = "" if len(self.ports) <= 1 else " for this run"
             self._tell(self._event("busy", "", None,
-                                   detail=f"already serving {limit} connection{'s' * (limit != 1)}, "
+                                   detail=f"already serving {limit} connection{'s' * (limit != 1)}{whose}, "
                                           f"the most it takes at once"))
             writer.close()
             return
@@ -793,25 +810,23 @@ class Proxy:
                 return
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
-            first = await self._peek(name, shown, request.rest, reader)
-            if first is not None:
-                await self._pump(reader, writer, far_reader, far_writer, first)
+
+            async def check(first: bytes) -> bytes | None:
+                return await self._peek(name, shown, first, reader)
+
+            await self._pump(reader, writer, far_reader, far_writer, request.rest, check)
         finally:
             far_writer.close()
 
     async def _peek(
         self, name: str | None, target: str, first: bytes, reader: asyncio.StreamReader
     ) -> bytes | None:
-        """5.5 step 1.4: check the tunnel's first bytes against the CONNECT
-        host `name` (`None` for an address; `target` is how it is shown).
-        Returns the bytes to forward first, or `None` to close."""
-        if not first:
-            try:
-                first = await asyncio.wait_for(reader.read(self.limits.hello), self.limits.peek)
-            except _TIMEOUT:
-                return b""  # a server-first protocol: nothing to check
-            if not first:
-                return None
+        """5.5 step 1.4: check the tunnel's first bytes from the client against
+        the CONNECT host `name` (`None` for an address; `target` is how it is
+        shown), whenever they come. Returns the bytes to forward first, or
+        `None` to close. The server's bytes flow meanwhile, so a server-first
+        protocol works; once a wait of a second ended the check, and a TLS
+        hello sent after it went through unchecked (ares 2026-11-18)."""
         if first[0] != 22 or self.record:
             return first  # not TLS (the host and port are already allowed), or only watching
         until = time.monotonic() + self.limits.wait
@@ -918,6 +933,10 @@ class Proxy:
         if self.record:
             return found  # watching an unconfined program: change nothing it does
         mine = self._addresses()
+        if mine is None:
+            raise _Refused(
+                502, f"hlyn: can't read this machine's own addresses, so can't tell whether {shown} is one",
+                self._event("own-unknown", shown, None))
         kept: list[tuple[hosts.IPAddress, str | None]] = []
         dropped: list[tuple[hosts.IPAddress, str | None]] = []
         for address in found:
@@ -1019,29 +1038,38 @@ class Proxy:
         far_reader: asyncio.StreamReader,
         far_writer: asyncio.StreamWriter,
         first: bytes,
+        check: Callable[[bytes], Awaitable[bytes | None]] | None = None,
     ) -> None:
-        """Forward bytes both ways, blindly, until both sides end or the
-        connection is idle for `limits.idle` or open for `limits.total`."""
+        """Forward bytes both ways until both sides end or the connection is
+        idle for `limits.idle` or open for `limits.total`. `first` goes to the
+        far side first. With `check`, the client's first bytes (`first`, or
+        the first it sends) pass through it before anything of theirs is
+        forwarded; `None` from it ends the connection."""
         start = last = time.monotonic()
 
-        async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter, data: bytes = b"",
+                       check: Callable[[bytes], Awaitable[bytes | None]] | None = None) -> None:
             nonlocal last
             while True:
-                data = await src.read(65536)
                 if not data:
-                    break
+                    data = await src.read(65536)
+                    if not data:
+                        break
+                if check is not None:
+                    passed = await check(data)
+                    if passed is None:
+                        raise _Closed
+                    data, check = passed, None
                 last = time.monotonic()
                 dst.write(data)
                 await dst.drain()
+                data = b""
             if dst.can_write_eof():
                 with contextlib.suppress(OSError):
                     dst.write_eof()
 
         try:
-            if first:
-                far_writer.write(first)
-                await far_writer.drain()
-            pending = {asyncio.ensure_future(pipe(reader, far_writer)),
+            pending = {asyncio.ensure_future(pipe(reader, far_writer, first, check)),
                        asyncio.ensure_future(pipe(far_reader, writer))}
             try:
                 while pending:
@@ -1105,23 +1133,32 @@ class Sinks:
     """Where the helper's denials go (design 4.6).
 
     - `events`: one JSON line per denial on a pipe `hlyn run` reads for its
-      report. Non-blocking: a full pipe drops the line.
+      report. Non-blocking: a full pipe drops the line, and the refusals it
+      carried are counted and said in the next `more` line that fits.
     - log records (`deny`, the same shape `hlyn.log` writes) on the run's log
       descriptor: the default one given at start, or the one handed over with
       a run's port (`--control`). A log descriptor is often the caller's own
       stderr, whose flags are shared with the caller, so it can't be made
       non-blocking; a writer thread does the writing instead, from a bounded
-      queue, and a full queue drops records and says how many.
+      queue. A record it can't take or can't write is counted per log and
+      said there in a `dropped` record; a line cut short is ended, so the next
+      one still parses.
     - `human`: a line on stderr, for a proxy run by hand.
 
-    Nothing here ever makes the proxy wait.
+    Nothing here makes the proxy's event loop wait: the queue's lock is only
+    held to add or take an item. A run's log is finished (`remove`, `finish`)
+    after every record queued for it, with the final count of each repeat
+    (`log.rollup`), so its seal, written after, covers them all.
     """
 
-    QUEUE = 1024
+    QUEUE = 1024  # records waiting for the writer, all logs together
+    SETTLE = 5.0  # seconds a finish waits for the writer
+    STALL = 5.0  # seconds the writer waits on a full log before giving a record up
 
     def __init__(self, log: int | None = None, events: int | None = None, human: bool = False,
                  machine: bool = False) -> None:
-        import queue
+        import collections
+        import threading
 
         self.default = log
         self.logs: dict[int, int] = {}  # port -> the log descriptor of the run it belongs to
@@ -1129,9 +1166,13 @@ class Sinks:
         self.events = events
         self.human = human
         self.machine = machine
-        self.dropped = 0
-        self._queue: queue.Queue[tuple[int, bytes | None]] = queue.Queue(self.QUEUE)
-        self._thread: object = None
+        self.dropped: dict[int, int] = {}  # per log descriptor: records not written there
+        self.lost = 0  # refusals whose report event found no room in the pipe
+        self._items: collections.deque[tuple[int, bytes | None, threading.Event | None]] = collections.deque()
+        self._records = 0  # records (not finishes) in `_items`
+        self._cv = threading.Condition()
+        self._stop = False
+        self._thread: threading.Thread | None = None
         if events is not None:
             os.set_blocking(events, False)
 
@@ -1148,12 +1189,44 @@ class Sinks:
         if fd is not None:
             self.logs[port] = fd
 
-    def remove(self, port: int) -> None:
-        """Forget a run's port. Its descriptor is closed by the writer, after
-        every record already queued for it, so nothing lands on a reused one."""
+    def remove(self, port: int) -> threading.Event | None:
+        """Finish a run's log: its repeat totals, then everything queued, then
+        the descriptor is closed (nothing lands on a reused one). Returns what
+        is set once that is done, for the run's `close` answer to wait on."""
         fd = self.logs.pop(port, None)
-        if fd is not None:
-            self._queue.put((fd, None))
+        if fd is None:
+            return None
+        return self._finish(fd, close=True)
+
+    def finish(self) -> None:
+        """At exit: finish every log, the default one left open, and wait up
+        to `SETTLE` for the writer; then say what the report missed."""
+        ends = [self._finish(fd, close=True) for fd in list(self.logs.values())]
+        self.logs.clear()
+        if self.default is not None:
+            ends.append(self._finish(self.default, close=False))
+        with self._cv:
+            self._stop = True
+            self._cv.notify()
+        if self._thread is not None:
+            self._thread.join(self.SETTLE)
+        if self.lost and self.events is not None:
+            self._more(wait=1.0)
+
+    def _finish(self, fd: int, close: bool) -> threading.Event:
+        import threading
+
+        from . import log
+
+        for text in log.rollup(self.seen.pop(fd, {})):
+            self._put(fd, text)
+        done = threading.Event()
+        with self._cv:
+            self._items.append((fd, b"close" if close else None, done))
+            self._cv.notify()
+        if self._thread is None:  # never started (the seal failed): nothing to wait for
+            done.set()
+        return done
 
     def __call__(self, event: dict[str, object]) -> None:
         port = event.get("port")
@@ -1172,45 +1245,98 @@ class Sinks:
             self._say(event)
 
     def _put(self, fd: int, text: str) -> None:
-        import json
-        import queue
-
-        try:
-            if self.dropped:
-                self._queue.put_nowait((fd, (json.dumps({"kind": "dropped", "count": self.dropped,
-                                                         "by": "hlyn-proxy"}) + "\n").encode()))
-                self.dropped = 0
-            self._queue.put_nowait((fd, (text + "\n").encode()))
-        except queue.Full:
-            self.dropped += 1
+        with self._cv:
+            if self._records >= self.QUEUE:
+                self.dropped[fd] = self.dropped.get(fd, 0) + 1
+                return
+            self._items.append((fd, (text + "\n").encode(), None))
+            self._records += 1
+            self._cv.notify()
 
     def _write(self) -> None:
         while True:
-            fd, data = self._queue.get()
-            with contextlib.suppress(OSError):
-                if data is None:
+            with self._cv:
+                while not self._items and not self._stop:
+                    self._cv.wait()
+                if not self._items:
+                    return
+                fd, data, done = self._items.popleft()
+                if done is None:
+                    self._records -= 1
+                lost = self.dropped.pop(fd, 0)
+            if lost:
+                self._line(fd, self._dropped(lost))
+            if done is None:
+                if data is not None and not self._line(fd, data):
+                    with self._cv:
+                        self.dropped[fd] = self.dropped.get(fd, 0) + 1
+                continue
+            if data is not None:  # a run's log, not the default one: closed once finished
+                with contextlib.suppress(OSError):
                     os.close(fd)
-                    continue
-                view = memoryview(data)
-                while view:
+            done.set()
+
+    @staticmethod
+    def _dropped(count: int) -> bytes:
+        import json
+
+        return (json.dumps({"kind": "dropped", "count": count, "by": "hlyn-proxy"}) + "\n").encode()
+
+    def _line(self, fd: int, data: bytes) -> bool:
+        """Write one whole line; whether it all went. A log that is full
+        (`EAGAIN`, a non-blocking descriptor) gets `STALL` seconds; a line cut
+        short by an error is ended, so the next record still parses."""
+        view = memoryview(data)
+        try:
+            while view:
+                try:
                     view = view[os.write(fd, view):]
+                except BlockingIOError:
+                    poll = select.poll()
+                    poll.register(fd, select.POLLOUT)
+                    if not poll.poll(int(self.STALL * 1000)):
+                        break
+        except OSError:
+            pass
+        if view and len(view) < len(data):
+            with contextlib.suppress(OSError):
+                os.write(fd, b"\n")
+        return not view
 
     def _event(self, event: dict[str, object]) -> None:
+        if self.events is None:
+            return
+        if self.lost:
+            self._more()
+        count = event.get("count", 1)
+        try:
+            os.write(self.events, _fit_event(event) + b"\n")
+        except BlockingIOError:
+            # A full pipe: the proxy never waits on a reader. Counted, and said
+            # in the next `more` line that fits (`hlyn run` adds it to the report).
+            self.lost += count if isinstance(count, int) and count > 0 else 1
+        except OSError:
+            self.events = None
+
+    def _more(self, wait: float = 0.0) -> None:
+        """Say how many refusals the report missed, as the gate does."""
         import json
 
         if self.events is None:
             return
-        line = json.dumps(event, separators=(",", ":"))
-        if len(line) >= _LINE:
-            # Keep what the report needs; drop the rest, then shorten.
-            event = {key: event[key] for key in ("kind", "target", "allow", "why", "port") if key in event}
-            line = json.dumps(event, separators=(",", ":"))
-        if len(line) >= _LINE:
-            event = {**event, "target": str(event.get("target", ""))[:200], "allow": None}
-            line = json.dumps(event, separators=(",", ":"))
-        # A full pipe drops the event: the proxy never waits on a reader.
-        with contextlib.suppress(BlockingIOError, BrokenPipeError):
+        if wait:
+            poll = select.poll()
+            poll.register(self.events, select.POLLOUT)
+            poll.poll(int(wait * 1000))
+        line = json.dumps({"kind": "more", "count": 0, "dropped": self.lost}, separators=(",", ":"))
+        try:
             os.write(self.events, (line + "\n").encode())
+        except BlockingIOError:
+            return
+        except OSError:
+            self.events = None
+            return
+        self.lost = 0
 
     def _say(self, event: dict[str, object]) -> None:
         import json
@@ -1224,6 +1350,34 @@ class Sinks:
         if event.get("detail"):
             text += f": {event['detail']}"
         print(text, file=sys.stderr, flush=True)
+
+
+def _fit_event(event: dict[str, object]) -> bytes:
+    """`event` as one JSON line under `_LINE`, a single atomic pipe write.
+    What the report needs is kept: past the limit the detail goes first, then
+    the target is shortened as text and marked "…"; the flag (`allow`) is
+    kept, as it names the whole target (ares 2026-11-18, finding 13), unless
+    it alone is too long."""
+    import json
+
+    def encode(item: dict[str, object]) -> bytes:
+        return json.dumps(item, separators=(",", ":")).encode()
+
+    line = encode(event)
+    if len(line) < _LINE:
+        return line
+    keep = ("kind", "target", "allow", "why", "port", "count", "source", "by")
+    event = {key: event[key] for key in keep if key in event}
+    target = str(event.get("target", ""))
+    line = encode(event)
+    while len(line) >= _LINE and target:
+        target = target[: len(target) // 2]
+        event["target"] = target + "…"
+        line = encode(event)
+    if len(line) >= _LINE:
+        event["allow"] = None
+        line = encode(event)
+    return line
 
 
 def _writer(fd: int | None, machine: bool) -> Report:
@@ -1382,6 +1536,12 @@ async def _main(
             print(f"hlyn: the proxy can't listen: {exc}. Pick another --port, or leave it out.",
                   file=sys.stderr)
             return 1
+    # This machine's addresses, read once before sealing: the check against
+    # them must never run on an empty set (finding 27).
+    if proxy._addresses() is None:
+        print("hlyn: the proxy can't read this machine's addresses, so it won't serve", file=sys.stderr)
+        await proxy.close()
+        return 1
     # Sealed after binding, before accepting: nothing a client sends is read
     # by an unconfined process. If the seal fails, the proxy never serves.
     try:
@@ -1423,6 +1583,9 @@ async def _main(
         if control is not None:
             control.close()
         await proxy.close()
+        # Every queued record and repeat total written before exiting: the
+        # writer is a daemon thread, and `hlyn run` seals once this is gone.
+        sinks.finish()
     return 0
 
 
@@ -1493,7 +1656,11 @@ class _Control:
                 reply = {"open": ask["open"], "port": port}
             elif "close" in ask and isinstance(ask["close"], int) and not fds:
                 await self.proxy.unlisten(ask["close"])
-                self.sinks.remove(ask["close"])
+                done = self.sinks.remove(ask["close"])
+                if done is not None:
+                    # Answered once the run's log has every record and its
+                    # totals: the caller seals it after this answer (finding 12).
+                    await asyncio.get_running_loop().run_in_executor(None, done.wait, Sinks.SETTLE)
                 reply = {"close": ask["close"]}
             else:
                 raise ValueError(f"unknown request {data[:80]!r}")

@@ -230,6 +230,25 @@ def line(kind: str, fields: dict[str, Any], seen: dict[str, int], pid: int | Non
     return json.dumps(row, default=str)
 
 
+def rollup(seen: dict[str, int], pid: int | None = None) -> list[str]:
+    """One record per repeat whose last count was never written: `line`
+    writes the 1st, 2nd, 4th, 8th ... occurrence, so a refusal seen 7 times
+    last said 4. Written when a log is finished (a run's end), with the
+    final count in `seen` and `final: true` (ares 2026-11-18, finding 43)."""
+    out = []
+    for key, count in seen.items():
+        if count > 1 and count & (count - 1):
+            try:
+                kind, fields = json.loads(key)
+            except (ValueError, TypeError):
+                continue
+            row: dict[str, Any] = {"t": round(time.time(), 3), "kind": kind, "pid": pid or os.getpid()}
+            row.update(fields if isinstance(fields, dict) else {})
+            row["seen"], row["final"] = count, True
+            out.append(json.dumps(row, default=str))
+    return out
+
+
 def totals() -> dict[str, int]:
     """Every distinct record seen so far, and how often. For a final rollup."""
     return {key: count for key, count in _seen.items() if count > 1}

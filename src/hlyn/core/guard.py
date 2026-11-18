@@ -1508,6 +1508,16 @@ class Reporter:
                 self._send(waiting)
             self.owed.clear()
             self.sent = time.monotonic()
+        if final and self.log is not None:
+            from .. import log
+
+            # Each repeat's final count, where the last line written said less
+            # (`log.line` writes the 1st, 2nd, 4th ...; finding 43).
+            for text in log.rollup(self.seen):
+                if len(self.queue) >= self.QUEUE:
+                    self.unlogged += 1
+                else:
+                    self.queue.append((text + "\n").encode())
         self._write_log()
         if final:
             if self.queue:  # left unwritten as the gate finishes

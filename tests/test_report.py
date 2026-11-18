@@ -616,6 +616,7 @@ PROXY_SAYS = {
     "resolve-failed": ("nope.example:443", ""),
     "direct": ("1.1.1.1:443", "--net 1.1.1.1:443"),
     "busy": ("", ""),
+    "own-unknown": ("api.example.com:443", ""),
 }
 GATE_SAYS = {
     "udp": ("UDP", ""),

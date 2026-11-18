@@ -201,6 +201,7 @@ WHY: dict[str, str] = {
     "direct": "connected directly instead of through HTTPS_PROXY",
     "proxy-gone": "hlyn's proxy had stopped, so the network was closed; nothing got through",
     "busy": "the proxy was at its limit of connections at once",
+    "own-unknown": "hlyn couldn't read this machine's addresses, so it couldn't check where the name leads",
 }
 
 # The note on a refused metadata address (`hosts.metadata`): never a flag.
@@ -722,7 +723,7 @@ class Report:
                 allow = allow if parse(allow[len("--net "):]).flag() == allow else None
             except Invalid:
                 allow = None
-        if why in ("sni-mismatch", "resolve-failed", "busy", "dns"):
+        if why in ("sni-mismatch", "resolve-failed", "busy", "dns", "own-unknown"):
             allow = None  # nothing to add to net would fix these
         note = WHY[why]
         if why == "not-listed" and allow is None:

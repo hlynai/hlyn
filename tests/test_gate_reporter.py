@@ -240,3 +240,19 @@ def test_nothing_the_reporter_does_reaches_the_gate_as_an_error(monkeypatch):
     tell.flush(final=True)
     print("dropped, unlogged:", tell.dropped, tell.unlogged)
     assert (tell.dropped, tell.unlogged) == (1, 1)
+
+
+def test_a_finished_gate_log_says_each_repeats_final_count():
+    """Finding 43: a refusal seen 7 times was last logged as 4; the gate's
+    final flush now writes the total. One seen once or twice needs none."""
+    _, w = os.pipe()
+    log_r, log_w = os.pipe()
+    tell = Reporter(log_w, w)
+    for _ in range(7):
+        tell(event("10.1.1.1:443"))
+    for _ in range(2):
+        tell(event("10.2.2.2:443"))
+    tell.flush(final=True)
+    rows = [(row["target"], row.get("seen"), row.get("final")) for row in drain(log_r)]
+    assert rows == [("10.1.1.1:443", None, None), ("10.1.1.1:443", 2, None), ("10.1.1.1:443", 4, None),
+                    ("10.2.2.2:443", None, None), ("10.2.2.2:443", 2, None), ("10.1.1.1:443", 7, True)]

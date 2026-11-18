@@ -20,6 +20,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
@@ -779,6 +780,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 status = found
         for denial in ear.finish():
             _file(book, denial)
+        _settled(way)
         if heard >= 0:
             _proxied(heard, proxied, book)
         _starting(way, final=True)
@@ -792,6 +794,22 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         signal.signal(signal.SIGCHLD, old_chld)
         for fd in (wake_r, wake_w):
             os.close(fd)
+
+
+def _settled(way: Any, limit: float = 6.0) -> None:
+    """Wait, briefly, for the proxy to finish and exit once the command has.
+
+    It writes its last refusals and each repeat's total to the run's log on
+    the way out, and the log is sealed after this: a record landing after the
+    seal would leave the run's end unsealed (finding 12). It exits once no
+    process holds its lifetime pipe; a background child of the command that
+    still does keeps it serving, and its later records follow the seal, as
+    they should."""
+    if way is None:
+        return
+    end = time.monotonic() + limit
+    while way.alive() and time.monotonic() < end:
+        time.sleep(0.02)
 
 
 def _starting(way: Any, final: bool = False) -> None:

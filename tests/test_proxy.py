@@ -779,7 +779,7 @@ def _tunnel(first: bytes, target: str = "api.example.com:443", far_greet: bytes 
         net = Net({"api.example.com": [PUBLIC]}, {PUBLIC: far.port, "127.0.0.1": far.port})
         events: list = []
         served = await start(("api.example.com", f"127.0.0.1:{far.port}"), net, events,
-                             limits=proxy.Limits(peek=0.3))
+                             limits=proxy.Limits())
         target_ = target.replace("FAR", str(far.port))
         answer = await talk(served.ports[0], connect(target_) + first, wait=1)
         await asyncio.sleep(0.1)
@@ -788,6 +788,53 @@ def _tunnel(first: bytes, target: str = "api.example.com:443", far_greet: bytes 
         return answer, bytes(far.received), events
 
     return run(scenario())
+
+
+def _late(first: bytes, delay: float, far_greet: bytes = b""):
+    """CONNECT, read the 200 (and any greeting), wait `delay`, then send `first`."""
+    async def scenario():
+        far = await Far(greet=far_greet, reply=b"ok").start()
+        net = Net({"api.example.com": [PUBLIC]}, {PUBLIC: far.port})
+        events: list = []
+        served = await start(("api.example.com",), net, events)
+        reader, writer = await asyncio.open_connection("127.0.0.1", served.ports[0])
+        writer.write(connect("api.example.com:443"))
+        await reader.readuntil(b"\r\n\r\n")
+        greeted = await asyncio.wait_for(reader.read(len(far_greet)), 5) if far_greet else b""
+        await asyncio.sleep(delay)
+        writer.write(first)
+        await writer.drain()
+        answer = await asyncio.wait_for(reader.read(100), 5)
+        writer.close()
+        await served.close()
+        await far.stop()
+        return greeted, answer, bytes(far.received), events
+
+    return run(scenario())
+
+
+@pytest.mark.parametrize(("name", "refused"), [("other.example.net", True), ("api.example.com", False)])
+def test_row_12_a_tls_hello_sent_late_is_still_checked(name, refused):
+    """The proxy once waited a second for a tunnel's first bytes and, hearing
+    nothing, stopped checking: a hello naming another host, sent 1.5 s after
+    CONNECT, reached the server (ares 2026-11-18, finding 1). The right name,
+    just as late, is its allowed twin."""
+    hello_ = clienthello(name)
+    _, answer, received, events = _late(hello_, 1.5)
+    print(f"late hello for {name}: server got {len(received)} bytes, client got {answer!r}, events {events}")
+    if refused:
+        assert received == b"" and answer == b""
+        assert [(e["why"], e["detail"]) for e in events] == [("sni-mismatch", "TLS names other.example.net")]
+    else:
+        assert received == hello_ and answer == b"ok" and events == []
+
+
+def test_row_12_a_server_first_protocol_still_works_with_a_slow_client():
+    """With no wait to end the check, the server's bytes must still flow
+    before the client says anything (SMTP, SSH and Postgres speak first)."""
+    greeted, answer, received, events = _late(b"EHLO me\r\n", 1.5, far_greet=b"220 ready\r\n")
+    print(greeted, answer, received, events)
+    assert greeted == b"220 ready\r\n" and received == b"EHLO me\r\n" and answer == b"ok" and events == []
 
 
 def test_row_12_the_same_name_in_tls_passes_through_untouched():
@@ -1090,11 +1137,61 @@ def test_connections_over_the_cap_are_closed_and_reported():
     assert second == b"" and events[0]["why"] == "busy"
 
 
+def test_runs_sharing_a_proxy_each_get_their_share_of_connections():
+    """Finding 21: the limit was for the whole proxy, so one run holding idle
+    connections could take every slot from the others. With two runs' ports,
+    each holds at most half; the other run's port still answers (the twin)."""
+    async def scenario():
+        events: list = []
+        served = await start(("api.example.com",), Net({}, {}), events, limits=proxy.Limits(clients=4))
+        await served.adopt(proxy.bind(0, lambda port: proxy.taken(port, proxy.interfaces())))
+        mine, theirs = served.ports
+        held = [(await asyncio.open_connection("127.0.0.1", mine))[1] for _ in range(2)]
+        await asyncio.sleep(0.1)
+        third = await talk(mine, b"CONNECT", 1)
+        other = await talk(theirs, connect("evil.example:443"), 1)
+        for writer in held:
+            writer.close()
+        await served.close()
+        return third, other, events
+
+    third, other, events = run(scenario())
+    print(third, status(other), events)
+    assert third == b"" and events[0]["why"] == "busy" and "for this run" in events[0]["detail"]
+    assert status(other).startswith("HTTP/1.1 403")
+
+
+@pytest.mark.parametrize("readable", [False, True])
+def test_a_name_is_refused_when_this_machines_addresses_cant_be_read(readable):
+    """Finding 27: when the addresses had never been read, the check against
+    them ran against nothing, so a name leading to this machine passed. Now
+    such a name is refused; the twin, with the addresses read, connects."""
+    def unreadable():
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    async def scenario():
+        far = await Far(reply=b"ok").start()
+        net = Net({"api.example.com": [PUBLIC]}, {PUBLIC: far.port})
+        events: list = []
+        served = await start(("api.example.com",), net, events, mine=(lambda: ()) if readable else unreadable)
+        answer = await talk(served.ports[0], connect("api.example.com:443") + b"hi", 1)
+        await served.close()
+        await far.stop()
+        return answer, events
+
+    answer, events = run(scenario())
+    print(readable, status(answer), events)
+    if readable:
+        assert status(answer).startswith("HTTP/1.1 200") and events == []
+    else:
+        assert status(answer).startswith("HTTP/1.1 502") and [e["why"] for e in events] == ["own-unknown"]
+
+
 def test_an_idle_tunnel_is_closed():
     async def scenario():
         far = await Far().start()
         net = Net({"api.example.com": [PUBLIC]}, {PUBLIC: far.port})
-        served = await start(("api.example.com",), net, limits=proxy.Limits(idle=0.5, peek=0.1))
+        served = await start(("api.example.com",), net, limits=proxy.Limits(idle=0.5))
         reader, writer = await asyncio.open_connection("127.0.0.1", served.ports[0])
         writer.write(connect("api.example.com:443"))
         await reader.readuntil(b"\r\n\r\n")
