@@ -192,3 +192,23 @@ def test_the_record_moves_out_of_reach_when_claude_code_may_write_its_usual_fold
     assert under(os.path.realpath(usual), os.path.realpath(home))
     assert not under(os.path.realpath(moved), os.path.realpath(home))
     claude.Policy(log=moved, write=[str(home)])  # accepted: out of reach
+
+
+def test_a_script_isnt_warned_about_secrets_in_the_agents_own_folder_but_is_about_others(tmp_path, capsys):
+    """`hlyn claude -y` (and a script) leaves Claude Code's own state folder
+    out of the secrets warning, as the table at a terminal always has: it is
+    granted on purpose and holds its sign-in on Linux. Since 2026-11-22; a CI
+    job with -W error::hlyn.Exposed is no longer refused for it. A secret in
+    any other granted folder is still warned about (the twin)."""
+    from hlyn import Policy
+
+    state, other = tmp_path / "state", tmp_path / "docs"
+    state.mkdir()
+    other.mkdir()
+    (state / ".credentials.json").write_text("{}")
+    (other / ".env").write_text("KEY=1")
+    plan = Policy(read=[str(other)], write=[str(state)], net=True)
+    assert cli._exposed(plan, known=(str(state),)) is True
+    said = capsys.readouterr().err
+    print(said)
+    assert ".env" in said and ".credentials.json" not in said

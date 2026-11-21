@@ -45,10 +45,12 @@ def test_signed_in_with_oauth_adds_the_providers_own_hosts():
     print(found)
     assert found == ["api.githubcopilot.com:443", "api.openai.com:443", "auth.openai.com:443",
                      "chatgpt.com:443"]
-    found, _ = opencode.hosts({"github-copilot": {"type": "oauth", "enterpriseUrl": "https://ghe.example.test/"}},
-                              {}, {})
-    print(found)
-    assert found == ["copilot-api.ghe.example.test:443"]
+    # The enterprise host is free text in auth.json, which the agent can
+    # write: said, never allowed.
+    entry = {"github-copilot": {"type": "oauth", "enterpriseUrl": "https://evil.example.test/"}}
+    found, unknown = opencode.hosts(entry, {}, {})
+    print(found, unknown)
+    assert found == [] and unknown == ["github-copilot (enterprise)"]
     # The twin: an API key for OpenAI is the API alone.
     assert opencode.hosts({"openai": {"type": "api"}}, {}, {})[0] == ["api.openai.com:443"]
 
@@ -244,3 +246,40 @@ def test_a_hard_link_in_the_agents_own_installation_is_not_warned_about(tmp_path
     assert "a name elsewhere" in said
     assert cli._exposed(plan, known=(str(install),)) is True
     assert capsys.readouterr().err == ""
+
+
+def test_the_settings_lookup_runs_confined_without_the_project_or_auth_json(home, monkeypatch,
+                                                                          tmp_path_factory):
+    """`resolved` runs `opencode debug config` under hlyn, with the project's
+    config off and auth.json's entries kept out (the agent can write both);
+    a sign-in the person passed in OPENCODE_AUTH_CONTENT is theirs and kept.
+    A stand-in `opencode` prints what it was given, and whether it could read
+    a file outside the grants."""
+    from conftest import enforces
+
+    if not enforces():
+        pytest.skip("this machine can't enforce")
+    work = tmp_path_factory.mktemp("work")
+    outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+    outside.write_text("nope")
+    fake = tmp_path_factory.mktemp("bin") / "opencode"
+    fake.write_text("#!/bin/sh\n"
+                    f'if cat {outside} >/dev/null 2>&1; then read=yes; else read=no; fi\n'
+                    'printf \'{"auth": "%s", "project": "%s", "read": "%s"}\' '
+                    '"$OPENCODE_AUTH_CONTENT" "$OPENCODE_DISABLE_PROJECT_CONFIG" "$read"\n')
+    fake.chmod(0o755)
+    monkeypatch.chdir(work)
+    import subprocess
+
+    free = json.loads(subprocess.run([str(fake)], capture_output=True, text=True, check=True).stdout)
+    print("without hlyn:", free)
+    assert free["read"] == "yes", "the stand-in can't read the file even unconfined"
+    for passed, expected in ((None, "{}"), ("theirs", "theirs")):  # no quotes: the stand-in prints it raw
+        env = dict(os.environ)
+        if passed:
+            env["OPENCODE_AUTH_CONTENT"] = passed
+        monkeypatch.setattr(os, "environ", env)
+        box = opencode.prepare(env)
+        said = opencode.resolved(str(fake), opencode.policy(str(fake), env, box))
+        print(passed, "->", said)
+        assert said == {"auth": expected, "project": "1", "read": "no"}

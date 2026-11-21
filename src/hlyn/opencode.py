@@ -207,6 +207,17 @@ def _dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _auth(env: MutableMapping[str, str], data: str) -> Any:
+    """OpenCode's sign-ins, where it reads them (`Auth.all`): the person's
+    `OPENCODE_AUTH_CONTENT`, else auth.json in its data folder."""
+    if env.get("OPENCODE_AUTH_CONTENT"):
+        try:
+            return json.loads(env["OPENCODE_AUTH_CONTENT"])
+        except ValueError:
+            return None
+    return _loads(os.path.join(data, "auth.json"))
+
+
 def _host(url: object) -> str | None:
     """The `net` entry for a base URL, or None when it isn't a plain
     http(s) URL with a host name (a template such as `${RESOURCE}`)."""
@@ -236,7 +247,13 @@ def hosts(auth: Any, config: Any, catalog: Any, passed: tuple[str, ...] = ()) ->
     debug config` resolves it, without this project's), and the ones whose key
     variable is passed (`passed`, `--env` names). Each provider's host comes
     from its configured base URL, else the catalog's (`catalog`, its
-    models.json), else its SDK's default."""
+    models.json), else its SDK's default.
+
+    auth.json is in OpenCode's data folder, which the agent can write, so
+    nothing in it is ever made into a host: a provider it names gets only a
+    host from the tables above (the config folder and the cache are
+    read-only to the agent). An agent can still add a known provider there,
+    and the next session reaches that provider's API host."""
     auth, config, catalog = _dict(auth), _dict(config), _dict(catalog)
     configured = _dict(config.get("provider"))
     ids = {str(name) for name in auth} | {str(name) for name in configured}
@@ -255,10 +272,11 @@ def hosts(auth: Any, config: Any, catalog: Any, passed: tuple[str, ...] = ()) ->
                 or (f"{DEFAULTS[name]}:443" if name in DEFAULTS else None))
         signed = _dict(auth.get(name))
         extra = [f"{h}:443" for h in OAUTH.get(name, ())] if signed.get("type") == "oauth" else []
-        if name == "github-copilot" and extra and signed.get("enterpriseUrl"):
-            domain = str(signed["enterpriseUrl"]).split("://")[-1].strip("/")
-            enterprise = _host(f"https://copilot-api.{domain}")
-            extra = [enterprise] if enterprise else []
+        if name == "github-copilot" and signed.get("enterpriseUrl"):
+            # Its host is free text in auth.json, which the agent can write:
+            # said, never allowed (`hosts` docstring).
+            unknown.append(f"{name} (enterprise)")
+            continue
         if host is None and not extra:
             unknown.append(name)
         for item in ([host] if host else []) + extra:
@@ -277,14 +295,21 @@ def resolved(binary: str, base: Policy) -> dict[str, Any] | None:
     from . import jail
 
     # Linux: Bun aborts without /proc/self, and this run has no pid
-    # namespace of its own; it runs OpenCode's config loader, no model.
+    # namespace of its own (`jail.run` gives the gate and timeout the real
+    # run has; `procns` needs the launcher's fork): all of /proc is read,
+    # which as root includes other processes' environments. What reads it is
+    # OpenCode's config loader, no model, with no network and its output
+    # only parsed for providers, models and MCP servers (task HL-75).
     reads = (*(base.read if isinstance(base.read, tuple) else ()),
              *(["/proc"] if sys.platform == "linux" else []))
 
     def ask() -> str | None:
         # The environment the seal left (the policy's variables, and TMPDIR
         # naming the private folder), with the project's config left out.
-        child = {**os.environ, "OPENCODE_DISABLE_PROJECT_CONFIG": "1", **{name: "1" for name in QUIET}}
+        # And auth.json's entries kept out of config substitution (the agent
+        # can write auth.json); a sign-in the person passed is theirs.
+        child = {"OPENCODE_AUTH_CONTENT": "{}", **os.environ, "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+                 **{name: "1" for name in QUIET}}
         done = subprocess.run(  # noqa: S603 - OpenCode itself, confined, fixed arguments
             [binary, "debug", "config"], capture_output=True, text=True, timeout=30,
             stdin=subprocess.DEVNULL, env=child, check=False,
@@ -417,7 +442,7 @@ def start(full: list[str], env: MutableMapping[str, str], passed: tuple[str, ...
 
     box = prepare(env)
     where = folders(env)
-    auth = _loads(os.path.join(where["data"], "auth.json"))
+    auth = _auth(env, where["data"])
     catalog = _loads(os.path.join(where["cache"], "models.json"))
     bare = policy(full[0], env, box)
     config = resolved(full[0], bare)
