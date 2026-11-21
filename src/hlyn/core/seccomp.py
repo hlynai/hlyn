@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import ctypes
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from ..error import Failed, Unsupported
 from . import notify  # at import time: after the seal nothing more may be loaded
@@ -452,24 +452,62 @@ def _rule(ctx: int, action: int, name: str, args: Iterable[Arg] = ()) -> None:
         raise Failed(f"could not add a seccomp rule for {name!r}: error {-rc}")
 
 
+# Calls this libseccomp refused even by number while building the filter: each
+# is refused by a filter of hlyn's own (`_refuse`) once the main one is loaded.
+_missed: list[int] = []
+
+
 def _late_rule(ctx: int, action: int, name: str) -> None:
-    """`_rule`, by number where this libseccomp lacks the name; a libseccomp
-    that refuses the number too leaves the call as `unfiltered` reports."""
+    """`_rule`, by number where this libseccomp lacks the name. A libseccomp
+    that refuses the number too (2.5.5: error 14 for `setxattrat`) can't
+    filter it, so it is refused instead (`_refuse`): never left open (ares
+    2026-11-18, finding 18)."""
     if _nr(name) == BAD and name in LATE:
-        lib().seccomp_rule_add_array(ctx, action, LATE[name], 0, None)
+        if lib().seccomp_rule_add_array(ctx, action, LATE[name], 0, None) != 0:
+            _missed.append(LATE[name])
         return
     _rule(ctx, action, name)
 
 
+# AUDIT_ARCH_* for the machines hlyn seals on; LATE's numbers are the same on both.
+NATIVE = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
+
+
+def _refuse(numbers: Sequence[int]) -> None:
+    """Install a second filter that answers EPERM to `numbers`, in classic BPF
+    written here (`seccomp(2)`'s own example shape: check the architecture,
+    compare the number, return). Filters stack, and the kernel takes the most
+    restrictive answer, so an error from this one wins over the main filter's
+    notification: the calls are refused rather than sent to the gate."""
+    import platform
+    import struct
+
+    arch = NATIVE.get(platform.machine())
+    if arch is None:
+        raise Failed(f"no filter for {platform.machine()} to refuse calls libseccomp can't name. "
+                     "The process is NOT confined.")
+    load_word, jump_eq, give = 0x20, 0x15, 0x06  # BPF_LD|W|ABS, BPF_JMP|JEQ|K, BPF_RET|K
+    count = len(numbers)
+    insns = [(load_word, 0, 0, 4), (jump_eq, 0, count + 1, arch), (load_word, 0, 0, 0)]
+    insns += [(jump_eq, count - i, 0, number) for i, number in enumerate(numbers)]
+    insns += [(give, 0, 0, ALLOW), (give, 0, 0, ERROR | EPERM)]
+    code = b"".join(struct.pack("=HBBI", *insn) for insn in insns)
+    buffer = ctypes.create_string_buffer(code, len(code))
+
+    class Program(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+    program = Program(len(insns), ctypes.cast(buffer, ctypes.c_void_p))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(22, 2, ctypes.byref(program), 0, 0) != 0:  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
+        raise Failed(f"the kernel refused the filter for calls libseccomp can't name "
+                     f"(error {ctypes.get_errno()}). The process is NOT confined.")
+
+
 def _notify_call(ctx: int, name: str) -> None:
-    """Send `name` to the gate, by number where this libseccomp lacks the name
-    (a libseccomp that has neither refuses the number: `unfiltered` says which
-    calls are then left out)."""
-    nr = _nr(name)
-    if nr == BAD and name in LATE:
-        lib().seccomp_rule_add_array(ctx, NOTIFY, LATE[name], 0, None)
-        return
-    _rule(ctx, NOTIFY, name)
+    """Send `name` to the gate, by number where this libseccomp lacks the name;
+    one it refuses even by number is refused instead (`_late_rule`)."""
+    _late_rule(ctx, NOTIFY, name)
 
 
 def unfiltered() -> list[str]:
@@ -794,6 +832,7 @@ def load(policy: Policy, watch: bool = False, datagrams: bool = False, meta: boo
     api = lib()
     if named:
         notify._lib()  # raises, naming the fix, before anything is loaded
+    _missed.clear()
     ctx = _build(policy, watch, datagrams, meta)
     try:
         ctypes.set_errno(0)
@@ -809,6 +848,8 @@ def load(policy: Policy, watch: bool = False, datagrams: bool = False, meta: boo
                 f"the kernel refused the syscall filter (error {code}). "
                 "The process is NOT confined."
             )
+        if _missed:
+            _refuse(sorted(set(_missed)))
         if not named:
             return None
         fd = int(api.seccomp_notify_fd(ctx))

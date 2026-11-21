@@ -183,7 +183,7 @@ def test_hlyn_run_waits_for_the_proxy_to_finish_before_sealing():
     """Finding 12: `hlyn run` sealed the log while the proxy could still be
     writing to it. It now waits for the proxy to exit, up to a limit."""
     began = time.monotonic()
-    cli._settled(Way(0.3))
+    cli._settled(Way(0.3), limit=6.0)
     waited = time.monotonic() - began
     cli._settled(Way(60), limit=0.2)
     bounded = time.monotonic() - began - waited

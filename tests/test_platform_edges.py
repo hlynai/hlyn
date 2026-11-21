@@ -86,7 +86,7 @@ def test_choosing_a_port_never_stops_the_proxys_loop(monkeypatch):
                 ticks += 1
 
         ticker = asyncio.ensure_future(tick())
-        await served.listen(0)
+        await served.listen(0, aside=True)
         ticker.cancel()
         await served.close()
         return ticks

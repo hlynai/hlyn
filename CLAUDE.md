@@ -40,6 +40,7 @@ hlyn is security software, and bugs hide in code only we have run. A kernel faci
 Run what CI runs, and fix the code until it passes. A green test run is not enough: on 2026-10-19 the release stopped on lint that the tests never saw.
 - `ruff check .` and `mypy --platform linux` (CI type-checks for Linux; on macOS plain `mypy` also flags Linux-only calls such as `os.setxattr`). Install them in a scratch venv, never globally.
 - When `native/` changed: `cargo clippy --release -- -D warnings` and `cargo test --lib` in `native/`, and `clippy` plus `cargo test` in `native/report/` (`.github/workflows/release.yml`, "check").
+- **A pre-commit hook runs the lint step** (`tools/install-hooks.sh` once per checkout; `HLYN_LINT` names the scratch environment with ruff and mypy). Never pipe a check into `tail` in an `&&` chain: the pipe hides its exit code.
 - **No silencing.** Don't add `noqa`, `type: ignore` or a ruff `ignore` to get past a check. Where a rule is truly wrong for one line, the line says why, as the existing ones do (`# noqa: BLE001 - whatever it was, this call is refused and the gate goes on`).
 
 ## Evidence

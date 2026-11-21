@@ -319,6 +319,17 @@ def load(policy: Policy, tag: str | None = None, port: int | None = None) -> int
     # when it was needed and possible; that decision is read here, from
     # whether there is a gate to hand to.
     gated = not named and gate._handoff is not None
+    if not named and (sockets(policy) or guards(policy)) and not notify.ready():
+        # No gate can run here at all: unix sockets (before ABI 9) and changes
+        # to files' mode, owner, times and attributes would go unchecked. Refused
+        # rather than sealed with less than the policy says, as an old kernel is
+        # (ares 2026-11-18, finding 19). Inside another listener, by contrast,
+        # the outer hlyn's gate checks this process (`watched`), so it seals.
+        raise Unsupported(
+            "this machine can't run hlyn's gate (it needs libseccomp 2.5 or newer and seccomp user "
+            "notification, Linux 5.0+), so unix sockets and changes to files' mode, owner and "
+            "attributes couldn't be checked. Update libseccomp (libseccomp2) and run it again."
+        )
     watch = gated and sockets(policy)
     meta = (bool(named) or gated) and guards(policy)
     if watch:

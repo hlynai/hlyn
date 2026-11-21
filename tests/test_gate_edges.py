@@ -113,9 +113,116 @@ def test_ports_mode_refuses_sctp_which_landlock_cant_check(tmp_path):
 
 @linux
 @pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
-def test_with_the_network_and_writes_open_none_of_that_is_refused(tmp_path):
-    """The allowed twin of the test above: --net-any and --write on the file
-    leave SCTP and file_setattr to the kernel (EINVAL, ENOSYS or ok: never
-    hlyn's EPERM or EPROTONOSUPPORT for SOCK_STREAM 0)."""
-    said = confined(tmp_path, "--net-any", "--write", str(tmp_path), "--exec", sys.executable)
-    assert said["stream-tcp"] == "made" and said["file_setattr"] != "EPERM"
+def test_with_the_network_open_sctp_works_and_unconfined_file_setattr_isnt_refused(tmp_path):
+    """The allowed twins: with --net-any, SCTP and SOCK_SEQPACKET sockets are
+    made (this kernel has SCTP); and file_setattr outside hlyn gets the
+    kernel's own answer, never EPERM. Inside a write grant it is still
+    refused: the gate doesn't perform it for the agent (FINDINGS)."""
+    import subprocess
+
+    said = confined(tmp_path, "--net-any", "--exec", sys.executable)
+    assert said["stream-sctp"] == "made" and said["seqpacket"] == "made"
+    done = subprocess.run([sys.executable, str(tmp_path / "probe.py"), str(tmp_path / "target")],
+                          capture_output=True, text=True, check=False)
+    print("unconfined:", done.stdout)
+    assert "file_setattr EPERM" not in done.stdout and "file_setattr" in done.stdout
+
+
+REFUSE = r"""
+import ctypes, errno
+from hlyn.core import seccomp
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+def call(nr):
+    return "ok" if libc.syscall(nr, 0, 0, 0, 0, 0) == 0 else errno.errorcode.get(ctypes.get_errno())
+print("before", call(1000))
+libc.prctl(38, 1, 0, 0, 0)  # PR_SET_NO_NEW_PRIVS, as the main filter sets it
+seccomp._refuse([1000])
+print("after", call(1000), "other", call(1001))
+"""
+
+
+@linux
+def test_a_call_libseccomp_cant_name_is_refused_by_hlyns_own_filter():
+    """Finding 18: a call this libseccomp refused even by number was left
+    open. `_refuse` answers EPERM to it; before, and for any other number,
+    the kernel's own ENOSYS (the twin)."""
+    import subprocess
+
+    from conftest import SRC
+
+    done = subprocess.run([sys.executable, "-c", REFUSE], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC})
+    print(done.stdout, done.stderr[-500:])
+    assert done.stdout.split() == ["before", "ENOSYS", "after", "EPERM", "other", "ENOSYS"]
+
+
+NO_GATE = r"""
+from hlyn import Policy
+from hlyn.core import linux, notify
+from hlyn.error import Unsupported
+notify.ready = lambda: False
+for name, plan in (("limited", Policy(write=["/tmp"], net=False)), ("open", Policy(write=True, net=True))):
+    try:
+        linux.load(plan)
+        print(name, "sealed")
+    except Unsupported as exc:
+        print(name, "refused:", str(exc)[:60])
+"""
+
+
+@linux
+@pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
+def test_a_seal_that_needs_the_gate_is_refused_where_no_gate_can_run(tmp_path):
+    """Finding 19: with no seccomp notification at all, the seal went on
+    without checking unix sockets or metadata changes. Now it is refused,
+    naming the fix; a policy that needs no gate (writes and network open)
+    still seals."""
+    import subprocess
+
+    from conftest import SRC
+
+    done = subprocess.run([sys.executable, "-c", NO_GATE], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC}, cwd=tmp_path)
+    print(done.stdout, done.stderr[-500:])
+    lines = done.stdout.splitlines()
+    assert lines[0].startswith("limited refused: this machine can't run hlyn's gate")
+    assert lines[1] == "open sealed"
+
+
+THROUGH_LOAD = r"""
+import ctypes, errno, os
+from hlyn import Policy
+from hlyn.core import seccomp
+api = seccomp.lib()
+real_add = api.seccomp_rule_add_array
+def add(ctx, action, nr, count, block):  # a libseccomp that refuses fchmodat2's number
+    return -14 if nr == 452 else real_add(ctx, action, nr, count, block)
+class Lib:
+    def __getattr__(self, name):
+        return add if name == "seccomp_rule_add_array" else getattr(api, name)
+seccomp.lib = lambda: Lib()
+real_nr = seccomp._nr
+seccomp._nr = lambda name: seccomp.BAD if name == "fchmodat2" else real_nr(name)
+fd = seccomp.load(Policy(write=["/tmp"], net=True), meta=True)
+os.close(fd)  # no gate: anything still sent to it is ENOSYS
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+rc = libc.syscall(452, -100, b"/nonexistent", 0o600, 0)
+print("fchmodat2", errno.errorcode.get(ctypes.get_errno()))
+"""
+
+
+@linux
+def test_loading_a_policy_refuses_what_libseccomp_couldnt_name():
+    """Finding 18, through `load`: with a libseccomp that refuses
+    fchmodat2's number, the call is EPERM (hlyn's own filter), not left open
+    or sent to a gate that may not be there."""
+    import subprocess
+
+    from conftest import SRC
+
+    done = subprocess.run([sys.executable, "-c", THROUGH_LOAD], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC})
+    print(done.stdout, done.stderr[-800:])
+    assert done.stdout.strip() == "fchmodat2 EPERM"

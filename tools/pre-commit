@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Refuses a commit that fails what CI's lint step runs: ruff, then mypy for
+# Linux. Each check runs on its own, so a failure can't be hidden by a pipe
+# or an && chain (twice a commit went in with findings that way).
+#
+# Install: tools/install-hooks.sh. The tools come from a scratch environment,
+# never a global install: set HLYN_LINT to its folder (with bin/ruff and
+# bin/mypy), or have both on PATH. Skip once, knowingly: git commit --no-verify.
+set -u
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+tool() {
+    if [ -n "${HLYN_LINT:-}" ] && [ -x "$HLYN_LINT/bin/$1" ]; then
+        echo "$HLYN_LINT/bin/$1"
+    elif command -v "$1" >/dev/null 2>&1; then
+        command -v "$1"
+    else
+        echo "pre-commit: $1 not found. Make a scratch environment and point HLYN_LINT at it:" >&2
+        echo "  uv venv /tmp/hlyn-lint && VIRTUAL_ENV=/tmp/hlyn-lint uv pip install ruff mypy" >&2
+        exit 1
+    fi
+}
+ruff=$(tool ruff) || exit 1
+mypy=$(tool mypy) || exit 1
+"$ruff" check . || { echo "pre-commit: ruff found problems; the commit was not made." >&2; exit 1; }
+"$mypy" --platform linux || { echo "pre-commit: mypy found problems; the commit was not made." >&2; exit 1; }

@@ -845,7 +845,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             os.close(fd)
 
 
-def _settled(way: Any, limit: float = 6.0) -> None:
+def _settled(way: Any, limit: float = 0.5) -> None:
     """Wait, briefly, for the proxy to finish and exit once the command has.
 
     It writes its last refusals and each repeat's total to the run's log on
@@ -853,7 +853,8 @@ def _settled(way: Any, limit: float = 6.0) -> None:
     seal would leave the run's end unsealed (finding 12). It exits once no
     process holds its lifetime pipe; a background child of the command that
     still does keeps it serving, and its later records follow the seal, as
-    they should."""
+    they should: so the wait is short (an exiting proxy takes tens of ms), and
+    a run that leaves a program behind returns at once (test_hostmode)."""
     if way is None:
         return
     end = time.monotonic() + limit

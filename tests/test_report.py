@@ -1007,7 +1007,9 @@ def test_any_path_leaves_the_kernels_fields_as_they_were(name, pid, op, target):
         assert found.target == target
 
 
-SHELLS = [sh for sh in ("/bin/bash", "/bin/zsh", "/bin/sh") if os.access(sh, os.X_OK)]
+# Shells with $'...' (bash, 3.2 on macOS too; zsh). Debian's /bin/sh is dash,
+# which has none (measured on Linux, 2026-11-21), so it isn't one of them.
+SHELLS = [sh for sh in ("/bin/bash", "/bin/zsh") if os.access(sh, os.X_OK)]
 PATHS = st.lists(st.one_of(st.characters(blacklist_characters="\0/", blacklist_categories=("Cs",)),
                            st.integers(0x80, 0xFF).map(lambda b: os.fsdecode(bytes([b])))),
                  min_size=1, max_size=12).map(lambda cs: "/tmp/" + "".join(cs))

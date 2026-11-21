@@ -316,7 +316,8 @@ def ansi_c(text: str) -> str:
     to choose, escape sequences and newlines included; `shlex.quote` would pass
     those to the terminal (ares 2026-11-18). Each byte of anything a terminal
     could interpret is written `\\xHH`, which bash (3.2 on macOS too), zsh and
-    ksh all read; a byte that wasn't UTF-8 (`os.fsdecode`) is that byte again."""
+    ksh read (dash, Debian's /bin/sh, has no `$'...'`); a byte that wasn't
+    UTF-8 (`os.fsdecode`) is that byte again."""
     out = []
     for ch in text:
         if ch in "\\'":

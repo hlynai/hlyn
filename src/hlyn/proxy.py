@@ -597,7 +597,7 @@ class Proxy:
 
     # -- listening ------------------------------------------------------------
 
-    async def listen(self, port: int = 0) -> int:
+    async def listen(self, port: int = 0, aside: bool = False) -> int:
         """Listen on `127.0.0.1:port` and `[::1]:port`; return the port.
 
         Port 0 picks a free one. A port something else already listens on at
@@ -605,9 +605,15 @@ class Proxy:
         `localhost:P` in the profile also matches those addresses), and so is
         one whose `[::1]` side is taken. IPv6 being off is not an error.
         """
-        # Off the event loop: checking a port dials each of this machine's
-        # addresses with a 0.5 s timeout, up to 20 ports (finding 41).
-        bound = await asyncio.get_running_loop().run_in_executor(None, bind, port, self._taken)
+        # With `aside`, off the event loop: checking a port dials each of this
+        # machine's addresses with a 0.5 s timeout, up to 20 ports, and a run's
+        # port chosen while others are served would stall them (finding 41).
+        # Never before the seal: the executor's thread would make Landlock
+        # refuse to seal the proxy (measured on Linux 7.0.14).
+        if aside:
+            bound = await asyncio.get_running_loop().run_in_executor(None, bind, port, self._taken)
+        else:
+            bound = bind(port, self._taken)
         return await self.adopt(bound)
 
     async def adopt(self, bound: Sequence[socket.socket]) -> int:
@@ -1654,7 +1660,7 @@ class _Control:
             if not isinstance(ask, dict):
                 raise ValueError("not an object")
             if "open" in ask and len(fds) <= 1:
-                port = await self.proxy.listen()
+                port = await self.proxy.listen(aside=True)  # sealed and serving: off the loop
                 self.sinks.add(port, fds.pop() if fds else None)
                 reply = {"open": ask["open"], "port": port}
             elif "close" in ask and isinstance(ask["close"], int) and not fds:

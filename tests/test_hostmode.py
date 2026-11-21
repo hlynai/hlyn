@@ -1103,8 +1103,11 @@ def test_the_gates_refusals_reach_the_log_from_every_entry_point(tmp_path, entry
     docker.close()
     # Five connects to the same address: written on the 1st, 2nd and 4th, the
     # way every hlyn log collapses repeats.
-    seen = [row.get("seen", 1) for row in rows if row["target"] == "140.82.112.5:443"]
-    assert seen == [1, 2, 4]
+    seen = [(row.get("seen", 1), row.get("final", False))
+            for row in rows if row["target"] == "140.82.112.5:443"]
+    # The 1st, 2nd and 4th, then the final count as the gate finishes (ares
+    # 2026-11-18, finding 43: the 5th was never written).
+    assert seen == [(1, False), (2, False), (4, False), (5, True)]
 
 
 @linux
