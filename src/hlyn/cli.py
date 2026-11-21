@@ -3,6 +3,7 @@
 
     hlyn run -- python agent.py          confine, then run it
     hlyn claude                          Claude Code, confined to this folder
+    hlyn opencode                        OpenCode, confined to this folder
     hlyn probe                          what can this machine enforce
     hlyn show --read /src                what would this policy grant
     hlyn presets                         what is available out of the box
@@ -24,7 +25,7 @@ import time
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
-from . import __version__, jail, spec
+from . import __version__, agents, jail, spec
 from .error import Error, Invalid
 from .policy import Policy, plain, ports, preset, presets
 
@@ -98,6 +99,18 @@ def build() -> argparse.ArgumentParser:
                          "keychain, outside the agent's reach")
     cc.add_argument("--logout", action="store_true", help="macOS: remove the token --login kept")
     cc.add_argument("cmd", nargs=argparse.REMAINDER, help="-- arguments for claude")
+
+    oc = sub.add_parser(
+        "opencode", help="run OpenCode confined to this folder (flags add to what it gets)",
+    )
+    grants(oc, starts=False)
+    oc.add_argument("--no-report", action="store_true",
+                    help="do not list what was blocked when OpenCode ends")
+    oc.add_argument("--json", action="store_true",
+                    help="print the list of what was blocked as JSON (on stderr)")
+    oc.add_argument("-y", "--yes", action="store_true",
+                    help="start without showing what OpenCode gets and asking first")
+    oc.add_argument("cmd", nargs=argparse.REMAINDER, help="-- arguments for opencode")
 
     keep = sub.add_parser("log", help="check a --log file for edits")
     keeps = keep.add_subparsers(dest="act", required=True)
@@ -872,19 +885,6 @@ def _starting(way: Any, final: bool = False) -> None:
         print(f"hlyn: {trouble}", file=sys.stderr)
 
 
-def _signed(had: set[str], note: str | None, env: Any) -> tuple[bool, str]:
-    """Whether and how Claude Code will sign in, for `hlyn claude`'s summary."""
-    from . import claude
-
-    if note:
-        return False, "none found: run hlyn claude --login first"
-    if had:
-        return True, f"from {', '.join(sorted(had))}"
-    if env.get(claude.TOKEN):
-        return True, "hlyn's keychain token, given to Claude Code only"
-    return True, "its own sign-in file in its state folder"
-
-
 def _examples() -> list[str]:
     """Flags worth typing at the question, from this machine: a folder you
     have (the first of the usual ones), a host people commonly need, and a
@@ -895,7 +895,7 @@ def _examples() -> list[str]:
     return [f"--read {folder}", "--net github.com", "--write ./dist"]
 
 
-def _ask(first: bool = True) -> bool | list[str]:
+def _ask(first: bool = True, name: str = "Claude Code") -> bool | list[str]:
     """Ask whether to start. True, False, or more flags to add (as typed).
     Only a y starts it; a bare Enter asks again. The question and its examples
     are printed with `first`; asking again after a mistake is only the prompt."""
@@ -910,7 +910,7 @@ def _ask(first: bool = True) -> bool | list[str]:
         if first:
             shown = [f"    {flag:<26}{paint(what, 'dim')}"
                      for flag, what in zip(_examples(), meaning, strict=True)]
-            sys.stderr.write(f"\n  {paint('Start Claude Code?', 'bold')}  {keys}\n"
+            sys.stderr.write(f"\n  {paint(f'Start {name}?', 'bold')}  {keys}\n"
                              f"  {paint('Or give it more first by typing flags, for example:', 'dim')}\n"
                              + "\n".join(shown) + "\n")
             first = False
@@ -938,9 +938,9 @@ def _ask(first: bool = True) -> bool | list[str]:
         print(f"  hlyn: type y to start, n to stop, or flags such as {_examples()[0]}.", file=sys.stderr)
 
 
-def _more(args: argparse.Namespace, words: list[str]) -> argparse.Namespace:
+def _more(args: argparse.Namespace, words: list[str], prog: str = "hlyn claude") -> argparse.Namespace:
     """`args` with the flags typed at `_ask` added, parsed as `hlyn claude` parses them."""
-    part = argparse.ArgumentParser(prog="hlyn claude", add_help=False, exit_on_error=False)
+    part = argparse.ArgumentParser(prog=prog, add_help=False, exit_on_error=False)
     for name in ("--read", "--write", "--exec", "--net", "--env"):
         part.add_argument(name, action="append", default=[])
     for name in ("--exec-any", "--net-any", "--env-any"):
@@ -957,6 +957,69 @@ def _more(args: argparse.Namespace, words: list[str]) -> argparse.Namespace:
     for field in ("exec_any", "net_any", "env_any"):
         setattr(merged, field, getattr(args, field) or getattr(extra, field))
     return merged
+
+
+def _agent(args: argparse.Namespace, cmd: list[str], kit: agents.Kit) -> int:
+    """`hlyn claude` and `hlyn opencode`: the agent (`kit`, the module that
+    knows it) with what it needs, shown to a person at a terminal, who says
+    yes or adds flags first; then run with its own /proc on Linux and the
+    compact report at the end. A script (or -y) gets the warnings instead."""
+    if args.no_tmp:
+        raise Error(kit.NOTMP)
+    full = kit.command(cmd)
+    done = kit.early(args, full)
+    if done is not None:
+        return done
+    go = kit.start(full, os.environ, tuple(args.env or ()))
+    asking = not args.yes and sys.stdin.isatty() and sys.stderr.isatty()
+    again = False  # the question again after a mistake: no table, no examples
+    while True:
+        plan = _policy(args, go.base)
+        if not args.log and not args.no_log:
+            # Not the terminal: the record would draw over the agent's screen.
+            from .agents import record
+
+            plan = plan.with_(log=record(plan.writes(), kit.NAME))
+        if not (_exposed(plan, quiet=asking, known=go.known) and _reach(plan, quiet=asking)
+                and _later(plan, go.known, quiet=asking) and _shm(plan, quiet=asking)):
+            return 2
+        if not asking:
+            if go.note:
+                print(go.note, file=sys.stderr)
+            break
+        from .later import found
+        from .policy import under
+        from .secret import exposed
+
+        log_to = plan.log if isinstance(plan.log, str) else None
+        # Secrets in the agent's own folders (its sign-in file, a plugin's
+        # .npmrc) are left out for the reason `known` is.
+        mine = [path for path in exposed(plan)
+                if not any(under(os.path.realpath(path), os.path.realpath(k)) for k in go.known)]
+        if not again:
+            print(go.show(plan, mine, found(plan, go.known), log_to, sys.stderr), file=sys.stderr)
+        answer = _ask(first=not again, name=kit.TITLE)
+        again = False
+        if answer is True:
+            break
+        if answer is False:
+            print("hlyn: not started.", file=sys.stderr)
+            return 0
+        try:
+            args = _more(args, answer, f"hlyn {kit.NAME}")
+        except Error as exc:
+            print(f"  hlyn: {exc}", file=sys.stderr)
+            again = True
+        print(file=sys.stderr)
+    jail.unbuilt(plan)
+    jail._ready(plan)
+    if not args.no_report and isinstance(plan.tmp, str):
+        from .report import BLOCKED
+
+        full = kit.hinted(full, os.path.join(plan.tmp, BLOCKED), os.environ)
+    brief = {"log": plan.log if isinstance(plan.log, str) else None, "hide": go.hide, "who": go.who,
+             "name": kit.TITLE, "verb": f"hlyn {kit.NAME}"}
+    return _launch(full, plan, args.no_report, args.json, own=True, brief=brief)
 
 
 def _later(plan: Policy, known: tuple[str, ...] = (), quiet: bool = False) -> bool:
@@ -1049,7 +1112,7 @@ def _stdin(plan: Policy) -> None:
           f"names it. Add --no-stdin to give it /dev/null instead.", file=sys.stderr)
 
 
-def _exposed(plan: Policy, quiet: bool = False) -> bool:
+def _exposed(plan: Policy, quiet: bool = False, known: tuple[str, ...] = ()) -> bool:
     """Warn, on stderr, when the policy lets secrets out. By default the run
     goes ahead: the user may mean it, and the message says how to say so.
 
@@ -1060,13 +1123,16 @@ def _exposed(plan: Policy, quiet: bool = False) -> bool:
 
     Returns False when the filters make it an error
     (PYTHONWARNINGS=error::hlyn.Exposed, or -W error): the run is refused,
-    which is how a CI job keeps a leaky policy from shipping.
+    which is how a CI job keeps a leaky policy from shipping. Paths under
+    `known` (an agent's own folders, granted on purpose) are left out.
     """
     import warnings
 
+    from .policy import under
     from .secret import Exposed, exposed, partial, warning
 
-    found = exposed(plan)
+    found = [path for path in exposed(plan)
+             if not any(under(os.path.realpath(path), os.path.realpath(k)) for k in known)]
     short = partial(found)
     if not found:
         if short and not quiet:
@@ -1315,83 +1381,11 @@ def _run(argv: Sequence[str] | None = None) -> int:
     if cmd and cmd[0] == "--":
         cmd = cmd[1:]
 
-    if args.verb == "claude":
-        from . import claude
+    if args.verb in ("claude", "opencode"):
+        from . import claude, opencode
 
-        if args.no_tmp:
-            raise Error("hlyn claude needs its private folder: Claude Code keeps its temporary "
-                        "files there (CLAUDE_CODE_TMPDIR). Use hlyn run -- claude for another layout.")
-        full = claude.command(cmd)
-        if args.login:
-            print(claude.login(full[0], os.environ), file=sys.stderr)
-            return 0
-        if args.logout:
-            gone = claude.forget(os.environ)
-            print("hlyn: removed the sign-in hlyn claude kept." if gone
-                  else "hlyn: there was no sign-in to remove.", file=sys.stderr)
-            return 0
-        had = {name for name in claude.SIGNINS if os.environ.get(name)}
-        note = claude.signin(os.environ)
-        signed = _signed(had, note, os.environ)
-        box = claude.prepare(os.environ)
-        base = claude.policy(full[0], os.environ, box)
-        # Claude Code's own state folder holds settings and hooks that run at
-        # its next start, which is why the README says to start it with
-        # `hlyn claude` every time. Granted here on purpose, so `_later` says
-        # nothing about it; everything else it finds is still a surprise.
-        known = (claude.state(os.environ),)
-        # A person at a terminal sees what Claude Code gets and says yes
-        # first; a script (or -y) gets the warnings as before.
-        asking = not args.yes and sys.stdin.isatty() and sys.stderr.isatty()
-        again = False  # the question again after a mistake: no table, no examples
-        while True:
-            plan = _policy(args, base)
-            if not args.log and not args.no_log:
-                # Not the terminal: the record would draw over Claude Code's screen.
-                plan = plan.with_(log=claude.record(plan.writes()))
-            if not (_exposed(plan, quiet=asking) and _reach(plan, quiet=asking)
-                    and _later(plan, known, quiet=asking) and _shm(plan, quiet=asking)):
-                return 2
-            if not asking:
-                if note:
-                    print(note, file=sys.stderr)
-                break
-            from .later import found
-            from .secret import exposed
-
-            log_to = plan.log if isinstance(plan.log, str) else None
-            # Secrets in Claude Code's own state folder (its sign-in file, a
-            # plugin's .npmrc) are left out for the reason `known` is.
-            from .policy import under
-
-            mine = [path for path in exposed(plan)
-                    if not any(under(os.path.realpath(path), os.path.realpath(k)) for k in known)]
-            if not again:
-                print(claude.describe(plan, base, signed, mine, found(plan, known), log_to, sys.stderr),
-                      file=sys.stderr)
-            answer = _ask(first=not again)
-            again = False
-            if answer is True:
-                break
-            if answer is False:
-                print("hlyn: not started.", file=sys.stderr)
-                return 0
-            try:
-                args = _more(args, answer)
-            except Error as exc:
-                print(f"  hlyn: {exc}", file=sys.stderr)
-                again = True
-            print(file=sys.stderr)
-        jail.unbuilt(plan)
-        jail._ready(plan)
-        if not args.no_report and isinstance(plan.tmp, str):
-            from .report import BLOCKED
-
-            full = claude.hinted(full, os.path.join(plan.tmp, BLOCKED))
-        hosts = claude.mcp_hosts()
-        brief = {"log": plan.log if isinstance(plan.log, str) else None, "hide": claude.expected,
-                 "who": lambda entry: claude.whose(entry, hosts)}
-        return _launch(full, plan, args.no_report, args.json, own=True, brief=brief)
+        kit: agents.Kit = claude if args.verb == "claude" else opencode
+        return _agent(args, cmd, kit)
 
     if args.verb == "watch":
         if not cmd:

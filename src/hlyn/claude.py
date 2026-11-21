@@ -35,55 +35,27 @@ import re
 import shutil
 import sys
 import tempfile
-import textwrap
 from collections.abc import MutableMapping
-from typing import TextIO
+from typing import Any, TextIO
 from urllib.parse import urlsplit
 
+from . import agents
+from .agents import basics, install, record, risky
 from .error import Error
-from .policy import Policy, under
+from .policy import Policy
 
-__all__ = ["HOSTS", "command", "forget", "login", "policy", "prepare", "save", "saved", "signin", "state"]
+__all__ = ["HOSTS", "command", "forget", "login", "policy", "prepare", "record", "risky", "save", "saved",
+           "signin", "state"]
+
+NAME = "claude"
+TITLE = "Claude Code"
+NOTMP = ("hlyn claude needs its private folder: Claude Code keeps its temporary files there "
+         "(CLAUDE_CODE_TMPDIR). Use hlyn run -- claude for another layout.")
 
 # The model API, and the host that refreshes a signed-in session's token
 # (TOKEN_URL in Claude Code 2.1). Nothing else: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
 # turns off what would otherwise go to telemetry, error reports and updates.
 HOSTS: tuple[str, ...] = ("api.anthropic.com", "platform.claude.com")
-
-# System shell start-up files, read by the shell Claude Code's Bash tool
-# starts (and, on macOS, the PATH list its path_helper reads). World-readable
-# configuration, no secrets; refused, each command reports them.
-SHELLS: tuple[str, ...] = (
-    "/etc/profile", "/etc/zprofile", "/etc/zshrc", "/etc/zshenv", "/etc/bashrc", "/etc/bash.bashrc",
-    "/etc/paths", "/etc/paths.d", "/etc/profile.d",
-)
-
-# git's configuration. git stops ("fatal: unable to access") when a config
-# file exists and can't be read, so without these every git command fails for
-# anyone with a ~/.gitconfig, or with Homebrew's git. `~/.git-credentials`
-# stays closed, and so does `~/.config/git/credentials`, git's other
-# credential store: the files git reads there are named, not the folder.
-GIT: tuple[str, ...] = (
-    "/etc/gitconfig", "/opt/homebrew/etc/gitconfig", "/usr/local/etc/gitconfig",
-    "~/.gitconfig", "~/.config/git/config", "~/.config/git/ignore", "~/.config/git/attributes",
-)
-
-# macOS: /usr/bin/git and the other developer tools are stubs that run the
-# real ones from here, and git reads iconv's tables. CoreFoundation reads
-# ~/.CFUserTextEncoding (the user's text encoding) in every program.
-TOOLS: tuple[str, ...] = (
-    "/Library/Developer/CommandLineTools", "/Applications/Xcode.app", "/usr/share/i18n",
-    "~/.CFUserTextEncoding",
-)
-
-# Linux: kernel settings Claude Code's runtime (Bun) reads to size its memory,
-# refused on every run otherwise. Single files of numbers, nothing per process.
-# (It also needs its own /proc/self, in every program it starts: `procns`, `cli._own`.)
-KERNEL: tuple[str, ...] = (
-    "/sys/kernel/mm/transparent_hugepage/enabled", "/proc/sys/vm/mmap_min_addr",
-    "/proc/sys/vm/overcommit_memory", "/sys/devices/system/cpu/online",
-)
-
 
 # Where Claude Code keeps its own housekeeping, outside its state folder:
 # version locks (native installs) and its cache, which holds its MCP servers'
@@ -93,18 +65,6 @@ KEEPING: tuple[str, ...] = (
     "~/.local/state/claude/locks",
     "~/Library/Caches/claude-cli-nodejs" if sys.platform == "darwin" else "~/.cache/claude-cli-nodejs",
 )
-
-
-def _limits() -> list[str]:
-    """Linux: the memory and CPU limits of the cgroup hlyn runs in, which the
-    command starts in too, read by Bun the same way."""
-    try:
-        with open("/proc/self/cgroup", encoding="utf-8") as fh:
-            line = next((row for row in fh if row.startswith("0::")), "")
-    except OSError:
-        return []
-    where = os.path.join("/sys/fs/cgroup", line[3:].strip().lstrip("/"))
-    return [os.path.join(where, name) for name in ("memory.max", "memory.high", "cpu.max")]
 
 
 def command(args: list[str]) -> list[str]:
@@ -118,7 +78,7 @@ def command(args: list[str]) -> list[str]:
     return [found, *args]
 
 
-def hinted(full: list[str], path: str) -> list[str]:
+def hinted(full: list[str], path: str, env: MutableMapping[str, str] | None = None) -> list[str]:
     """`full` (from `command`) with one short line added to Claude Code's
     system prompt: where hlyn lists what it refused and the flag that would
     allow it (`report.Blocked`). Nothing is written into the person's project.
@@ -171,29 +131,12 @@ def policy(binary: str, env: MutableMapping[str, str], tmp: str) -> Policy:
                 + (wide or "a place keys or tokens live")
                 + ". Point it at a folder of Claude Code's own, or unset it to use ~/.claude."
             )
-    # The installation, by both names: `claude` is usually a link in a bin
-    # folder (`~/.local/bin`) pointing at the version it runs, and Claude Code
-    # lists both while starting.
-    # A folder that holds much more than the installation (a `claude` kept
-    # directly in ~ or /) is granted as the one file instead.
-    read = [cwd]
-    for name in (os.path.realpath(binary), binary):
-        folder = os.path.dirname(name)
-        read.append(name if risky(folder) else folder)
+    read = [cwd, *install(binary)]
     if not env.get("CLAUDE_CONFIG_DIR"):
         dotfile = os.path.join(os.path.expanduser("~"), ".claude.json")
         if os.path.exists(dotfile):
             read.append(dotfile)
-    # The terminal the person started it on. The shell Claude Code's Bash tool
-    # runs opens it for job control and prompts, and reports a refusal on every
-    # command without it. Typing into it stays refused by both kernels
-    # (`TIOCSTI`; FINDINGS.md, "Terminal control"), which is the dangerous part.
-    extra = [*SHELLS, *GIT, "/dev/tty"]
-    if sys.platform == "darwin":
-        extra += TOOLS
-    elif sys.platform == "linux":
-        extra += [*KERNEL, *_limits()]
-    read += [path for path in map(os.path.expanduser, extra) if os.path.exists(path)]
+    read += basics()
     keep = sorted(
         name for name in env
         if name.startswith(("ANTHROPIC_", "CLAUDE_"))
@@ -474,53 +417,11 @@ def prepare(env: MutableMapping[str, str]) -> str:
         # "0" is the renderer it starts with when nobody has chosen: it only
         # stops the question. Set CLAUDE_CODE_NO_FLICKER yourself to override.
         env["CLAUDE_CODE_NO_FLICKER"] = "0"
-    # zsh, the macOS default shell, makes its here-document files at
-    # $TMPPREFIX* (/tmp/zsh by default), not under TMPDIR.
-    env.setdefault("TMPPREFIX", os.path.join(box, "zsh"))
-    if sys.platform == "darwin":
-        # xcrun (behind /usr/bin/git) caches in the per-user temporary folder
-        # every app shares, and prints an error on each call when refused.
-        env.setdefault("xcrun_db", os.path.join(box, "xcrun_db"))
+    agents.shells(env, box)
     return box
 
 
 # -- what it will get, before it starts ---------------------------------------
-
-
-def record(writable: tuple[str, ...] | bool = ()) -> str:
-    """Where `hlyn claude` keeps its record of what was allowed and refused.
-
-    Not the terminal: the record's lines would draw over Claude Code's
-    screen. A file in the person's own log folder instead, outside the
-    project; `--log PATH` puts it elsewhere and `--no-log` turns it off.
-    If that folder is one Claude Code may write (started in the home
-    folder), the record goes to a private folder under the system's
-    temporary folder instead, where it can't be replaced (`Policy` refuses a
-    log the agent could delete).
-    """
-    home = os.path.expanduser("~")
-    if sys.platform == "darwin":
-        folder = os.path.join(home, "Library", "Logs", "hlyn")
-    else:
-        state_home = os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state")
-        folder = os.path.join(state_home, "hlyn")
-    real = os.path.realpath(folder)
-    if writable is True or any(under(real, os.path.realpath(item)) for item in writable or ()):
-        folder = os.path.join(tempfile.gettempdir(), f"hlyn-{os.getuid()}")
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    return os.path.join(folder, "claude.jsonl")
-
-
-def risky(where: str) -> str | None:
-    """Why starting in `where` gives Claude Code far more than a project,
-    or None. The project folder is granted whole, read and write."""
-    real = os.path.realpath(where)
-    home = os.path.realpath(os.path.expanduser("~"))
-    if real == home:
-        return "this is your home folder: Claude Code could read and change everything in it"
-    if real == "/" or real == os.path.dirname(home) or (len(real.split(os.sep)) <= 2 and real != home):
-        return f"{real} holds much more than a project: Claude Code could read and change all of it"
-    return None
 
 
 def expected(entry: object) -> bool:
@@ -584,79 +485,63 @@ def whose(entry: object, hosts: dict[str, str]) -> str:
     return hosts.get(getattr(entry, "target", "").rsplit(":", 1)[0], "")
 
 
-def _names(paths: list[str]) -> list[str]:
-    """`paths` as a person would type them: ./ inside this folder, ~/ in
-    the home folder; each once."""
-    from .report import safe, tilde
-
-    here = os.path.realpath(os.getcwd())
-    names: list[str] = []
-    for path in paths:
-        real = os.path.realpath(path)
-        name = safe("./" + os.path.relpath(real, here) if real.startswith(here + os.sep) else tilde(real))
-        if name not in names:
-            names.append(name)
-    return names
-
-
 def describe(plan: Policy, base: Policy, signed: tuple[bool, str], secrets: list[str], runs: list[str],
              log: str | None, stream: TextIO | None = None) -> str:
-    """What `hlyn claude` is about to give Claude Code, as a table to take in
-    at a glance: what it can use (✓), what it can't (✗), what to watch (!).
-    Fitted to the window; nothing wraps."""
+    """What `hlyn claude` is about to give Claude Code (`agents.describe`)."""
     from .report import tilde
-    from .term import Paint, table, width
 
-    stream = stream or sys.stderr
-    paint, cols = Paint(stream), width(stream)
     cwd = os.getcwd()
-
-    lines = [paint("hlyn claude: Claude Code, confined", "bold"), ""]
-    danger = risky(cwd)
-    if danger:
-        # A warning is a sentence, so it wraps to the window (a table cell is cut instead).
-        said = textwrap.wrap(danger[0].upper() + danger[1:] + ". Start it inside a project folder instead.",
-                             cols - 5)
-        lines += [f"  {paint('!', 'red', 'bold')}  {paint(said[0], 'red')}",
-                  *(f"     {paint(more, 'red')}" for more in said[1:]), ""]
-    rows: list[tuple[str, str, list[str | list[str]]]] = []
-
-    def add(mark: str, colour: str, what: str, where: str | list[str], access: str = "") -> None:
-        rows.append((mark, colour, [what, where, access]))
-
-    add("✓", "green", "this folder", tilde(cwd), "read + write")
     written = base.write if isinstance(base.write, tuple) else ()
     state = next((p for p in written if p not in (cwd, "/dev/tty")), None)
+    own: list[agents.Row] = []
     if state:
-        add("✓", "green", "Claude's state", tilde(state), "read + write")
-    named = plan.net if isinstance(plan.net, tuple) else ()
-    hosts = (["any host"] if plan.net is True
-             else [str(h).removesuffix(":443") for h in named] or ["none"])
-    add("✓", "green", "network", hosts, "connect")
-    add("✓", "green", "programs", "any, confined the same way", "run")
-    ok, how = signed
-    add("✓" if ok else "!", "green" if ok else "yellow", "sign-in", how, "use" if ok else "")
-    for field, word in (("read", "read"), ("write", "read + write")):
-        mine, theirs = getattr(plan, field), getattr(base, field)
-        if mine is True:
-            add("✓", "green", "also", "every file", word)
-        elif isinstance(mine, tuple):
-            extra = [tilde(p) for p in mine if p not in (theirs or ())]
-            if extra:
-                add("✓", "green", "also", extra, word)
-    if plan.shm:
-        add("!", "yellow", "also", "shared memory", "use")
-    if plan.env is True:
-        add("✓", "green", "also", "your whole environment, secrets included")
-    add("✗", "red", "everything else", "other folders, hosts, your keys", "blocked")
-    if secrets:
-        names = _names(secrets)
-        add("!", "yellow", "secret" if len(names) == 1 else "secrets", names, "readable")
-    if runs:
-        add("!", "yellow", "runs later", _names(runs), "writable")
-    lines += table(["what", "where", "access"], rows, cols, paint)
-    if runs:
-        lines.append(paint("  ! runs later: what's written there runs outside hlyn", "dim"))
-    if log:
-        lines += ["", paint(f"  record of what it's refused: {tilde(log)}", "dim")]
-    return "\n".join(lines)
+        own.append(("✓", "green", ["Claude's state", tilde(state), "read + write"]))
+    return agents.describe("hlyn claude: Claude Code, confined", "Claude Code", own, plan, base, signed,
+                           secrets, runs, log, stream)
+
+
+def early(args: Any, full: list[str]) -> int | None:
+    """`--login` and `--logout`, which end `hlyn claude` before any run."""
+    if args.login:
+        print(login(full[0], os.environ), file=sys.stderr)
+        return 0
+    if args.logout:
+        gone = forget(os.environ)
+        print("hlyn: removed the sign-in hlyn claude kept." if gone
+              else "hlyn: there was no sign-in to remove.", file=sys.stderr)
+        return 0
+    return None
+
+
+def signed(had: set[str], note: str | None, env: MutableMapping[str, str]) -> tuple[bool, str]:
+    """Whether and how Claude Code will sign in, for the opening table."""
+    if note:
+        return False, "none found: run hlyn claude --login first"
+    if had:
+        return True, f"from {', '.join(sorted(had))}"
+    if env.get(TOKEN):
+        return True, "hlyn's keychain token, given to Claude Code only"
+    return True, "its own sign-in file in its state folder"
+
+
+def start(full: list[str], env: MutableMapping[str, str], passed: tuple[str, ...] = ()) -> agents.Start:
+    """Everything `hlyn claude` works out before asking: the sign-in, the
+    folders made, the policy, and the opening table."""
+    had = {name for name in SIGNINS if env.get(name)}
+    note = signin(env)
+    sign = signed(had, note, env)
+    box = prepare(env)
+    base = policy(full[0], env, box)
+    servers = mcp_hosts(env)
+
+    def show(plan: Policy, secrets: list[str], runs: list[str], log: str | None, stream: TextIO) -> str:
+        return describe(plan, base, sign, secrets, runs, log, stream)
+
+    def who(entry: object) -> str:
+        return whose(entry, servers)
+
+    # Claude Code's own state folder holds settings and hooks that run at its
+    # next start, which is why the README says to start it with `hlyn claude`
+    # every time. Granted on purpose, so it isn't warned about; everything
+    # else found is still a surprise.
+    return agents.Start(base=base, known=(state(env),), note=note, show=show, hide=expected, who=who)

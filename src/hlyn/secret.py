@@ -55,6 +55,7 @@ HOMES: tuple[str, ...] = (
     ".config/github-copilot",
     # The coding agents' own logins.
     ".claude.json", ".claude/.credentials.json", ".codex/auth.json", ".gemini/oauth_creds.json",
+    ".local/share/opencode/auth.json", ".local/share/opencode/mcp-auth.json",
     # Databases, mail and version control.
     ".my.cnf", ".mylogin.cnf", ".msmtprc", ".subversion/auth",
     # Key stores, and the browsers' saved passwords and cookies.

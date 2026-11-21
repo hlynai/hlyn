@@ -698,7 +698,12 @@ class Report:
         if real == self.cwd:
             return Entry("read", target, flag("--read", path),
                          "the folder it was started in", quiet=True, source=source)
-        if under(self.cwd, real) or real == home:
+        # macOS: the start folder is also /System/Volumes/Data/<its path> (the
+        # data volume, behind a firmlink), and Bun lists /System,
+        # /System/Volumes and /System/Volumes/Data on the way up. A grant of
+        # the last would be the whole disk (FINDINGS.md, "hlyn opencode").
+        data = "/System/Volumes/Data" + self.cwd if sys.platform == "darwin" else self.cwd
+        if under(self.cwd, real) or under(data, real) or real == home:
             where = "your home folder" if real == home else "a folder above the one it started in"
             return Entry("read", target, None,
                          f"{where}: listing only; a grant would expose everything inside",
@@ -1071,8 +1076,10 @@ class Report:
 
     def brief(self, code: int, cmd: Iterable[str] = (), log: str | None = None,
               hide: Callable[[Entry], bool] | None = None, stream: TextIO | None = None,
-              who: Callable[[Entry], str] | None = None) -> str:
-        """`text`, as a table for `hlyn claude`: one line per refusal fitted
+              who: Callable[[Entry], str] | None = None, name: str = "Claude Code",
+              verb: str = "hlyn claude") -> str:
+        """`text`, as a table for `hlyn claude` and `hlyn opencode` (`name` is
+        the agent, `verb` the command to run it): one line per refusal fitted
         to the window, the flag that allows it on the right, then a single
         line to start with next time. `hide` drops refusals the caller
         expects (Claude Code asking the keychain after hlyn signed it in);
@@ -1095,7 +1102,7 @@ class Report:
         count = len(items) + self.more
         ending = {0: "ended"}.get(code)
         how = ending or (f"stopped (signal {-code})" if code < 0 else f"exited with code {code}")
-        lines = ["", paint(f"Claude Code {how}. hlyn blocked "
+        lines = ["", paint(f"{name} {how}. hlyn blocked "
                            f"{count} thing{'s' if count != 1 else ''}:", "bold"), ""]
         words = {"read": "read", "write": "write", "exec": "run", "net": "network", "bind": "listen"}
         import textwrap
@@ -1123,11 +1130,11 @@ class Report:
         allows = list(dict.fromkeys(e.allow for e in items if e.allow and not e.quiet))
         if allows:
             lines.append("")
-            again = "hlyn claude " + " ".join(allows)
+            again = f"{verb} " + " ".join(allows)
             if len(again) + 15 <= cols:
                 lines.append(f"  to allow:  {paint(again, 'bold')}")
             else:
-                lines.append("  to allow: add the flags above you trust to hlyn claude")
+                lines.append(f"  to allow: add the flags above you trust to {verb}")
             if any(a.startswith("--net ") and not a[6:].isdigit() for a in allows):
                 lines.append(paint("  allow only hosts you recognise", "dim"))
         if log:

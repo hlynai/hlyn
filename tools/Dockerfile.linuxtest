@@ -14,3 +14,6 @@ RUN apt-get update -qq \
 # against the new one. Checked 2026-10-01: `latest` is 2.1.286 (this pin);
 # 2.1.287 (`next`) passed the same 12 tests, 2.1.285 is `stable`.
 RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.286
+# The real OpenCode, for tests/test_opencode.py, pinned the same way: 1.19.6
+# is the version whose source FINDINGS.md "hlyn opencode" was read from.
+RUN npm install -g --no-fund --no-audit opencode-ai@1.19.6

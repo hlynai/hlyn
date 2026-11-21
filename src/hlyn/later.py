@@ -51,6 +51,9 @@ PROJECT: tuple[str, ...] = (
     ".claude/skills",
     ".claude/plugins",
     ".mcp.json",              # servers Claude Code starts, outside any environment
+    "opencode.json",          # OpenCode: its MCP servers and plugins, next start in that project
+    "opencode.jsonc",
+    ".opencode",              # OpenCode's plugins, agents and commands for that project
     ".envrc",                 # direnv, on the next cd into the folder
 )
 
@@ -59,6 +62,7 @@ HOME: tuple[str, ...] = (
     ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks",
     ".claude/agents", ".claude/commands", ".claude/skills", ".claude/plugins",
     ".claude.json",
+    ".config/opencode", ".opencode",      # OpenCode: plugins and MCP servers, every start
     ".bashrc", ".bash_profile", ".bash_login", ".profile",
     ".zshrc", ".zprofile", ".zshenv", ".zlogin",
     ".config/fish/config.fish",
