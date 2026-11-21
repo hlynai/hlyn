@@ -177,13 +177,19 @@ def datagrams() -> list[int]:
 
 def _held(match: Callable[[int, int], bool]) -> list[int]:
     """This process's socket descriptors whose (family, type) `match` accepts."""
+    import resource
     import socket
 
     out: list[int] = []
     try:
         held = os.listdir("/proc/self/fd")
     except OSError:
-        return out
+        # No /proc to list (not mounted, or hidden): every possible descriptor
+        # is tried instead, so an open socket is never missed (ares
+        # 2026-11-18, finding 7). Bounded by the limit on open files.
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        top = soft if 0 < soft <= 1 << 20 else 1 << 16
+        held = [str(fd) for fd in range(top)]
     for name in held:
         try:
             fd = int(name)

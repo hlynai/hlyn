@@ -457,7 +457,9 @@ def pin(path: str, under: int = -100, beneath: bool = False) -> int:
     against a folder is opened inside the very folder that was checked. The
     caller closes it."""
     how = struct.pack("=QQQ", O_PATH | os.O_CLOEXEC, 0, NO_SYMLINKS | (BENEATH if beneath else 0))
-    fd = _libc().syscall(ctypes.c_long(OPENAT2), ctypes.c_long(under), path.encode(), how,
+    # os.fsencode: a path read from the agent may hold bytes that aren't UTF-8,
+    # decoded as surrogates; `encode()` raised on them (ares 2026-11-18, 23).
+    fd = _libc().syscall(ctypes.c_long(OPENAT2), ctypes.c_long(under), os.fsencode(path), how,
                          ctypes.c_size_t(len(how)))
     if fd < 0:
         code = ctypes.get_errno()
@@ -608,7 +610,7 @@ def sockaddr(data: bytes) -> Address | None:
         return None
     (family,) = struct.unpack_from("=H", data)
     if family == socket.AF_INET:
-        if len(data) < 8:
+        if len(data) < 16:  # sizeof(struct sockaddr_in): the kernel refuses shorter (EINVAL)
             return None
         port = struct.unpack_from("!H", data, 2)[0]
         return Address(family, ipaddress.IPv4Address(data[4:8]), port)

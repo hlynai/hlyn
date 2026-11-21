@@ -514,6 +514,10 @@ class Guard:
             else:
                 self._ports(call, target, ino, pointer, size)
             return
+        if size >= 1 << 31:
+            # An addrlen the kernel reads as a negative int, and refuses (finding 39).
+            self._no(call, errno.EINVAL)
+            return
         data = None if self.config.reduced else notify.read(call.pid, pointer, size)
         if not notify.valid(self.fd, call):
             return  # gone: the thread was interrupted or killed
@@ -601,7 +605,8 @@ class Guard:
                 self._no(call, errno.EACCES)
                 return
             path = os.path.join(base, path)
-        path = os.path.normpath(path)
+        # No lexical `normpath` first: the kernel resolves `..` after links, so
+        # `/granted/link/../sock` is another socket than `/granted/sock` (33).
         real = os.path.realpath(path)
         if any(pattern.search(item) for pattern in _REFUSED for item in (path, real)):
             if not os.path.lexists(real):
@@ -798,7 +803,14 @@ class Guard:
             elif exc.errno != errno.ESRCH:
                 self._go(call)  # no copy to be had here: as before (see above)
             return
-        sock = socket.socket(fileno=copy)
+        try:
+            sock = socket.socket(fileno=copy)
+        except OSError:
+            # Not a socket any more (another descriptor put there since it was
+            # looked at): refused, and the copy closed, never kept (finding 28).
+            os.close(copy)
+            self._no(call, errno.EACCES)
+            return
         kept = False
         try:
             if os.fstat(copy).st_ino != ino or sock.family not in (socket.AF_INET, socket.AF_INET6):
@@ -1077,6 +1089,11 @@ class Guard:
         def word(i: int) -> int:
             return args[i] & 0xFFFFFFFF  # an int argument: the half the kernel reads
 
+        # Last check before anything changes: everything read from /proc on the
+        # way (the path, its folder, a descriptor) belongs to this call only
+        # while it waits. A call gone since then changes nothing (finding 32).
+        if not notify.valid(self.fd, call):
+            return None
         try:
             if name == "ioctl":
                 return self._attributes(call, where)
@@ -1298,8 +1315,15 @@ class Guard:
             ino = os.fstat(sock.fileno()).st_ino
             try:
                 notify.addfd(self.fd, call, sock.fileno(), target, cloexec)
-            except OSError:
-                return  # interrupted or killed before the install: nothing installed
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.EINTR):
+                    return  # interrupted or killed before the install: nothing installed
+                # Any other failure (EBADF: `target` past the agent's limit on
+                # open files; EMFILE, ENOMEM, EBUSY) left the call waiting for
+                # ever: it is answered, and said (finding 38).
+                self._no(call, errno.ECONNREFUSED)
+                self._event(call, "gate-error", f"addfd: {exc.strerror or exc}", None)
+                return
             if not notify.answer(self.notice, call, value=0):
                 # Installed, then interrupted before the answer: the call
                 # restarts on a socket that is already connected (or, for a

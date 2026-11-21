@@ -121,6 +121,7 @@ UNIX_KINDS = (STREAM, SEQPACKET)
 # port 47002 and delivered its data. The same fix says MPTCP shares the flaw.
 FASTOPEN = 0x20000000  # MSG_FASTOPEN
 MPTCP = 262  # IPPROTO_MPTCP
+SCTP = 132  # IPPROTO_SCTP
 # Where each send call keeps its flags: sendto(fd, buf, len, flags, ...),
 # sendmsg(fd, msg, flags), sendmmsg(fd, vec, vlen, flags).
 SENDS = {"sendto": 3, "sendmsg": 2, "sendmmsg": 3}
@@ -164,7 +165,14 @@ REFUSED_IOCTLS: tuple[int, ...] = (0x40806685, 0x800C6613, 0xC0506617, 0xC040661
 
 # Where a libseccomp too old to know a name still has the call (the numbers
 # are the same on x86_64 and aarch64).
-LATE = {"fchmodat2": 452, "setxattrat": 463, "removexattrat": 466}
+LATE = {"fchmodat2": 452, "setxattrat": 463, "removexattrat": 466, "file_setattr": 469}
+
+# By-path attribute changes refused (EPERM) while writes are limited: Linux
+# 6.17's `file_setattr` sets what FS_IOC_FSSETXATTR sets (flags, project id),
+# by path, and Landlock has no right for it (ares 2026-11-18, finding 22). The
+# gate doesn't do it for the agent as it does chmod; nothing a confined agent
+# needs. `file_getattr` only reads, and stays open.
+SETATTR: tuple[str, ...] = ("file_setattr",)
 
 # ioctl requests that type into the terminal (see `_build`).
 TIOCSTI = 0x5412
@@ -444,6 +452,15 @@ def _rule(ctx: int, action: int, name: str, args: Iterable[Arg] = ()) -> None:
         raise Failed(f"could not add a seccomp rule for {name!r}: error {-rc}")
 
 
+def _late_rule(ctx: int, action: int, name: str) -> None:
+    """`_rule`, by number where this libseccomp lacks the name; a libseccomp
+    that refuses the number too leaves the call as `unfiltered` reports."""
+    if _nr(name) == BAD and name in LATE:
+        lib().seccomp_rule_add_array(ctx, action, LATE[name], 0, None)
+        return
+    _rule(ctx, action, name)
+
+
 def _notify_call(ctx: int, name: str) -> None:
     """Send `name` to the gate, by number where this libseccomp lacks the name
     (a libseccomp that has neither refuses the number: `unfiltered` says which
@@ -663,6 +680,14 @@ def _build(policy: Policy, watch: bool = False, datagrams: bool = False, meta: b
             for domain in (INET, INET6):
                 _rule(ctx, ERROR | EPROTONOSUPPORT, "socket",
                       [Arg(0, EQ, domain, 0), Arg(2, MASKED, LOW, MPTCP)])
+                # SCTP is a stream protocol Landlock's TCP port rules don't
+                # cover: socket(INET, SOCK_STREAM, 132) reached any port, and so
+                # does SOCK_SEQPACKET, SCTP by default (ares 2026-11-18,
+                # finding 17). The answer a kernel without SCTP gives.
+                _rule(ctx, ERROR | EPROTONOSUPPORT, "socket",
+                      [Arg(0, EQ, domain, 0), Arg(2, MASKED, LOW, SCTP)])
+                _rule(ctx, ERROR | EPROTONOSUPPORT, "socket",
+                      [Arg(0, EQ, domain, 0), Arg(1, MASKED, KINDS, SEQPACKET)])
         elif named:
             # Host mode (5.3). Landlock handles TCP with no port allowed, so
             # a TCP connect the kernel runs is refused whatever its address;
@@ -720,6 +745,8 @@ def _build(policy: Policy, watch: bool = False, datagrams: bool = False, meta: b
                 _rule(ctx, NOTIFY, "ioctl", [Arg(1, MASKED, LOW, request)])
             for request in REFUSED_IOCTLS:
                 _rule(ctx, ERROR | EPERM, "ioctl", [Arg(1, MASKED, LOW, request)])
+            for name in SETATTR:
+                _late_rule(ctx, ERROR | EPERM, name)
 
         if policy.exec is False:
             for name in BIRTH:
