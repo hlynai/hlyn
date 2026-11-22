@@ -71,6 +71,14 @@ hlyn claude
 
 It shows a table of what Claude Code will get, asks `y` or `n`, and at the end lists what was refused, which plugin or MCP server asked, and the one command to allow what you trust.
 
+**5. OpenCode, confined the same way**
+
+```bash
+hlyn opencode
+```
+
+OpenCode can write this folder and its own data folder. Its settings and cache stay read-only, so nothing can be planted there to run at its next start. The network is limited to the AI providers you signed in to or set up in your global OpenCode config; a host named only in a project's own `opencode.json` is never added for you.
+
 Presets: `strict` (nothing), `data`, `coder`, `web`, `debug`. Run `hlyn presets`.
 
 ## Where it runs
@@ -82,6 +90,7 @@ Presets: `strict` (nothing), `data`, `coder`, `web`, `debug`. Run `hlyn presets`
 | Files, programs, ports, websites, isolation between agents | ✅ | ✅ |
 | Dangerous kernel calls blocked | ✅ | not applicable |
 | `hlyn claude` | ✅ | ✅ (keychain sign-in) |
+| `hlyn opencode` | ✅ | ✅ |
 
 Python 3.10+. Zero runtime dependencies. Not supported: Windows, Alpine (musl). Works inside Docker. [Details and requirements](docs/REFERENCE.md#install).
 
@@ -111,6 +120,7 @@ Sharp edges worth knowing:
 
 - **Name websites, not ports.** `--net 443` lets the agent reach every host on port 443, and UDP stays open. `--net api.openai.com` reaches that one host.
 - **For an untrusted agent, prefer `hlyn run -- cmd` over `hlyn.on()`.** `hlyn run` seals before the agent starts and closes descriptors outside the grants; `hlyn.on()` can't revoke files or connections the program already had open, and warns about them (`hlyn.Inherited`).
+- **OpenCode's commands can read its keys.** OpenCode passes its whole environment, and its saved sign-ins, to every command it runs. `hlyn opencode` keeps the network to your providers' hosts, so a key the agent reads has nowhere else to go; it can't keep the key from the agent itself.
 - **With `hlyn.on()` or `hlyn.run(fn)`, granting `/proc` (some GPU work needs it) undoes the secret scrub on Linux.** `/proc/self/environ` still holds the environment the process started with. `hlyn run` starts the command with the scrubbed one; in-process, remove secrets before launch.
 
 <details>
