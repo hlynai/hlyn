@@ -1022,40 +1022,31 @@ class Report:
             items = [e for e in items if not e.quiet]
         out: list[str] = []
 
+        count = len(items) + self.more
+        things = f"{count} thing{'s' if count != 1 else ''}"
         if code == -signal.SIGSYS:
             out.append(
                 "hlyn: the kernel stopped the command: it made a system call hlyn never allows "
                 "(e.g. ptrace, mount, loading kernel modules, or a call made through another "
                 "architecture's convention)."
             )
+            if items:
+                # A program crashing after a refusal often ends here: Bun's
+                # crash handler reads its own memory with process_vm_readv,
+                # which is killed, after /proc/self was refused (FINDINGS.md,
+                # "hlyn opencode"; HL-73). The refusal is the cause to show.
+                out.append(f"      Before that, hlyn blocked {things}. A program that crashes after a "
+                           f"refusal ends this way, so one of these is likely the cause:")
+                out.extend(self._listed(items, cmd))
         elif items:
             said = f"signal {-code}" if code < 0 else f"code {code}"
-            count = len(items) + self.more
-            things = f"{count} thing{'s' if count != 1 else ''}"
             if code:
                 out.append(f"hlyn: the command exited with {said}. hlyn blocked {things}:")
             else:
                 out.append(
                     f"hlyn: the command finished, but hlyn blocked {things} it may have worked around:"
                 )
-            out.extend(self._rows(items, cmd))
-            if self.more:
-                out.append(f"  and {self.more} more refusals past the first {LIMIT}, not listed.")
-            if self.unlogged:
-                out.append(f"  {self.unlogged} of these couldn't be written to hlyn's log: it wasn't being "
-                           f"read fast enough (a log file keeps up: --log PATH).")
-            combined = [e.allow for e in items if e.allow and not e.quiet]
-            unique = list(dict.fromkeys(combined))
-            if 1 < len(unique) <= ALL:
-                out.append(f"  to allow all of these: {' '.join(unique)}")
-            elif len(unique) > ALL:
-                out.append(f"  {len(unique)} different flags would allow these. Add --json to see each, "
-                           f"and allow only what the command should reach.")
-            if any(e.kind == "net" and e.allow and e.allow.startswith("--net ") and not e.allow[6:].isdigit()
-                   for e in items):
-                # 4.6: the agent picks where it tries to go.
-                out.append("  Only allow hosts you recognise: an injected agent chooses where it "
-                           "tries to go.")
+            out.extend(self._listed(items, cmd))
         elif code:
             said = f"signal {-code}" if code < 0 else f"code {code}"
             out.append(f"hlyn: the command exited with {said}.")
@@ -1074,6 +1065,28 @@ class Report:
             out.append(f"hlyn: this list may be incomplete: {self.why}.")
         return "\n".join(out) + "\n" if out else ""
 
+    def _listed(self, items: list[Entry], cmd: list[str]) -> list[str]:
+        """The refusals as rows, then what allows them all, for `text`."""
+        out = self._rows(items, cmd)
+        if self.more:
+            out.append(f"  and {self.more} more refusals past the first {LIMIT}, not listed.")
+        if self.unlogged:
+            out.append(f"  {self.unlogged} of these couldn't be written to hlyn's log: it wasn't being "
+                       f"read fast enough (a log file keeps up: --log PATH).")
+        combined = [e.allow for e in items if e.allow and not e.quiet]
+        unique = list(dict.fromkeys(combined))
+        if 1 < len(unique) <= ALL:
+            out.append(f"  to allow all of these: {' '.join(unique)}")
+        elif len(unique) > ALL:
+            out.append(f"  {len(unique)} different flags would allow these. Add --json to see each, "
+                       f"and allow only what the command should reach.")
+        if any(e.kind == "net" and e.allow and e.allow.startswith("--net ") and not e.allow[6:].isdigit()
+               for e in items):
+            # 4.6: the agent picks where it tries to go.
+            out.append("  Only allow hosts you recognise: an injected agent chooses where it "
+                       "tries to go.")
+        return out
+
     def brief(self, code: int, cmd: Iterable[str] = (), log: str | None = None,
               hide: Callable[[Entry], bool] | None = None, stream: TextIO | None = None,
               who: Callable[[Entry], str] | None = None, name: str = "Claude Code",
@@ -1090,17 +1103,18 @@ class Report:
 
         from .term import Paint, squeeze, width
 
-        if code == -signal.SIGSYS or (code and (self.silent or not self.items())):
+        if code and (self.silent or not self.items()):
             return self.text(code, cmd)
         items = [] if self.silent else [e for e in self.items() if not (hide and hide(e))]
         if not code:
             items = [e for e in items if not e.quiet]
+        killed = code == -signal.SIGSYS
         if not items:
-            return ""
+            return self.text(code, cmd) if killed else ""
         stream = stream or sys.stderr
         paint, cols = Paint(stream), width(stream)
         count = len(items) + self.more
-        ending = {0: "ended"}.get(code)
+        ending = {0: "ended", -signal.SIGSYS: "was stopped by the kernel"}.get(code)
         how = ending or (f"stopped (signal {-code})" if code < 0 else f"exited with code {code}")
         lines = ["", paint(f"{name} {how}. hlyn blocked "
                            f"{count} thing{'s' if count != 1 else ''}:", "bold"), ""]
@@ -1121,6 +1135,12 @@ class Report:
                 right = "see below"
             grid.append(("✗", "red", [words.get(e.kind, e.kind), target, right]))
         lines += table(["what", "blocked", "from · to allow"], grid, cols, paint, flex=1)
+        if killed:
+            # The kill is what the person saw; the refusal before it is the
+            # likely cause (`text`, HL-73).
+            said = textwrap.wrap("It made a system call hlyn never allows. A program that crashes after a "
+                                 "refusal ends this way, so one of these is likely the cause.", cols - 4)
+            lines += [paint(f"  {row}", "dim") for row in said]
         for note, targets in below.items():
             heading = squeeze(", ".join(targets), cols - 4)
             said = textwrap.wrap(note, cols - 6)

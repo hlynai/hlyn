@@ -758,7 +758,27 @@ def test_a_failure_says_why_nothing_could_be_listed(tmp_path):
 
 
 def test_a_seccomp_kill_is_explained_as_such(tmp_path):
-    assert "system call hlyn never allows" in book(tmp_path).text(-signal.SIGSYS)
+    text = book(tmp_path).text(-signal.SIGSYS)
+    print(text)
+    assert "system call hlyn never allows" in text and "Before that" not in text
+
+
+def test_a_kill_after_a_refusal_lists_the_refusal_as_the_likely_cause(tmp_path):
+    """Bun (Claude Code's and OpenCode's runtime) aborts when /proc/self is
+    refused, and its crash handler's process_vm_readv is killed: the report
+    once said only "a system call hlyn never allows", hiding the refusal
+    that caused it (HL-73). Both are said now, in both reports."""
+    report = book(tmp_path)
+    one(report, kind="read", target="/proc/self/cgroup", by="opencode")
+    text = report.text(-signal.SIGSYS, ["opencode"])
+    brief = report.brief(-signal.SIGSYS, ["opencode"], name="OpenCode", verb="hlyn opencode")
+    print(text)
+    print(brief)
+    for said in (text, brief):
+        assert "system call hlyn never allows" in said
+        assert "/proc/self/cgroup" in said and "under /proc" in said
+        assert "likely the cause" in said
+    assert "OpenCode was stopped by the kernel. hlyn blocked 1 thing" in brief
 
 
 def test_the_command_itself_is_not_named_on_every_line(tmp_path):
