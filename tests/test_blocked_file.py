@@ -136,6 +136,7 @@ def test_the_list_stops_at_its_cap_and_says_so(tmp_path, outside):
                 open(os.path.join(sys.argv[1], "f%02d.txt" % number)).read()
             except OSError:
                 pass
+            time.sleep(0.005)  # macOS drops refusal reports in a burst (HL-79); this tests the cap
         text = ""
         while time.time() - started < 30 and "more were refused" not in text:
             text = open(where).read()

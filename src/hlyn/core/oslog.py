@@ -49,6 +49,12 @@ LOGGER = "/usr/bin/logger"
 
 READY = 3.0  # seconds to wait for the stream to prove it is connected
 CAUGHT = 2.0  # seconds to wait for it to catch up after the command exits
+# After our end marker, how long the stream must stay quiet before it is
+# taken as caught up. The marker goes through syslog and can overtake kernel
+# refusal reports still on their way: measured 2026-11-23 on macOS 27, the
+# last came up to 9 ms after it, and stopping at the marker lost the tail of
+# every burst (17-24 of 42 listed; HL-79).
+SETTLE = 0.15
 
 # The kernel writes `Sandbox: NAME(PID) deny(N) OP TARGET`, and the agent picks
 # both NAME (any program it can run) and TARGET (any path it tries). So the
@@ -293,12 +299,27 @@ class Listener:
         if self._stream is None:
             return self.read()
         out = self.read()
-        if not self._wait("end", CAUGHT, again=False):
+        end = time.monotonic() + CAUGHT
+        if not self._wait("end", CAUGHT, again=False) or not self._settle(end):
             self.why = "the system log fell behind"
         out.extend(self._held)
         self._held = []
         self._kill()
         return out
+
+    def _settle(self, end: float) -> bool:
+        """Read until the stream has been quiet for `SETTLE` seconds, holding
+        what it brings; False if refusals were still coming at `end`."""
+        quiet = time.monotonic() + SETTLE
+        while time.monotonic() < quiet:
+            if time.monotonic() >= end:
+                return False
+            for line in self._lines(0.02):
+                found = parse(line, self.tag or "")
+                if found is not None:
+                    self._held.append(found)
+                    quiet = time.monotonic() + SETTLE
+        return True
 
     def _kill(self) -> None:
         stream, self._stream = self._stream, None
