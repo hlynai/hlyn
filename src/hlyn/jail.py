@@ -198,6 +198,10 @@ def on(policy: object = None, **edits: Any) -> dict[str, object]:
     there (`watched`). The seal record names them (`"helpers"`), and the proxy
     variables (`HTTPS_PROXY` and the rest) are set in `os.environ`, so a
     client created before this call misses them: create it after.
+
+    A log file is sealed when this process exits normally (`log.seal_at_exit`),
+    through the descriptor opened before the seal; a process killed hard
+    leaves it unsealed.
     """
     if _sealed:
         raise Sealed(
@@ -594,6 +598,10 @@ def _seal(
         log.off()
     elif isinstance(plan.log, str):
         log.sink(plan.log, plan.writes())
+        # Sealed when this process exits normally (`hlyn.on()`). A child that
+        # execs the command (`hlyn run`) or ends with os._exit (`hlyn.run(fn)`)
+        # never runs it: its parent seals instead.
+        log.seal_at_exit(plan.log, plan.writes())
     if found:
         log.emit("exposed", paths=found[:20])
 
@@ -784,6 +792,12 @@ def run(fn: Callable[[], Any], policy: object = None, *, keep_fds: Sequence[int]
         if told is not None:
             os.close(told)
 
+    if isinstance(plan.log, str):
+        # This process stayed unconfined: it seals what the child recorded.
+        try:
+            log.seal_file(plan.log, plan.writes())
+        except (OSError, ValueError) as exc:
+            print(f"hlyn: the log {plan.log} could not be sealed: {exc}", file=sys.stderr)
     if not body:
         if os.WIFSIGNALED(status):
             hurt = os.WTERMSIG(status)

@@ -691,7 +691,7 @@ With hosts, the seal record also names them, the proxy's address and the helpers
 {"t": 1790529261.533, "kind": "seal", "pid": 4703, "backend": "linux", "level": 7, "read": [], "write": [], "exec": ["/usr/bin/true"], "net": ["api.openai.com:443", "localhost:5432"], "env": false, "tmp": "/tmp/hlyn-cga5azni", "proxy": "127.0.0.1:38483", "helpers": [4702, 4700], "closed": 0}
 ```
 
-A seal shows an edit; it does not prevent one. Someone who can rewrite the whole file and knows its format can rebuild every seal. Keep the last seal's hash somewhere else (`hlyn log verify` prints it) and check with `--anchor`: the file must end in that seal. The agent itself can't touch the file, which has to sit outside every `--write` folder. `hlyn.on()` and `hlyn.run(fn)` write records but don't seal them.
+A seal shows an edit; it does not prevent one. Someone who can rewrite the whole file and knows its format can rebuild every seal. Keep the last seal's hash somewhere else (`hlyn log verify` prints it) and check with `--anchor`: the file must end in that seal. The agent itself can't touch the file, which has to sit outside every `--write` folder. `hlyn.on()` seals its log when the process exits normally (one killed hard leaves it unsealed); `hlyn.run(fn)` seals it when the child ends. Neither seals while it runs, as `--seal-every` does.
 
 Repeats are collapsed. The same refusal is written on its 1st, 2nd, 4th, 8th… occurrence with a running count, so a retry loop can't bury the lines that matter. `deny` records are written from outside the environment (by `hlyn run`'s own process, or by the proxy and the gate), never by the agent.
 

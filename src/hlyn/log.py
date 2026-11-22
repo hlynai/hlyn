@@ -185,6 +185,28 @@ def seal_file(path: str, writable: Iterable[str] | bool = ()) -> str:
     return sealing.seal(record(path, writable))
 
 
+def seal_at_exit(path: str, writable: Iterable[str] | bool = ()) -> None:
+    """Seal the record at `path` when this process exits normally, through
+    the descriptor `record` holds (for `hlyn.on()`: the process is confined
+    by then, and couldn't open the file again). Not in a process forked from
+    this one: its parent seals."""
+    import atexit
+
+    from . import seal as sealing  # now: once confined, the module may not be readable
+
+    owner = os.getpid()
+
+    def close() -> None:
+        if os.getpid() != owner:
+            return
+        try:
+            sealing.seal(record(path, writable))
+        except (OSError, ValueError) as exc:
+            print(f"hlyn: the log {path} could not be sealed: {exc}", file=sys.stderr)
+
+    atexit.register(close)
+
+
 def off() -> None:
     """Stop recording."""
     global _on
