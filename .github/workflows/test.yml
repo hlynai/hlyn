@@ -16,7 +16,7 @@
 #   - The `macos` job runs the same suite on macos-15, where Seatbelt
 #     enforces for real, so both backends are checked on every push.
 #
-# Same pins as tools/Dockerfile.linuxtest (Claude Code 2.1.286). Every action
+# Same pins as tools/Dockerfile.linuxtest (Claude Code 2.1.286, OpenCode 1.19.6). Every action
 # is pinned to a commit, not a tag, as in release.yml.
 
 name: test
@@ -59,6 +59,12 @@ jobs:
         run: |
           sudo npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.286
           claude --version
+      - name: the real OpenCode (pinned)
+        # tests/test_opencode.py: `hlyn opencode` against a scripted model
+        # (tests/opencodemodel.py). Same pin as tools/Dockerfile.linuxtest.
+        run: |
+          sudo npm install -g --no-fund --no-audit opencode-ai@1.19.6
+          opencode --version
       - name: native libraries
         # The tests find them in native/target/release (hlyn/core/landlock.py).
         run: |
@@ -88,6 +94,10 @@ jobs:
         run: |
           npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.286
           claude --version
+      - name: the real OpenCode (pinned)
+        run: |
+          npm install -g --no-fund --no-audit opencode-ai@1.19.6
+          opencode --version
       - name: what this runner can enforce
         run: |
           sw_vers
