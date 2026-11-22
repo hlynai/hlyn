@@ -53,6 +53,16 @@ struct Input {
     flags: u32,
     /// Claim an array is there when it is not.
     drop_reads: bool,
+    /// The (device, inode) numbers given for the paths, cycled to fill
+    /// `2 * n`; all zeros (no check) when empty.
+    ids: Vec<u64>,
+    /// Give no identity array for the reads, though paths are promised.
+    drop_ids: bool,
+}
+
+/// `2 * count` identity numbers drawn from `pool`, kept alive by the caller.
+fn identities(pool: &[u64], count: usize) -> Vec<u64> {
+    (0..count * 2).map(|i| if pool.is_empty() { 0 } else { pool[i % pool.len()] }).collect()
 }
 
 /// NUL-terminated bytes for one item, kept alive by the caller.
@@ -75,6 +85,11 @@ fuzz_target!(|input: Input| {
     let (_r, reads) = array(&input.reads);
     let (_w, writes) = array(&input.writes);
     let (_e, execs) = array(&input.execs);
+    let (read_ids, write_ids, exec_ids) = (
+        identities(&input.ids, reads.len()),
+        identities(&input.ids, writes.len()),
+        identities(&input.ids, execs.len()),
+    );
 
     let plan = Plan {
         reads: if input.drop_reads {
@@ -92,16 +107,23 @@ fuzz_target!(|input: Input| {
         connects: input.connects.as_ptr(),
         nconnects: input.connects.len(),
         flags: input.flags,
+        read_ids: if input.drop_ids {
+            std::ptr::null()
+        } else {
+            read_ids.as_ptr()
+        },
+        write_ids: write_ids.as_ptr(),
+        exec_ids: exec_ids.as_ptr(),
     };
 
     // The only contract: it answers, in range, without reading memory it was
     // not given. Which answer is right for a given plan is what the unit tests
     // and the kernel tests are for.
     let got = unsafe { hlyn_build_only(&plan) };
-    assert!((-4..=2).contains(&got), "answer outside the documented range: {got}");
+    assert!((-6..=2).contains(&got), "answer outside the documented range: {got}");
 
     // A null array that was promised entries is refused, never read.
-    if input.drop_reads && !input.reads.is_empty() {
+    if (input.drop_reads || input.drop_ids) && !input.reads.is_empty() {
         assert_eq!(got, -1, "a null array with entries promised must be refused");
     }
 });

@@ -36,7 +36,20 @@ pub struct Plan {
     pub connects: *const u16,
     pub nconnects: usize,
     pub flags: u32,
+    /// For each path in `reads`, `writes` and `execs`, the (device, inode)
+    /// the caller checked, as `2 * n` numbers; (0, 0) asks for no check.
+    /// The shim compares them with the object it actually opened (`same`),
+    /// so a folder renamed over the checked one between the caller's last
+    /// check and this open fails the seal (`ECHANGED`) instead of being
+    /// granted (REMAINING #61).
+    pub read_ids: *const u64,
+    pub write_ids: *const u64,
+    pub exec_ids: *const u64,
 }
+
+/// The layout of `Plan` this shim reads. Raised whenever a field is added,
+/// so a caller built for another layout refuses to use it (`hlyn_plan`).
+const PLAN: i32 = 2;
 
 // flags
 const SIGNAL: u32 = 1 << 0; // confine signals to this agent
@@ -52,6 +65,7 @@ const EBUILD: i32 = -2;
 const ERULE: i32 = -3;
 const ESEAL: i32 = -4;
 const EOPEN: i32 = -5;
+const ECHANGED: i32 = -6; // a path is no longer the object the caller checked
 
 /// Set when `pin` found `openat2` itself refused (`ENOSYS`, or `EPERM` from a
 /// container's seccomp profile), so the seal can say that instead of "a path
@@ -226,6 +240,32 @@ fn pin(path: &str) -> Option<OwnedFd> {
     None
 }
 
+/// The (device, inode) pairs for `count` paths, or None for a malformed array.
+unsafe fn ids(items: *const u64, count: usize) -> Option<Vec<(u64, u64)>> {
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    if items.is_null() {
+        return None;
+    }
+    let flat = std::slice::from_raw_parts(items, count.checked_mul(2)?);
+    Some(flat.as_chunks::<2>().0.iter().map(|&[device, inode]| (device, inode)).collect())
+}
+
+/// Whether the opened descriptor is the object the caller checked: always,
+/// when it asked for no check (0, 0).
+fn same(fd: &impl AsFd, want: (u64, u64)) -> bool {
+    if want == (0, 0) {
+        return true;
+    }
+    // SAFETY: as in `directory`.
+    let mut info: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd.as_fd().as_raw_fd(), &mut info) } != 0 {
+        return false;
+    }
+    (info.st_dev as u64, info.st_ino as u64) == want
+}
+
 /// Borrow a C string array as paths.
 unsafe fn list(items: *const *const c_char, count: usize) -> Option<Vec<&'static str>> {
     if count == 0 {
@@ -293,6 +333,12 @@ pub mod marshal {
 /// opportunistically instead of unconditionally).
 const WANT: ABI = ABI::V6;
 
+/// The `Plan` layout this shim reads (`PLAN`); the caller refuses another.
+#[no_mangle]
+pub extern "C" fn hlyn_plan() -> i32 {
+    PLAN
+}
+
 /// The Landlock ABI the running kernel speaks. Zero means no Landlock.
 ///
 /// A read-only version query, used only for reporting what a machine can do.
@@ -326,6 +372,14 @@ unsafe fn build(plan: &Plan) -> Result<RulesetCreated, i32> {
         list(plan.reads, plan.nreads),
         list(plan.writes, plan.nwrites),
         list(plan.execs, plan.nexecs),
+    ) {
+        (Some(a), Some(b), Some(c)) => (a, b, c),
+        _ => return Err(EARGS),
+    };
+    let (read_ids, write_ids, exec_ids) = match (
+        ids(plan.read_ids, plan.nreads),
+        ids(plan.write_ids, plan.nwrites),
+        ids(plan.exec_ids, plan.nexecs),
     ) {
         (Some(a), Some(b), Some(c)) => (a, b, c),
         _ => return Err(EARGS),
@@ -387,11 +441,11 @@ unsafe fn build(plan: &Plan) -> Result<RulesetCreated, i32> {
         Err(_) => return Err(EBUILD),
     };
 
-    for (paths, pick) in [
-        (&reads, readable as Pick),
-        (&execs, runnable as Pick),
+    for (paths, wanted, pick) in [
+        (&reads, &read_ids, readable as Pick),
+        (&execs, &exec_ids, runnable as Pick),
     ] {
-        for path in paths.iter() {
+        for (path, want) in paths.iter().zip(wanted.iter()) {
             // O_PATH open; a path that cannot be opened cannot be granted.
             // Everything after this asks the descriptor, not the path, so the
             // rights and the inode they land on are the same answer.
@@ -399,6 +453,9 @@ unsafe fn build(plan: &Plan) -> Result<RulesetCreated, i32> {
                 Some(value) => value,
                 None => return Err(unopened()),
             };
+            if !same(&fd, *want) {
+                return Err(ECHANGED);
+            }
             let dir = match directory(&fd) {
                 Some(value) => value,
                 None => return Err(ERULE),
@@ -410,11 +467,14 @@ unsafe fn build(plan: &Plan) -> Result<RulesetCreated, i32> {
         }
     }
 
-    for path in writes.iter() {
+    for (path, want) in writes.iter().zip(write_ids.iter()) {
         let fd = match pin(path) {
             Some(value) => value,
             None => return Err(unopened()),
         };
+        if !same(&fd, *want) {
+            return Err(ECHANGED);
+        }
         let dir = match directory(&fd) {
             Some(value) => value,
             None => return Err(ERULE),
@@ -524,6 +584,27 @@ mod tests {
         let owned: Vec<CString> = items.iter().map(|s| CString::new(*s).unwrap()).collect();
         let pointers = owned.iter().map(|s| s.as_ptr()).collect();
         (owned, pointers)
+    }
+
+    #[test]
+    fn identities_come_in_pairs_and_a_null_array_with_paths_is_refused() {
+        let flat = [1u64, 2, 3, 4];
+        assert_eq!(unsafe { ids(flat.as_ptr(), 2) }, Some(vec![(1, 2), (3, 4)]));
+        assert_eq!(unsafe { ids(std::ptr::null(), 0) }, Some(Vec::new()));
+        assert_eq!(unsafe { ids(std::ptr::null(), 1) }, None);
+        assert_eq!(unsafe { ids(flat.as_ptr(), usize::MAX) }, None); // 2 * n overflows: refused
+    }
+
+    #[test]
+    fn the_opened_folder_must_be_the_one_checked() {
+        let fd = pin("/tmp").expect("an O_PATH open of /tmp");
+        let mut info: libc::stat = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::stat(c"/tmp".as_ptr(), &mut info) }, 0);
+        let real = (info.st_dev as u64, info.st_ino as u64);
+        assert!(same(&fd, real), "the folder itself");
+        assert!(same(&fd, (0, 0)), "no check asked");
+        assert!(!same(&fd, (real.0, real.1 + 1)), "another inode");
+        assert!(!same(&fd, (real.0 + 1, real.1)), "another device");
     }
 
     #[test]
@@ -848,6 +929,9 @@ mod tests {
             connects: std::ptr::null(),
             nconnects: 0,
             flags: 0,
+            read_ids: std::ptr::null(),
+            write_ids: std::ptr::null(),
+            exec_ids: std::ptr::null(),
         };
 
         let mut plan = empty();

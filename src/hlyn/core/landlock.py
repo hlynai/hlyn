@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..error import Failed, Invalid, Unsupported
-from ..policy import Policy, changed
+from ..policy import _SEEN, Policy, changed, identity
 
 __all__ = ["abi", "load", "ready", "seal"]
 
@@ -38,12 +38,19 @@ FULL = 2
 # one the caller can usually act on, and it gets a second look in `_blame`.
 ERULE = -3
 EOPEN = -5
+ECHANGED = -6
+# The `Plan` layout this module writes (`hlyn_plan` in the shim must match).
+PLAN = 2
 
 WHY = {
     -1: "the shim was called with arguments it could not read",
     -2: "the ruleset could not be built",
     ERULE: "a path in the policy could not be opened",
     -4: "the kernel refused to apply the ruleset",
+    ECHANGED: (
+        "a granted path became a different folder or file between hlyn's check and the kernel rule "
+        "(renamed or replaced meanwhile), so hlyn refused to grant it. Check what changed it, then run again"
+    ),
     EOPEN: (
         "this environment refuses openat2, the call hlyn opens each granted path with so that a swapped "
         "link can't redirect it, and hlyn will not fall back to an open that can. Allow openat2 in the "
@@ -67,6 +74,9 @@ class Plan(ctypes.Structure):
         ("connects", ctypes.POINTER(ctypes.c_uint16)),
         ("nconnects", ctypes.c_size_t),
         ("flags", ctypes.c_uint32),
+        ("read_ids", ctypes.POINTER(ctypes.c_uint64)),
+        ("write_ids", ctypes.POINTER(ctypes.c_uint64)),
+        ("exec_ids", ctypes.POINTER(ctypes.c_uint64)),
     ]
 
 
@@ -93,15 +103,16 @@ def lib() -> ctypes.CDLL:
         return _lib
 
     tried = _where()
+    loaded: ctypes.CDLL | None = None
     for path in tried:
         if not os.path.exists(path):
             continue
         try:
-            _lib = ctypes.CDLL(path)
+            loaded = ctypes.CDLL(path)
             break
         except OSError:
             continue
-    if _lib is None:
+    if loaded is None:
         raise Unsupported(
             "the Landlock shim could not be found, so filesystem confinement "
             "cannot be applied. Looked in:\n  " + "\n  ".join(tried) + "\n"
@@ -109,10 +120,22 @@ def lib() -> ctypes.CDLL:
             "to its path. Refusing to continue unconfined."
         )
 
-    _lib.hlyn_abi.argtypes = []
-    _lib.hlyn_abi.restype = ctypes.c_int32
-    _lib.hlyn_seal.argtypes = [ctypes.POINTER(Plan)]
-    _lib.hlyn_seal.restype = ctypes.c_int32
+    # Shims before layout 2 have no `hlyn_plan`: their Plan is shorter.
+    plan = getattr(loaded, "hlyn_plan", None)
+    if plan is not None:
+        plan.argtypes, plan.restype = [], ctypes.c_int32
+    found = int(plan()) if plan is not None else 0
+    if found != PLAN:
+        raise Unsupported(
+            f"the Landlock shim it found reads policy layout {found}, and this hlyn writes layout {PLAN}: "
+            "the shim was built from another version. Rebuild it with `cargo build --release` in "
+            "native/ (or reinstall hlyn). Refusing to continue unconfined."
+        )
+    loaded.hlyn_abi.argtypes = []
+    loaded.hlyn_abi.restype = ctypes.c_int32
+    loaded.hlyn_seal.argtypes = [ctypes.POINTER(Plan)]
+    loaded.hlyn_seal.restype = ctypes.c_int32
+    _lib = loaded
     return _lib
 
 
@@ -229,6 +252,21 @@ def _array(items: Sequence[bytes]) -> tuple[Any, int]:
         return None, 0
     block = (ctypes.c_char_p * len(items))(*items)
     return block, len(items)
+
+
+def _ids(items: Sequence[bytes], checked: frozenset[str]) -> Any:
+    """The (device, inode) each path must still be when the shim opens it
+    (`same` in lib.rs), flattened: for the caller's own grants, what the
+    policy recorded when it resolved them (`policy._SEEN`); for the paths
+    hlyn adds, what they are now. (0, 0) where neither is known: no check."""
+    if not items:
+        return None
+    flat: list[int] = []
+    for item in items:
+        path = os.fsdecode(item)
+        want = _SEEN.get(path) if path in checked else None
+        flat.extend(want or identity(path) or (0, 0))
+    return (ctypes.c_uint64 * len(flat))(*flat)
 
 
 def _ports(items: Sequence[int]) -> tuple[Any, int]:
@@ -367,6 +405,9 @@ def load(policy: Policy) -> int:
         binds=ba, nbinds=nb,
         connects=ca, nconnects=nc,
         flags=flags,
+        read_ids=_ids(reads, checked),
+        write_ids=_ids(writes, checked),
+        exec_ids=_ids(runs, checked),
     )
 
     got = int(api.hlyn_seal(ctypes.byref(plan)))
