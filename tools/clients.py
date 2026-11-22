@@ -130,6 +130,20 @@ def clients(py: str, work: str) -> list[Client]:
             out.append(Client("go net/http", [built, "{url}"], flags=["--exec", built],
                               known="checks certificates through trustd, refused with hosts named (5.4)"
                               if mac else "", expect="com.apple.trustd.agent" if mac else ""))
+    cargo = which("cargo")
+    if cargo:
+        mac = sys.platform == "darwin"
+        for tls in ("rustls", "native-tls"):
+            built = build_reqwest(cargo, work, tls)
+            if not built:
+                continue
+            # native-tls is Security.framework on macOS, which asks the keychain
+            # service for the trust settings, refused (measured 2026-11-23: TLS error
+            # -9808); rustls carries its own roots.
+            keychain = mac and tls == "native-tls"
+            out.append(Client(f"reqwest ({tls})", [built, "{url}"], flags=["--exec", built],
+                              known="checks certificates through the keychain service, which stays closed"
+                              if keychain else "", expect="com.apple.SecurityServer" if keychain else ""))
     npm = which("npm")
     if npm and node:
         cache = os.path.join(work, "npm-cache")
@@ -180,6 +194,49 @@ def build_go(go: str, work: str) -> str | None:
         print(f"go build failed, skipping the Go client:\n{done.stderr}", file=sys.stderr)
         return None
     return out
+
+
+RUST = """use std::time::Duration;
+
+fn main() {
+    let url = std::env::args().nth(1).expect("a URL");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("a client");
+    match client.get(&url).send() {
+        Ok(resp) => println!("{}", resp.status().as_u16()),
+        Err(err) => {
+            println!("failed {err:?}");
+            std::process::exit(1);
+        }
+    }
+}
+"""
+
+
+def build_reqwest(cargo: str, work: str, tls: str) -> str | None:
+    """A Rust program that fetches its argument with reqwest's blocking
+    client (which follows HTTPS_PROXY), using `tls` ("rustls" or
+    "native-tls"), built before the run, outside hlyn. Cargo's registry,
+    downloads and build all stay in `work`."""
+    folder = os.path.join(work, f"reqwest-{tls}")
+    os.makedirs(os.path.join(folder, "src"), exist_ok=True)
+    feature = "rustls-tls" if tls == "rustls" else "native-tls"
+    with open(os.path.join(folder, "Cargo.toml"), "w", encoding="utf-8") as fh:
+        fh.write(f'[package]\nname = "fetch"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
+                 f'reqwest = {{ version = "0.12", default-features = false, features = ["blocking", '
+                 f'"{feature}"] }}\n')
+    with open(os.path.join(folder, "src", "main.rs"), "w", encoding="utf-8") as fh:
+        fh.write(RUST)
+    env = {**os.environ, "CARGO_HOME": os.path.join(work, "cargo-home"),
+           "CARGO_TARGET_DIR": os.path.join(work, "cargo-target", tls)}
+    done = subprocess.run([cargo, "build", "--release", "-q"], cwd=folder, env=env, capture_output=True,
+                          text=True, check=False)
+    if done.returncode != 0:
+        print(f"cargo build failed, skipping reqwest ({tls}):\n{done.stderr}", file=sys.stderr)
+        return None
+    return os.path.join(work, "cargo-target", tls, "release", "fetch")
 
 
 def run(hlyn: list[str], client: Client, url: str, work: str) -> tuple[int, str, str]:
