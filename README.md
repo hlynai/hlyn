@@ -120,6 +120,7 @@ Sharp edges worth knowing:
 
 - **Name websites, not ports.** `--net 443` lets the agent reach every host on port 443, and UDP stays open. `--net api.openai.com` reaches that one host.
 - **For an untrusted agent, prefer `hlyn run -- cmd` over `hlyn.on()`.** `hlyn run` seals before the agent starts and closes descriptors outside the grants; `hlyn.on()` can't revoke files or connections the program already had open, and warns about them (`hlyn.Inherited`).
+- **On macOS, Go programs (`gh` among them) can't connect when you name websites.** Go checks certificates only through macOS's `trustd`, which hlyn refuses with `--net HOST` because it fetches URLs for its caller. The report says so. They work with `--net 443` or on Linux.
 - **OpenCode's commands can read its keys.** OpenCode passes its whole environment, and its saved sign-ins, to every command it runs. `hlyn opencode` keeps the network to your providers' hosts, so a key the agent reads has nowhere else to go; it can't keep the key from the agent itself.
 - **With `hlyn.on()` or `hlyn.run(fn)`, granting `/proc` (some GPU work needs it) undoes the secret scrub on Linux.** `/proc/self/environ` still holds the environment the process started with. `hlyn run` starts the command with the scrubbed one; in-process, remove secrets before launch.
 

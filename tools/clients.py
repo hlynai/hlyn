@@ -43,6 +43,10 @@ class Client:
     blocked: bool = True  # also run against a host that isn't listed
     env: dict[str, str] = field(default_factory=dict)  # set, and kept with --env
     stderr: bool = False  # the client reports success on stderr (uv)
+    # A failure hlyn means, with its reason: the listed host must then fail,
+    # and the report must name that reason (`expect`), for the run to pass.
+    known: str = ""
+    expect: str = ""
 
 
 def which(name: str) -> str | None:
@@ -116,6 +120,16 @@ def clients(py: str, work: str) -> list[Client]:
                           flags=["--write", into, "--write", cache, "--exec", os.path.realpath(py),
                                  "--read", prefix(py)],
                           ok="+ six==1.16.0", blocked=False, stderr=True))
+    go = which("go")
+    if go:
+        built = build_go(go, work)
+        if built:
+            # On macOS Go checks certificates only through trustd and ignores
+            # SSL_CERT_FILE, and host mode refuses trustd (design 5.4).
+            mac = sys.platform == "darwin"
+            out.append(Client("go net/http", [built, "{url}"], flags=["--exec", built],
+                              known="checks certificates through trustd, refused with hosts named (5.4)"
+                              if mac else "", expect="com.apple.trustd.agent" if mac else ""))
     npm = which("npm")
     if npm and node:
         cache = os.path.join(work, "npm-cache")
@@ -125,6 +139,46 @@ def clients(py: str, work: str) -> list[Client]:
                           hosts=["registry.npmjs.org"],
                           flags=["--read", modules, "--write", cache, "--exec", node],
                           ok="1.3.0", blocked=False))
+    return out
+
+
+GO = """package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+)
+
+func main() {
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(os.Args[1])
+	if err != nil {
+		fmt.Println("failed", err)
+		os.Exit(1)
+	}
+	fmt.Println(resp.StatusCode)
+}
+"""
+
+
+def build_go(go: str, work: str) -> str | None:
+    """A Go program that fetches its argument with net/http (which follows
+    HTTPS_PROXY), built before the run, outside hlyn. Every cache Go keeps
+    goes in `work`, and it never downloads a toolchain (GOTOOLCHAIN=local)."""
+    folder = os.path.join(work, "go-client")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "main.go"), "w", encoding="utf-8") as fh:
+        fh.write(GO)
+    env = {**os.environ, "GOCACHE": os.path.join(work, "go-cache"), "GOPATH": os.path.join(work, "go-path"),
+           "GOTOOLCHAIN": "local", "GO111MODULE": "off", "GOFLAGS": ""}
+    out = os.path.join(folder, "fetch")
+    done = subprocess.run([go, "build", "-o", out, "main.go"], cwd=folder, env=env, capture_output=True,
+                          text=True, check=False)
+    if done.returncode != 0:
+        print(f"go build failed, skipping the Go client:\n{done.stderr}", file=sys.stderr)
+        return None
     return out
 
 
@@ -140,7 +194,10 @@ def run(hlyn: list[str], client: Client, url: str, work: str) -> tuple[int, str,
         done = subprocess.run(command, capture_output=True, text=True, timeout=300, cwd=work, check=False,
                               env=env)
     except subprocess.TimeoutExpired as exc:
-        return -1, str(exc.stdout or ""), f"timed out after 300 s\n{exc.stderr or ''}"
+        def text(value: str | bytes | None) -> str:
+            return value.decode("utf-8", "replace") if isinstance(value, bytes) else value or ""
+
+        return -1, text(exc.stdout), f"timed out after 300 s\n{text(exc.stderr)}"
     return done.returncode, done.stdout, done.stderr
 
 
@@ -158,6 +215,9 @@ def main() -> int:
             continue
         rc, out, err = run(hlyn, client, LISTED, work)
         worked = rc == 0 and client.ok in (out + err if client.stderr else out)
+        if client.known:
+            # Failing is right here, but only for the stated reason.
+            worked = rc != 0 and client.expect in err
         print(f"exit {rc}\nstdout:\n{out}stderr:\n{err}", flush=True)
         refused = None
         if client.blocked:
@@ -165,13 +225,18 @@ def main() -> int:
             print(f"exit {brc}\nstdout:\n{bout}stderr:\n{berr}", flush=True)
             refused = brc != 0 or "200" not in bout
             refused = refused and "example.org:443" in berr  # named in the report, with its flag
-        results.append({"client": client.name, "listed host works": worked, "unlisted host refused": refused})
+        first_key = "listed host fails for the stated reason" if client.known else "listed host works"
+        results.append({"client": client.name, first_key: worked, "unlisted host refused": refused,
+                        **({"known": client.known} if client.known else {})})
         said = "refused and reported" if refused else "NOT REFUSED"
         other = "" if refused is None else f"; unlisted host {said}"
-        print(f"== {client.name}: listed host {'works' if worked else 'FAILED'}{other}\n", flush=True)
+        first = ("fails as expected: " + client.known if worked else "UNEXPECTED") if client.known else (
+            "works" if worked else "FAILED")
+        print(f"== {client.name}: listed host {first}{other}\n", flush=True)
     print(json.dumps(results, indent=1))
     shutil.rmtree(work, ignore_errors=True)
-    good = all(item["listed host works"] and item["unlisted host refused"] is not False for item in results)
+    good = all(item.get("listed host works", item.get("listed host fails for the stated reason"))
+               and item["unlisted host refused"] is not False for item in results)
     return 0 if good else 1
 
 
