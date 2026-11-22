@@ -64,6 +64,17 @@ def test_files_that_arent_what_they_should_be_add_nothing(junk):
 
 
 @pytest.fixture
+def real_env():
+    """The process's real environment, put back as it was afterwards.
+    `resolved` runs OpenCode with exec, which passes on the real one: a copy
+    put in place of `os.environ` never reaches it."""
+    saved = dict(os.environ)
+    yield os.environ
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+@pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG",
@@ -248,7 +259,7 @@ def test_a_hard_link_in_the_agents_own_installation_is_not_warned_about(tmp_path
     assert capsys.readouterr().err == ""
 
 
-def test_the_settings_lookup_runs_confined_without_the_project_or_auth_json(home, monkeypatch,
+def test_the_settings_lookup_runs_confined_without_the_project_or_auth_json(home, monkeypatch, real_env,
                                                                           tmp_path_factory):
     """`resolved` runs `opencode debug config` under hlyn, with the project's
     config off and auth.json's entries kept out (the agent can write both);
@@ -275,11 +286,56 @@ def test_the_settings_lookup_runs_confined_without_the_project_or_auth_json(home
     print("without hlyn:", free)
     assert free["read"] == "yes", "the stand-in can't read the file even unconfined"
     for passed, expected in ((None, "{}"), ("theirs", "theirs")):  # no quotes: the stand-in prints it raw
-        env = dict(os.environ)
+        env = real_env
         if passed:
             env["OPENCODE_AUTH_CONTENT"] = passed
-        monkeypatch.setattr(os, "environ", env)
         box = opencode.prepare(env)
         said = opencode.resolved(str(fake), opencode.policy(str(fake), env, box))
         print(passed, "->", said)
         assert said == {"auth": expected, "project": "1", "read": "no"}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux only: /proc")
+def test_the_settings_lookup_sees_only_its_own_processes(home, monkeypatch, real_env, tmp_path_factory):
+    """`resolved` once granted the lookup all of /proc (Bun aborts without
+    /proc/self), which lists every process on the machine (HL-75). It runs
+    the way the real run does now: in a pid namespace of its own, where /proc
+    holds only its processes, or, where namespaces can't be made, with only
+    its own /proc/PID, so /proc can't be listed at all. A stand-in `opencode`
+    prints what it sees, unconfined first."""
+    from conftest import enforces
+
+    if not enforces():
+        pytest.skip("this machine can't enforce")
+    from hlyn import procns
+
+    work = tmp_path_factory.mktemp("work")
+    fake = tmp_path_factory.mktemp("bin") / "opencode"
+    fake.write_text("#!/bin/sh\n"
+                    'procs=$(ls /proc 2>&1 | tr "\\n" " ")\n'
+                    # read is built in: the shell's own /proc/self, as OpenCode (one process) reads it
+                    'IFS= read -r self < /proc/self/status || self=refused\n'
+                    'self=$(printf %s "$self" | tr -d "\\t")\n'
+                    'printf \'{"procs": "%s", "self": "%s"}\' "$procs" "$self"\n')
+    fake.chmod(0o755)
+    monkeypatch.chdir(work)
+    import subprocess
+
+    free = json.loads(subprocess.run([str(fake)], capture_output=True, text=True, check=True).stdout)
+    env = real_env
+    box = opencode.prepare(env)
+    said = opencode.resolved(str(fake), opencode.policy(str(fake), env, box))
+    print("without hlyn:", free)
+    print("namespaces here:", procns.possible(), "| under hlyn:", said)
+
+    def pids(text: str) -> list[str]:
+        return [word for word in text.split() if word.isdigit()]
+
+    assert str(os.getpid()) in pids(free["procs"]), "the stand-in can't list /proc even unconfined"
+    assert said is not None and said["self"].startswith("Name:"), "no /proc/self: Bun would abort"
+    if procns.possible():
+        # A fresh namespace numbers from 1: the stand-in, its shell's pipeline and pid 1 (hlyn's).
+        inside = pids(said["procs"])
+        assert inside and set(inside) <= {str(n) for n in range(1, 20)} and str(os.getpid()) not in inside
+    else:  # its own /proc/PID only: /proc itself can't be listed
+        assert pids(said["procs"]) == [] and "denied" in said["procs"]

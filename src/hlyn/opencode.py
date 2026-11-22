@@ -36,11 +36,11 @@ Each flag adds to this, as for `hlyn run`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections.abc import MutableMapping
@@ -285,42 +285,67 @@ def hosts(auth: Any, config: Any, catalog: Any, passed: tuple[str, ...] = ()) ->
     return found, unknown
 
 
-def resolved(binary: str, base: Policy) -> dict[str, Any] | None:
+def resolved(binary: str, base: Policy, timeout: float = 30) -> dict[str, Any] | None:
     """OpenCode's global config as OpenCode itself resolves it (`opencode
     debug config`: its files, `{env:...}` and `{file:...}` substitutions,
     `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`), without this project's
     (`OPENCODE_DISABLE_PROJECT_CONFIG`). Run confined, with no network, before
     the real run. None when it can't be read: hlyn then takes the providers
-    from auth.json alone, and the report names any other host."""
-    from . import jail
+    from auth.json alone, and the report names any other host.
 
-    # Linux: Bun aborts without /proc/self, and this run has no pid
-    # namespace of its own (`jail.run` gives the gate and timeout the real
-    # run has; `procns` needs the launcher's fork): all of /proc is read,
-    # which as root includes other processes' environments. What reads it is
-    # OpenCode's config loader, no model, with no network and its output
-    # only parsed for providers, models and MCP servers (task HL-75).
-    reads = (*(base.read if isinstance(base.read, tuple) else ()),
-             *(["/proc"] if sys.platform == "linux" else []))
+    It runs the way the real run does (`cli._launch` with `own`): on Linux
+    Bun aborts without /proc/self, and there the lookup gets a pid namespace
+    with a /proc of its own, or else its own /proc/PID, never the machine's
+    /proc (HL-75). A helper process does it, its output going to a file, in
+    a session of its own that is ended after `timeout` seconds."""
+    import signal
+    import time
 
-    def ask() -> str | None:
-        # The environment the seal left (the policy's variables, and TMPDIR
-        # naming the private folder), with the project's config left out.
-        # And auth.json's entries kept out of config substitution (the agent
-        # can write auth.json); a sign-in the person passed is theirs.
-        child = {"OPENCODE_AUTH_CONTENT": "{}", **os.environ, "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
-                 **{name: "1" for name in QUIET}}
-        done = subprocess.run(  # noqa: S603 - OpenCode itself, confined, fixed arguments
-            [binary, "debug", "config"], capture_output=True, text=True, timeout=30,
-            stdin=subprocess.DEVNULL, env=child, check=False,
-        )
-        return done.stdout if done.returncode == 0 else None
+    from . import cli
 
-    try:
-        out = jail.run(ask, base.with_(read=reads, net=False, log=False))
-        data = json.loads(out) if out else None
-    except (Error, OSError, ValueError, subprocess.SubprocessError):
-        return None
+    # The variables set below, kept by name: the policy keeps only names that existed when it was made.
+    named = ("OPENCODE_AUTH_CONTENT", "OPENCODE_DISABLE_PROJECT_CONFIG", *QUIET)
+    kept = base.env if base.env is True else tuple(dict.fromkeys((*(base.env or ()), *named)))
+    plan = base.with_(net=False, log=False, env=kept)
+    with tempfile.TemporaryFile() as out:
+        helper = os.fork()
+        if helper == 0:  # pragma: no cover - the child's coverage isn't collected
+            try:
+                os.setsid()
+                with open(os.devnull, "r+b") as null:
+                    os.dup2(null.fileno(), 0)
+                    os.dup2(null.fileno(), 2)
+                os.dup2(out.fileno(), 1)
+                # The project's config left out, and auth.json's entries kept
+                # out of config substitution (the agent can write both); a
+                # sign-in the person passed is theirs. All OPENCODE_*: kept.
+                os.environ.setdefault("OPENCODE_AUTH_CONTENT", "{}")
+                os.environ["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+                os.environ.update({name: "1" for name in QUIET})
+                code = cli._launch([binary, "debug", "config"], plan, quiet=True, own=True)
+            except BaseException:  # noqa: BLE001 - whatever it was, there is no config to read
+                code = 70
+            os._exit(code)
+        end = time.monotonic() + timeout
+        status = None
+        while status is None:
+            done, found = os.waitpid(helper, os.WNOHANG)
+            if done:
+                status = found
+            elif time.monotonic() > end:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(helper, signal.SIGKILL)
+                os.waitpid(helper, 0)
+                return None
+            else:
+                time.sleep(0.02)
+        if os.waitstatus_to_exitcode(status) != 0:
+            return None
+        out.seek(0)
+        try:
+            data = json.loads(out.read().decode("utf-8", "replace"))
+        except ValueError:
+            return None
     return data if isinstance(data, dict) else None
 
 
