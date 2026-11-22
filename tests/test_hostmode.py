@@ -590,12 +590,24 @@ print("after, direct elsewhere:", direct("1.1.1.1", 443))
 
 def reachable() -> str | None:
     """A host this machine can fetch over HTTPS unconfined, the way the test
-    will (through the environment's own proxy, if it has one), or None."""
+    will (through the environment's own proxy, if it has one), or None.
+
+    On macOS, checked against the trust store a confined program gets in host
+    mode (`route.CERTS`, /etc/ssl/cert.pem; trustd is refused there): GitHub's
+    macos-15 image of 2026-11-18 ships a /etc/ssl/cert.pem without the roots
+    example.com's new chain needs, which only trustd's fallback makes up for
+    outside hlyn (FINDINGS.md, "CI: macOS")."""
+    import ssl
     import urllib.request
 
+    from hlyn.route import CERTS
+
+    context = None
+    if sys.platform == "darwin" and os.path.isfile(CERTS):
+        context = ssl.create_default_context(cafile=CERTS)
     for host in ("example.com", "pypi.org"):
         try:
-            urllib.request.urlopen(f"https://{host}/", timeout=10).close()
+            urllib.request.urlopen(f"https://{host}/", timeout=10, context=context).close()
             return host
         except Exception:  # noqa: BLE001, S112 - any failure: try the next host
             continue
