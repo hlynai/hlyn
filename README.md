@@ -77,7 +77,7 @@ It shows a table of what Claude Code will get, asks `y` or `n`, and at the end l
 hlyn opencode
 ```
 
-OpenCode can write this folder and its own data folder. Its settings and cache stay read-only, so nothing can be planted there to run at its next start. The network is limited to the AI providers you signed in to or set up in your global OpenCode config; a host named only in a project's own `opencode.json` is never added for you.
+OpenCode can write this folder and its own data folder. Its settings and cache stay read-only, so no plugin or tool can be planted there. Its data folder holds a git repository OpenCode runs commands in, which the agent can change: start OpenCode with `hlyn opencode` each time. The network is limited to the AI providers you signed in to or set up in your global OpenCode config; a host named only in a project's own `opencode.json` is never added for you.
 
 Presets: `strict` (nothing), `data`, `coder`, `web`, `debug`. Run `hlyn presets`.
 

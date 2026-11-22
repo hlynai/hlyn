@@ -322,10 +322,11 @@ hlyn: warning: the agent can write 1 file that runs later, outside this environm
 
 | Detail | Behaviour |
 |---|---|
-| What counts | `.git/hooks`, `.githooks`, `.claude/settings.json`, `.claude/{hooks,agents,commands,skills,plugins}`, `.mcp.json`, `.envrc` in any granted folder; and in the home folder shell start-up files, `~/.gitconfig`, `~/.ssh/config`, `~/.claude.json`, `LaunchAgents`, `autostart`, `systemd/user`, `~/bin`, `~/.local/bin`; and `/etc/cron.d`, `/etc/profile.d`, `/etc/systemd/system`, `/Library/LaunchAgents`, `/Library/LaunchDaemons` |
+| What counts | `.git/hooks`, `.githooks`, `.claude/settings.json`, `.claude/{hooks,agents,commands,skills,plugins}`, `.mcp.json`, `opencode.json`, `opencode.jsonc`, `.opencode`, `.envrc` in any granted folder; and in the home folder shell start-up files, `~/.gitconfig`, `~/.ssh/config`, `~/.claude.json`, `~/.config/opencode`, `~/.opencode`, `LaunchAgents`, `autostart`, `systemd/user`, `~/bin`, `~/.local/bin`; and `/etc/cron.d`, `/etc/profile.d`, `/etc/systemd/system`, `/Library/LaunchAgents`, `/Library/LaunchDaemons` |
 | What doesn't | `Makefile`, `package.json`, `pyproject.toml`, `Dockerfile`, `conftest.py`, `CLAUDE.md` and the like. Editing those is the agent's job, and a warning on every run would train you to ignore it. They are the [Writable folders others execute](#known-limits) limit instead. |
 | When it warns | Only for paths that **already exist** and are writable under the policy. A name the agent could create is not named: every writable folder has infinitely many. |
 | `hlyn claude` | Says nothing about Claude Code's own `~/.claude`, which it grants on purpose and explains [above](#claude-code-confined). It still names the project's hooks and `.mcp.json`. |
+| `hlyn opencode` | Says nothing about OpenCode's own data and state folders (`~/.local/share/opencode`, `~/.local/state/opencode`), which it grants on purpose: its snapshots there are a git repository OpenCode runs commands in, so start it with `hlyn opencode` each time. It still names the project's `opencode.json` and `.opencode`. |
 | Where it looks | The granted folders only, bounded: at most 2000 folders, skipping `node_modules`, `.venv`, `target` and build output. Links are followed only as far as the kernel would. At most 12 paths are named. |
 | In Python | Raised as a `hlyn.Runs` warning, before anything is sealed, so the standard filters apply |
 | Make it an error | `PYTHONWARNINGS=error::hlyn.Runs` refuses the run (exit 2). In Python, `warnings.simplefilter("error", hlyn.Runs)` raises before the seal, so the process is left untouched. |
@@ -498,6 +499,7 @@ hlyn show --intent --read ./src --net 443 > policy.toml
 |---|---|
 | `hlyn run [flags] -- CMD` | Runs `CMD` confined, passes on its exit code, and lists what was blocked |
 | `hlyn claude [flags] [-- ARGS]` | Runs Claude Code confined to this folder ([Claude Code, confined](#claude-code-confined)); flags add to what it gets |
+| `hlyn opencode [flags] [-- ARGS]` | Runs OpenCode confined to this folder; its settings and cache read-only, the network limited to your signed-in or configured providers; flags add to what it gets |
 | `hlyn claude --login` / `--logout` | macOS: keep a Claude Code sign-in in your keychain for `hlyn claude`, or remove it |
 | `hlyn watch -- CMD` | Runs a program **unconfined** and prints the policy it would need (on macOS, Python programs) |
 | `hlyn show [flags]` | Prints the full list of paths, hosts and ports a set of flags would grant |
