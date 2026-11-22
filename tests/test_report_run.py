@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -648,3 +649,32 @@ def test_a_program_started_outside_hlyn_is_unaffected(tmp_path):
     )
     assert "rc=1" in done.stdout
     assert "No such file" in done.stderr
+
+
+@here
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("clang"), reason="macOS, with a compiler")
+def test_a_program_built_here_is_reported_on_macos(tmp_path, outside):
+    """HL-71: on 2026-11-18 refusals of a locally built program (ad hoc,
+    linker-signed) and of a re-signed /bin/cat never reached the log in 4
+    runs. Measured again 2026-11-22 on macOS 27.0.1: 5 of 5 each. Built
+    here, kept out of the grants, and refused reading a file outside them;
+    the report names the file. The twin: granted, it reads it."""
+    tools, work = tmp_path / "tools", tmp_path / "work"
+    tools.mkdir()
+    work.mkdir()
+    (tools / "r.c").write_text(
+        '#include <stdio.h>\n#include <fcntl.h>\nint main(int c, char **v) '
+        '{ int fd = open(v[1], O_RDONLY); printf("open %d\\n", fd); return fd < 0; }\n')
+    subprocess.run(["clang", "-o", str(tools / "r"), str(tools / "r.c")], check=True, capture_output=True)
+    signed = subprocess.run(["codesign", "-dv", str(tools / "r")], capture_output=True, text=True,
+                            check=False)
+    print(signed.stderr)
+    assert "adhoc" in signed.stderr
+    target = str(outside / "secret.txt")
+    done = heard(lambda: hlyn("run", "--no-log", "--json", "--read", str(work), "--exec", str(tools), "--",
+                              str(tools / "r"), target, cwd=str(work)),
+                 until=lambda done: real(target) in blocked(done))
+    assert "open -1" in done.stdout and real(target) in blocked(done)
+    free = hlyn("run", "--no-log", "--json", "--read", str(work), "--read", str(outside),
+                "--exec", str(tools), "--", str(tools / "r"), target, cwd=str(work))
+    assert "open 3" in free.stdout and free.returncode == 0
