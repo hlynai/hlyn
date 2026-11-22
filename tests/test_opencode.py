@@ -220,18 +220,28 @@ def test_the_hint_reaches_the_model_and_a_set_config_content_is_left_alone(place
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux only: /proc")
 def test_on_linux_opencode_sees_only_its_own_processes(place):
-    """Bun aborts without /proc/self; `hlyn opencode` gives it a /proc of its
-    own (`procns`), holding only its processes: no system files, no init."""
+    """Bun aborts without /proc/self. Where hlyn can make a pid namespace,
+    OpenCode and what it runs get a /proc of their own (`procns`), holding
+    only their processes. Where it can't (Docker's default profile, Ubuntu's
+    AppArmor rule against unprivileged user namespaces, as on GitHub's
+    runner), OpenCode keeps its own /proc/PID and its commands get none: no
+    other process is ever visible."""
+    from hlyn import procns
+
     if not enforces():
         pytest.skip("this machine can't enforce")
     home, work = place
-    steps = [bash("ls /proc | tr '\\n' ' '; echo; head -1 /proc/self/status")]
+    steps = [bash("ls /proc | tr '\\n' ' '; echo; head -1 /proc/self/status; cat /proc/1/cmdline")]
     done, model = session(steps, home, work)
     show("hlyn opencode", done, model, steps)
-    assert done.returncode == 0 and len(model.results()) == 1
+    assert done.returncode == 0 and len(model.results()) == 1, "OpenCode didn't run a turn"
     listing = model.results()[0]
-    assert "Name:" in listing, "the command couldn't read its own /proc/self"
+    print("namespaces here:", procns.possible())
     assert "cpuinfo" not in listing and "buddyinfo" not in listing, "the whole /proc is visible"
+    if procns.possible():
+        assert "Name:" in listing, "the command couldn't read its own /proc/self"
+    else:
+        assert "cannot open directory '/proc'" in listing and "Name:" not in listing
 
 
 def test_the_interactive_screen_works_and_cannot_reach_a_key(place):
