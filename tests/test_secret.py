@@ -498,6 +498,38 @@ def test_a_scan_that_stops_early_says_so(tmp_path, monkeypatch):
     assert secret.partial(found) is None  # a scan that looked at everything says nothing
 
 
+def test_hlyn_on_says_a_scan_stopped_early_in_its_own_category(tmp_path, monkeypatch):
+    """Audit note 2: `hlyn.on()` said nothing when its scan stopped early and
+    found nothing; only the CLI did. Now a `hlyn.Partial` warning, so
+    `error::hlyn.Exposed` doesn't refuse every big folder. A full scan says
+    nothing (the twin), and a secret found is still `Exposed`."""
+    from hlyn import Partial, jail, secret
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    big = tmp_path / "big"
+    big.mkdir()
+    for i in range(50):
+        (big / f"f{i}.txt").write_text("x")
+    monkeypatch.setattr(secret, "LOOKS", 10)
+    with warnings.catch_warnings(record=True) as heard:
+        warnings.simplefilter("always")
+        warnings.simplefilter("error", Exposed)
+        jail._warn(Policy(read=[big], net=True))
+    print([(w.category.__name__, str(w.message)[:80]) for w in heard])
+    assert [w.category for w in heard] == [Partial] and "stopped early" in str(heard[0].message)
+    monkeypatch.setattr(secret, "LOOKS", 20_000)
+    with warnings.catch_warnings(record=True) as heard:
+        warnings.simplefilter("always")
+        jail._warn(Policy(read=[big], net=True))
+    assert heard == []
+    (big / ".env").write_text("KEY=1")
+    with warnings.catch_warnings(record=True) as heard:
+        warnings.simplefilter("always")
+        jail._warn(Policy(read=[big], net=True))
+    print([w.category.__name__ for w in heard])
+    assert [w.category for w in heard] == [Exposed]
+
+
 def test_a_login_file_granted_on_its_own_is_a_decision_not_a_warning(tmp_path, monkeypatch):
     """hlyn claude grants ~/.claude.json by name; listing it as a secret must not make
     that grant warn on every start."""

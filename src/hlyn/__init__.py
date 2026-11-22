@@ -14,7 +14,7 @@ from .hosts import Reach
 from .jail import on, probe, run, sealed, spawn
 from .later import Runs
 from .policy import SAFE, Policy, preset, presets, register, runtime
-from .secret import Exposed, exposed
+from .secret import Exposed, Partial, exposed
 from .spec import load
 
 __version__ = "0.4.3"
@@ -26,6 +26,7 @@ __all__ = [
     "Failed",
     "Inherited",
     "Invalid",
+    "Partial",
     "Policy",
     "Reach",
     "Runs",

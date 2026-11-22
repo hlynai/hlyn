@@ -106,7 +106,7 @@ Numbers we measured, and where. Nothing here is estimated.
 | Race harness against the Linux gate | 10 million attempts under plain, ASan and TSan builds, none won |
 | Packet capture during bypass attempts | No packet reached an unlisted destination |
 | Start-up | `hlyn run` 92 ms against 202 ms for `docker run --rm alpine true` (median, Apple M1). A warm `docker exec` is faster, so the fair line is "faster than starting a container". On GitHub's x86_64 runner: 74 ms against 707 ms. |
-| CI | Every push runs the suite on Linux x86_64 (kernel 6.17) |
+| CI | Every push runs the suite on Linux x86_64 (kernel 7.0) and on macOS 15 (Apple silicon) |
 
 ## Honest limits
 

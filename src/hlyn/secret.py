@@ -29,11 +29,17 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Any
 
-__all__ = ["Exposed", "credential", "exposed", "secret", "secret_file"]
+__all__ = ["Exposed", "Partial", "credential", "exposed", "secret", "secret_file"]
 
 
 class Exposed(UserWarning):
     """A policy lets the agent read secrets while the network is open."""
+
+
+class Partial(UserWarning):
+    """The secret check stopped early in a big grant and found nothing in
+    the part it looked at. Its own category, so `error::hlyn.Exposed` keeps
+    refusing only what was found, not every large folder."""
 
 
 # Where credentials live, relative to the home folder.

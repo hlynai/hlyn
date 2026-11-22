@@ -487,10 +487,11 @@ def options() -> None:
     from .fds import Inherited
     from .hosts import Reach
     from .later import Runs
-    from .secret import Exposed
+    from .secret import Exposed, Partial
 
     ours: dict[str, type[Warning]] = {
         "hlyn.Exposed": Exposed, "hlyn.secret.Exposed": Exposed,
+        "hlyn.Partial": Partial, "hlyn.secret.Partial": Partial,
         "hlyn.Reach": Reach, "hlyn.hosts.Reach": Reach,
         "hlyn.Runs": Runs, "hlyn.later.Runs": Runs,
         "hlyn.Inherited": Inherited, "hlyn.fds.Inherited": Inherited,
@@ -508,7 +509,8 @@ def options() -> None:
 def _warn(plan: Policy) -> list[str]:
     """Say, before sealing, if the policy lets secrets out. See `secret.py`.
 
-    A Python warning, so it can be filtered like any other. Made an error
+    A Python warning, so it can be filtered like any other; a scan that
+    stopped early with nothing found is a `Partial` warning. Made an error
     (`warnings.simplefilter("error", hlyn.Exposed)`, or `-W error`), it is
     raised here -- before the seal, so the process is left untouched, and a
     test suite can use it to keep leaky policies out. Returns what was found,
@@ -519,7 +521,7 @@ def _warn(plan: Policy) -> list[str]:
 
     from . import later
     from .hosts import Reach
-    from .secret import Exposed, exposed, partial, warning
+    from .secret import Exposed, Partial, exposed, partial, warning
 
     options()
     for said in reaches(plan):
@@ -528,9 +530,13 @@ def _warn(plan: Policy) -> list[str]:
     if runs:
         warnings.warn(later.warning(runs, cli=False), later.Runs, stacklevel=3)
     found = exposed(plan)
+    short = partial(found)
     if found:
-        short = partial(found)
         warnings.warn(warning(found, cli=False) + (f"\n{short}" if short else ""), Exposed, stacklevel=3)
+    elif short:
+        # Nothing found, but not everything looked at: said, as the CLI says
+        # it, in a category of its own (`Partial`).
+        warnings.warn(short, Partial, stacklevel=3)
     return found
 
 

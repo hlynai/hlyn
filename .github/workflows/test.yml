@@ -5,19 +5,25 @@
 # secrets and no network to Anthropic: the "model" is a local server.
 #
 # What a hosted runner checks:
-#   - ubuntu-24.04 runs Linux 6.17 (x86_64), above hlyn's floor (Landlock
-#     ABI 6, Linux 6.12), so the sealed tests run here and enforce for real.
+#   - ubuntu-24.04 runs Linux 7.0 (x86_64; 6.17 until November 2026), above
+#     hlyn's floor (Landlock ABI 6, Linux 6.12), so the sealed tests run here
+#     and enforce for real. hlyn can't make the namespaces `procns` needs on
+#     it (measured 2026-11-22; Ubuntu's AppArmor rule on unprivileged user
+#     namespaces, presumably), so `hlyn claude` and `hlyn opencode` run in
+#     procns's fallback here; their own-namespace mode runs on Docker Desktop.
 #     A test still skips through `skip_if_too_old` (tests/conftest.py), and
 #     says so with -rA, if a future runner kernel falls below the floor.
 #   - Yama is 1 on this runner, so the gate uses its reduced mode. The other
 #     Yama levels, the 20-round terminal check and the timing runs are in
-#     deep.yml (manual); tools/linuxtest.sh runs the suite on Docker Desktop's
-#     6.12 aarch64.
+#     deep.yml (weekly and by hand); tools/linuxtest.sh runs the suite on
+#     Docker Desktop's 7.0 aarch64.
 #   - The `macos` job runs the same suite on macos-15, where Seatbelt
-#     enforces for real, so both backends are checked on every push.
+#     enforces for real, so both backends are checked on every push. Its
+#     image's own /etc/ssl/cert.pem lacks some roots (FINDINGS.md, "CI:
+#     macOS"), which tests that fetch a real host account for.
 #
-# Same pins as tools/Dockerfile.linuxtest (Claude Code 2.1.286, OpenCode 1.19.6). Every action
-# is pinned to a commit, not a tag, as in release.yml.
+# Same pins as tools/Dockerfile.linuxtest (Claude Code 2.1.286, OpenCode
+# 1.19.6). Every action is pinned to a commit, not a tag, as in release.yml.
 
 name: test
 
