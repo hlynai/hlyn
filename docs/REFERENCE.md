@@ -527,6 +527,7 @@ Flags for `run`, `claude` (all but `-p` and `-f`) and `show`:
 | `--env-any` | Keep the whole environment, secrets included |
 | `--no-tmp` | No private scratch folder |
 | `--log PATH` / `--no-log` | Write the log to a file, or nowhere. It must be a plain file (not a link, and with no second name) outside every `--write` folder, or hlyn refuses to start. Every writer, the proxy included, writes through the one descriptor checked |
+| `--seal-every TIME\|SIZE` | Seal the log file while the run goes, every `TIME` (`30s`, `5m`, `1h`) or `SIZE` (`64MB`), whichever comes first; repeatable. Default `1m` and `8MB`, so a run killed hard (`kill -9`, out of memory) leaves only its last minute unsealed. `end` seals only when the run ends. Nothing is sealed while nothing is written |
 
 Only on `run` and `claude`:
 
@@ -681,7 +682,7 @@ hlyn writes one JSON object per line, to stderr by default (or `--log FILE` / `l
 | Record | Written when |
 |---|---|
 | `seal` | The boundary was applied. `read`, `write`… are what you asked for; `effective` is every path the kernel was told to allow, hlyn's own additions included |
-| `log-seal` | Under `hlyn run --log FILE`, when the run ends: a hash of everything written since the last seal, chained to it. `hlyn log verify FILE` finds a record that was changed, added, removed or reordered, and says when records follow the last seal (a run that was killed) |
+| `log-seal` | Under `hlyn run --log FILE`, every minute or 8 MB while the run goes (`--seal-every`) and when it ends: a hash of everything written since the last seal, chained to it. `hlyn log verify FILE` finds a record that was changed, added, removed or reordered, and says when records follow the last seal (a run that was killed: only what it wrote after its last seal) |
 | `deny` | Under `hlyn run`: something was refused, written as it happens. With hosts, network refusals are written from every entry point, by the proxy and the gate |
 
 With hosts, the seal record also names them, the proxy's address and the helpers' process IDs:

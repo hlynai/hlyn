@@ -69,6 +69,10 @@ def build() -> argparse.ArgumentParser:
         p.add_argument("--no-tmp", action="store_true", help="do not provide a private scratch directory")
         p.add_argument("--log", metavar="PATH", help="write the record here instead of stderr")
         p.add_argument("--no-log", action="store_true", help="record nothing")
+        p.add_argument("--seal-every", action="append", metavar="TIME|SIZE", default=[],
+                       help="seal the record while the run goes, every TIME (30s, 5m) or SIZE "
+                            "(64MB), whichever comes first (default 1m and 8MB); end seals only "
+                            "when the run ends. Repeatable")
 
     go = sub.add_parser("run", help="confine this shell's child, then run a command")
     grants(go)
@@ -574,9 +578,11 @@ def _gist(plan: Policy) -> str:
 
 
 def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = False,
-            own: bool = False, brief: dict[str, Any] | None = None, keep: tuple[int, ...] = ()) -> int:
+            own: bool = False, brief: dict[str, Any] | None = None, keep: tuple[int, ...] = (),
+            every: tuple[float | None, int | None] = (None, None)) -> int:
     """Run `cmd` confined in a child, and say what it was refused. `keep` lists
-    the descriptors to pass on (`--keep-fd`); every other one above 2 is closed. `own`
+    the descriptors to pass on (`--keep-fd`); every other one above 2 is closed.
+    `every` is how often the record is sealed while it goes (`_every`). `own`
     gives the command its own /proc on Linux (`procns`, `_own`). `brief`, from
     `hlyn claude`, asks for the compact report (`Report.brief`) with these
     arguments.
@@ -610,17 +616,18 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     # Everything from here on is undone on the way out, however it goes: a
     # Ctrl-C while the macOS listener is starting would otherwise leave its
     # `log stream` running for good, since nothing it filters for will come.
+    ticker = _ticker(plan, every)
     try:
         ear.start()
         book = report.Report(plan)
         book.silent = quiet
         book.blocked = blocked
-        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep)
+        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker)
     finally:
         ear.close()
         if blocked is not None:
             blocked.close()
-        _sealed(plan)
+        _sealed(plan, ticker)
 
     if failed:
         return 1
@@ -635,7 +642,33 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     return code if code >= 0 else 128 - code
 
 
-def _sealed(plan: Policy) -> None:
+def _every(args: argparse.Namespace) -> tuple[float | None, int | None]:
+    """`--seal-every` as seconds and bytes (`seal.every`), its defaults when
+    not given; a value it can't read is an `Error`, before anything runs."""
+    from . import seal
+
+    try:
+        return seal.every(args.seal_every or list(seal.EVERY))
+    except ValueError as exc:
+        raise Error(str(exc)) from None
+
+
+def _ticker(plan: Policy, every: tuple[float | None, int | None]) -> Any:
+    """The record's seals while the run goes (`seal.Every`), made before the
+    fork, or None: no record file, or one that can't be opened now (said;
+    `_sealed` tries again at the end)."""
+    if not isinstance(plan.log, str) or every == (None, None):
+        return None
+    from . import log, seal
+
+    try:
+        return seal.Every(log.record(plan.log, plan.writes()), *every)
+    except (OSError, ValueError) as exc:
+        print(f"hlyn: the log {plan.log} won't be sealed while the run goes: {exc}", file=sys.stderr)
+        return None
+
+
+def _sealed(plan: Policy, ticker: Any = None) -> None:
     """Seal the record file, if the run wrote one, so a later edit shows
     (`seal.py`). Never fails the run: a record that can't be sealed is said so."""
     if not isinstance(plan.log, str):
@@ -643,7 +676,11 @@ def _sealed(plan: Policy) -> None:
     from . import log
 
     try:
-        log.seal_file(plan.log, plan.writes())
+        if ticker is not None:
+            log.record(plan.log, plan.writes())  # the same checks as every other write
+            ticker.close()
+        else:
+            log.seal_file(plan.log, plan.writes())
     except (OSError, ValueError) as exc:
         print(f"hlyn: the log {plan.log} could not be sealed: {exc}", file=sys.stderr)
 
@@ -670,8 +707,9 @@ def _own(grants: Policy) -> Policy:
 
 
 def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
-          own: bool = False, keep: tuple[int, ...] = ()) -> tuple[bool, int]:
-    """Fork, seal and start the command, then listen until it exits.
+          own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None) -> tuple[bool, int]:
+    """Fork, seal and start the command, then listen until it exits, sealing
+    the record as it goes (`ticker`, a `seal.Every`).
 
     Returns whether it failed to start, and its wait status.
     """
@@ -828,6 +866,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 r = -1
             _hear(ear, book)
             _starting(way)
+            if ticker is not None:
+                ticker.tick()
             done, found = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
             if done and os.WIFSTOPPED(found):
                 # The command was stopped (Ctrl-Z) and its gate with it: stop
@@ -970,6 +1010,7 @@ def _agent(args: argparse.Namespace, cmd: list[str], kit: agents.Kit) -> int:
     done = kit.early(args, full)
     if done is not None:
         return done
+    every = _every(args)
     go = kit.start(full, os.environ, tuple(args.env or ()))
     asking = not args.yes and sys.stdin.isatty() and sys.stderr.isatty()
     again = False  # the question again after a mistake: no table, no examples
@@ -1019,7 +1060,7 @@ def _agent(args: argparse.Namespace, cmd: list[str], kit: agents.Kit) -> int:
         full = kit.hinted(full, os.path.join(plan.tmp, BLOCKED), os.environ)
     brief = {"log": plan.log if isinstance(plan.log, str) else None, "hide": go.hide, "who": go.who,
              "name": kit.TITLE, "verb": f"hlyn {kit.NAME}"}
-    return _launch(full, plan, args.no_report, args.json, own=True, brief=brief)
+    return _launch(full, plan, args.no_report, args.json, own=True, brief=brief, every=every)
 
 
 def _later(plan: Policy, known: tuple[str, ...] = (), quiet: bool = False) -> bool:
@@ -1403,6 +1444,7 @@ def _run(argv: Sequence[str] | None = None) -> int:
     # Built here, before the fork, so a malformed policy is reported once, as
     # a sentence, with exit code 2 -- like every other command.
     plan = _policy(args)
+    every = _every(args)
     if not _exposed(plan) or not _reach(plan) or not _later(plan) or not _shm(plan):
         return 2
     jail.unbuilt(plan)
@@ -1413,7 +1455,7 @@ def _run(argv: Sequence[str] | None = None) -> int:
         _no_stdin()
     else:
         _stdin(plan)
-    return _launch(cmd, plan, args.no_report, args.json, keep=fds.keeps(args.keep_fd))
+    return _launch(cmd, plan, args.no_report, args.json, keep=fds.keeps(args.keep_fd), every=every)
 
 
 if __name__ == "__main__":
