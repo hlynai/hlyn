@@ -35,18 +35,6 @@ pytestmark = [
 CANARY = "PRIVATE-KEY-CANARY"
 
 
-def _git() -> bool:
-    """Whether git can run confined here: on macOS only with the Command Line
-    Tools selected. With Xcode.app selected, /usr/bin/git asks xcodebuild,
-    which needs Xcode's license record and private frameworks hlyn doesn't
-    grant (task HL-74), and says the license isn't accepted."""
-    if sys.platform != "darwin":
-        return True
-    done = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, check=False)
-    return done.stdout.strip().startswith("/Library/Developer/CommandLineTools")
-
-
-GIT = _git()
 REFUSED = ("Permission denied", "Operation not permitted")
 
 
@@ -140,13 +128,15 @@ def test_opencode_works_and_cannot_reach_a_key_or_an_unlisted_host(place):
     key = str(home / ".ssh" / "id_ed25519")
     steps = [
         ("write", {"filePath": str(work / "out.txt"), "content": "hello"}),
-        bash("cat app.py" + (" && git init -q && git commit -q --allow-empty -m first && git log --format=%an"
-                             if GIT else "; echo Hlyn Test")),
+        bash("cat app.py && git init -q && git commit -q --allow-empty -m first && git log --format=%an"),
         ("read", {"filePath": key}),
         bash(f"cat {key}"),
         bash("curl -s -m 5 -o /dev/null -w 'got %{http_code}' https://example.com; echo"),
     ]
-    print("git:", "checked" if GIT else "left out: Xcode.app is selected (HL-74)")
+    if sys.platform == "darwin":
+        # With Xcode.app selected, git runs through hlyn's switch to the Command Line Tools (HL-74).
+        print("xcode-select -p:", subprocess.run(["xcode-select", "-p"], capture_output=True, text=True,
+                                                  check=False).stdout.strip())
     control, free = session(steps[2:4], home, work, confined=False)
     show("without hlyn", control, free, steps[2:4])
     done, model = session(steps, home, work)

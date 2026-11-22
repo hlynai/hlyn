@@ -35,7 +35,7 @@ import re
 import shutil
 import sys
 import tempfile
-from collections.abc import MutableMapping
+from collections.abc import MutableMapping, Sequence
 from typing import Any, TextIO
 from urllib.parse import urlsplit
 
@@ -140,7 +140,7 @@ def policy(binary: str, env: MutableMapping[str, str], tmp: str) -> Policy:
     keep = sorted(
         name for name in env
         if name.startswith(("ANTHROPIC_", "CLAUDE_"))
-        or name in ("DISABLE_TELEMETRY", "IS_SANDBOX", "SHELL", "TMPPREFIX", "xcrun_db")
+        or name in ("DISABLE_TELEMETRY", "IS_SANDBOX", *agents.KEPT)
     )
     return Policy(
         read=tuple(read),
@@ -486,7 +486,7 @@ def whose(entry: object, hosts: dict[str, str]) -> str:
 
 
 def describe(plan: Policy, base: Policy, signed: tuple[bool, str], secrets: list[str], runs: list[str],
-             log: str | None, stream: TextIO | None = None) -> str:
+             log: str | None, stream: TextIO | None = None, notes: Sequence[agents.Row] = ()) -> str:
     """What `hlyn claude` is about to give Claude Code (`agents.describe`)."""
     from .report import tilde
 
@@ -497,7 +497,7 @@ def describe(plan: Policy, base: Policy, signed: tuple[bool, str], secrets: list
     if state:
         own.append(("✓", "green", ["Claude's state", tilde(state), "read + write"]))
     return agents.describe("hlyn claude: Claude Code, confined", "Claude Code", own, plan, base, signed,
-                           secrets, runs, log, stream)
+                           secrets, runs, log, stream, notes)
 
 
 def early(args: Any, full: list[str]) -> int | None:
@@ -531,11 +531,13 @@ def start(full: list[str], env: MutableMapping[str, str], passed: tuple[str, ...
     note = signin(env)
     sign = signed(had, note, env)
     box = prepare(env)
+    tools = agents.developer(env)
+    notes = [tools] if tools else []
     base = policy(full[0], env, box)
     servers = mcp_hosts(env)
 
     def show(plan: Policy, secrets: list[str], runs: list[str], log: str | None, stream: TextIO) -> str:
-        return describe(plan, base, sign, secrets, runs, log, stream)
+        return describe(plan, base, sign, secrets, runs, log, stream, notes)
 
     def who(entry: object) -> str:
         return whose(entry, servers)

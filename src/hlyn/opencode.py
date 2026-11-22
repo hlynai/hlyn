@@ -348,7 +348,7 @@ def policy(binary: str, env: MutableMapping[str, str], tmp: str, net: tuple[str,
         name for name in env
         if name.startswith("OPENCODE_")
         or name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-                    "SHELL", "TMPPREFIX", "xcrun_db")
+                    *agents.KEPT)
     } | {"OPENCODE_CONFIG_CONTENT"})
     return Policy(
         read=tuple(dict.fromkeys(read)),
@@ -441,6 +441,7 @@ def start(full: list[str], env: MutableMapping[str, str], passed: tuple[str, ...
     from .report import tilde
 
     box = prepare(env)
+    tools = agents.developer(env)
     where = folders(env)
     auth = _auth(env, where["data"])
     catalog = _loads(os.path.join(where["cache"], "models.json"))
@@ -454,6 +455,8 @@ def start(full: list[str], env: MutableMapping[str, str], passed: tuple[str, ...
         notes.append(("!", "yellow", ["its settings", "unreadable: run opencode debug config", ""]))
     if unknown:
         notes.append(("!", "yellow", ["no host for", unknown, "add --net HOST"]))
+    if tools:
+        notes.append(tools)
     if not _searcher(env):
         fix = "brew install ripgrep" if sys.platform == "darwin" else "install ripgrep"
         notes.append(("!", "yellow", ["code search", f"needs ripgrep: {fix}", ""]))

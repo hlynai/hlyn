@@ -11,6 +11,7 @@ what was refused (FINDINGS.md, "hlyn claude" and "hlyn opencode").
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -104,6 +105,49 @@ def shells(env: MutableMapping[str, str], box: str) -> None:
     env.setdefault("TMPPREFIX", os.path.join(box, "zsh"))
     if sys.platform == "darwin":
         env.setdefault("xcrun_db", os.path.join(box, "xcrun_db"))
+
+
+# Variables every agent's environment keeps by name: where its shell and
+# xcrun put their scratch files (`shells`), and which developer tools the
+# macOS stubs run (`developer`). Paths, no secrets.
+KEPT: tuple[str, ...] = ("SHELL", "TMPPREFIX", "xcrun_db", "DEVELOPER_DIR")
+
+# macOS: Apple's Command Line Tools, where /usr/bin/git and the other stubs
+# find the real tools without asking Xcode.
+CLT = "/Library/Developer/CommandLineTools"
+
+
+def _selected() -> str:
+    """The developer folder `xcode-select` points the stubs at, or ""."""
+    try:
+        done = subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, text=True,
+                              timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def developer(env: MutableMapping[str, str]) -> Row | None:
+    """macOS: point the developer-tool stubs at the Command Line Tools when
+    Xcode.app is selected, and say so in the opening table.
+
+    With Xcode.app selected, /usr/bin/git (and python3, clang, make) runs
+    xcrun, which finds the real tool by running `xcodebuild -find` unless its
+    cache already knows it. The agent's cache is new each run (`shells`), and
+    xcodebuild can't run confined: it reads Xcode's license record and
+    private frameworks and crashes, so git said the license wasn't accepted
+    (FINDINGS.md, "git under Xcode.app"). With DEVELOPER_DIR at the Command
+    Line Tools, xcrun finds them there without xcodebuild. A DEVELOPER_DIR
+    the person set is theirs and left alone."""
+    if sys.platform != "darwin" or env.get("DEVELOPER_DIR"):
+        return None
+    chosen = _selected()
+    if ".app" + os.sep not in chosen:
+        return None
+    if os.path.exists(os.path.join(CLT, "usr", "bin", "git")):
+        env["DEVELOPER_DIR"] = CLT
+        return ("✓", "green", ["developer tools", "Command Line Tools", "run"])
+    return ("!", "yellow", ["git", "xcode-select --install", "won't run"])
 
 
 def record(writable: tuple[str, ...] | bool = (), name: str = "claude") -> str:
