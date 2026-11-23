@@ -4,7 +4,8 @@
 macOS drops some refusal reports itself when they come in a burst; hlyn
 can't list what was never reported. What it can do is list everything that
 was: an independent `log stream` running beside each run is the oracle, and
-hlyn's refusals for the run's own files must be exactly the oracle's. The
+hlyn's refusals for the run's own files must include all of the oracle's
+(either reader can lose lines; neither invents one). The
 listener once stopped at its end marker, which can overtake kernel reports
 still on their way, and lost the tail of every burst (17-24 of 42 listed).
 
@@ -103,4 +104,6 @@ def test_every_refusal_the_system_log_carried_is_listed(tmp_path):
               f"missing {sorted(theirs - ours)[:8]}")
         results.append((ours, theirs))
     assert all(theirs for _, theirs in results), "the oracle heard nothing: it can't judge a run"
-    assert all(ours == theirs for ours, theirs in results)
+    # Every reader of the log can lose lines and none invents one: hlyn must have all the oracle saw,
+    # and may have more (measured on CI's macOS 15: the oracle 70 of 90, hlyn 88-90).
+    assert all(theirs <= ours for ours, theirs in results)
