@@ -53,8 +53,10 @@ CAUGHT = 2.0  # seconds to wait for it to catch up after the command exits
 # taken as caught up. The marker goes through syslog and can overtake kernel
 # refusal reports still on their way: measured 2026-11-23 on macOS 27, the
 # last came up to 9 ms after it, and stopping at the marker lost the tail of
-# every burst (17-24 of 42 listed; HL-79).
-SETTLE = 0.15
+# every burst (17-24 of 42 listed; HL-79). 50 ms: with 30, 50 and 80 ms,
+# idle and with the CPU saturated, no run missed a refusal the system log
+# carried (54 runs); 150 ms cost 195 ms at the end of every run, 50 ms 83.
+SETTLE = 0.05
 
 # The kernel writes `Sandbox: NAME(PID) deny(N) OP TARGET`, and the agent picks
 # both NAME (any program it can run) and TARGET (any path it tries). So the
