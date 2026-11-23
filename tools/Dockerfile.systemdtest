@@ -1,0 +1,12 @@
+# Test bed with a real systemd and a user manager, for what needs a delegated
+# cgroup (`systemd-run --user --scope -p Delegate=yes`): resource limits
+# (DESIGN HL-17). Used by tools/systemdtest.sh. Not part of the shipped package.
+# The native libraries are built in hlyn-linuxtest and mounted, so this image
+# carries no compiler.
+FROM ubuntu:24.04
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      systemd systemd-sysv dbus dbus-user-session libpam-systemd python3 python3-pytest \
+      libseccomp2 procps \
+ && rm -rf /var/lib/apt/lists/*
+CMD ["/sbin/init"]
