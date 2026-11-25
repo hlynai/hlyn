@@ -20,6 +20,8 @@ import sys
 import time
 from collections.abc import Callable
 
+from . import usage
+
 LIMIT = 5.0  # seconds a record may wait to be written
 GRACE = 10.0  # seconds the command has to end itself
 STOPPED = 124  # hlyn's exit code for a run it stopped, as `timeout` has it
@@ -36,6 +38,11 @@ class Full:
         self.told: dict[str, float] = {}  # helper -> when the oldest of its records began to wait
         self.stopped: float | None = None
         self.killed = False
+
+    def row(self) -> dict[str, object]:
+        """This watch in the record's `limits` row."""
+        return {"limit": "log-full", "value": "continue" if self.keep else f"stop after {LIMIT:.0f}s",
+                "by": "watched by hlyn"}
 
     def hear(self, helper: str, seconds: float) -> None:
         """A helper says its oldest record has waited `seconds` (0: none waits)."""
@@ -60,6 +67,7 @@ class Full:
                   f"      Programs it left in the background may still run, confined.", file=sys.stderr)
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGTERM)
+            usage.stopped("log-full", f"{LIMIT:.0f}s", round(now - oldest, 3), "watched by hlyn")
         elif not self.killed and now - self.stopped >= GRACE:
             self.killed = True
             # The command, never its gate: a dead gate can't say how it ended.

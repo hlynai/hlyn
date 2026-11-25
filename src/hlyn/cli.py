@@ -605,7 +605,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     A pipe that closes on exec tells a failure to start (already reported by
     the child) apart from the command itself failing.
     """
-    from . import report
+    from . import report, usage
     from .full import STOPPED, Full
 
     # --no-report hides the list, but the log still gets every refusal heard
@@ -629,18 +629,25 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     ticker = _ticker(plan, every)
     lost, sealed = 0, None
     book = None
-    full = Full(plan.log, unrecorded) if isinstance(plan.log, str) else None
+    full = spent = None
+    if isinstance(plan.log, str):
+        full, spent = Full(plan.log, unrecorded), usage.Run()
+        _log(plan)
+        usage.limits([full.row()])
     try:
         ear.start()
         book = report.Report(plan)
         book.silent = quiet
         book.blocked = blocked
-        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full)
+        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full, spent)
     finally:
         ear.close()
         if blocked is not None:
             blocked.close()
         stopped = full is not None and full.stopped is not None
+        if spent is not None:
+            spent.stopped = stopped
+            spent.write(*((book.refusals(), book.unlogged) if book is not None else (0, 0)))
         lost, sealed = _sealed(plan, ticker, book.unlogged if book is not None else 0, hint=not stopped)
 
     if failed:
@@ -734,10 +741,11 @@ def _own(grants: Policy) -> Policy:
 
 def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
           own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None,
-          full: Any = None) -> tuple[bool, int]:
+          full: Any = None, spent: Any = None) -> tuple[bool, int]:
     """Fork, seal and start the command, then listen until it exits, sealing
     the record as it goes (`ticker`, a `seal.Every`) and stopping the command
-    if it can't be written (`full`, a `full.Full`).
+    if it can't be written (`full`, a `full.Full`). What it used goes to
+    `spent`, a `usage.Run`.
 
     Returns whether it failed to start, and its wait status.
     """
@@ -826,6 +834,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 os.close(fd)
 
             def start() -> NoReturn:
+                log.fresh()
                 log.bequeath(leave)
                 log.present()
                 try:
@@ -882,7 +891,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         for sig in (signal.SIGTERM, signal.SIGHUP):
             restore[sig] = signal.signal(sig, forward)
 
-        _log(plan)
+        if not isinstance(plan.log, str):  # a file: from the start (`_launch`)
+            _log(plan)
         failed = False
         status = None
         while status is None:
@@ -916,7 +926,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 full.tick(*log.stuck(), pid, command)
             if ticker is not None:
                 ticker.tick()
-            done, found = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+            done, found, used = os.wait4(pid, os.WNOHANG | os.WUNTRACED)
             if done and os.WIFSTOPPED(found):
                 # The command was stopped (Ctrl-Z) and its gate with it: stop
                 # too, so the shell sees the job stop, then wake the gate,
@@ -926,6 +936,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             elif done:
                 reaped = True
                 status = found
+                if spent is not None:
+                    spent.ended(found, used)
         while left >= 0:  # a command that ended before its last word was read
             estate, more, _ = log.inherit(left, estate)
             if not more:
@@ -939,6 +951,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if heard >= 0:
             _proxied(heard, proxied, book)
         _starting(way, final=True)
+        if spent is not None:
+            spent.failed = failed
         return failed, status
     finally:
         for fd in (r, left):

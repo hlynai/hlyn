@@ -999,6 +999,10 @@ class Report:
             key=lambda e: (not e.credential, e.quiet, ORDER.get(e.kind, 9), _natural(e.target)),
         )
 
+    def refusals(self) -> int:
+        """Every refusal heard, repeats and those past the list's end included."""
+        return sum(entry.count for entry in self.entries.values()) + self.more
+
     def json(self, code: int | None = None) -> dict[str, Any]:
         return {
             "exit": code,

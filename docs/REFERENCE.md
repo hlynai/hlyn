@@ -694,6 +694,10 @@ hlyn writes one JSON object per line, to stderr by default (or `--log FILE` / `l
 
 | Record | Written when |
 |---|---|
+| `limits` | First, under `hlyn run --log FILE`: each limit, its value and how it is enforced |
+| `usage` | Last, before the final seal: how the run ended (`status`: `exited`, `stopped`, `hlyn-error`; `exit` or `signal`) and what it used (`wall` seconds, `cpu`, `memory_peak`, each with how it was measured), `refusals`, and `unwritten` records |
+| `stopped` | hlyn stopped the command: which limit, its value and what was seen |
+| `near` | A limit passed 80% of its value |
 | `seal` | The boundary was applied. `read`, `write`… are what you asked for; `effective` is every path the kernel was told to allow, hlyn's own additions included |
 | `log-seal` | Under `hlyn run --log FILE`, every minute or 8 MB while the run goes (`--seal-every`) and when it ends: a hash of everything written since the last seal, chained to it. `hlyn log verify FILE` finds a record that was changed, added, removed or reordered, and says when records follow the last seal (a run that was killed: only what it wrote after its last seal) |
 | `deny` | Under `hlyn run`: something was refused, written as it happens. With hosts, network refusals are written from every entry point, by the proxy and the gate |
@@ -703,6 +707,8 @@ With hosts, the seal record also names them, the proxy's address and the helpers
 ```json
 {"t": 1790529261.533, "kind": "seal", "pid": 4703, "backend": "linux", "level": 7, "read": [], "write": [], "exec": ["/usr/bin/true"], "net": ["api.openai.com:443", "localhost:5432"], "env": false, "tmp": "/tmp/hlyn-cga5azni", "proxy": "127.0.0.1:38483", "helpers": [4702, 4700], "closed": 0}
 ```
+
+`limits`, `near`, `stopped` and `usage` carry `v`, the version of their shape. A reader passes over a record or a field it doesn't know; `hlyn log verify` of an older hlyn checks a newer log as before.
 
 A seal shows an edit; it does not prevent one. Someone who can rewrite the whole file and knows its format can rebuild every seal. Keep the last seal's hash somewhere else (`hlyn log verify` prints it) and check with `--anchor`: the file must end in that seal. The agent itself can't touch the file, which has to sit outside every `--write` folder. `hlyn.on()` seals its log when the process exits normally (one killed hard leaves it unsealed); `hlyn.run(fn)` seals it when the child ends. Neither seals while it runs, as `--seal-every` does.
 

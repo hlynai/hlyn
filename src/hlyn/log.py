@@ -325,6 +325,17 @@ def emit(kind: str, **fields: Any) -> None:
         _lost += 1
 
 
+def unwritten() -> int:
+    """This process's records not in its log now: lost, or still waiting."""
+    return _lost + (_where.lost + len(_where.waiting) if isinstance(_where, Lines) else 0)
+
+
+def fresh() -> None:
+    """In a process just forked: what waits is the parent's to write, not this one's."""
+    global _where, _lost
+    _where, _lost = None, 0
+
+
 def flush() -> None:
     """Try again what a full disk kept waiting. Never raises."""
     if isinstance(_where, Lines):

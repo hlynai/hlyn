@@ -168,7 +168,7 @@ def test_an_opening_record_that_does_not_fit_is_counted(tmp_path):
         whole = os.path.join(str(tmp_path), "whole.jsonl")
         run(whole, "print('agent done')", [])
         made = own(lines(whole))
-        assert made[0]["kind"] == "seal"
+        assert [row["kind"] for row in made[:2]] == ["limits", "seal"]
         log = small.record(100)
         status, err, _ = run(log, "print('agent done')", [])
         kinds = [r["kind"] for r in lines(log)]
@@ -237,8 +237,7 @@ def test_the_opening_record_of_a_command_that_ends_at_once_is_still_counted(tmp_
             said.append((proc.returncode, lost(err)))
             assert out == "hi\n", err
     print(said)
-    assert len(said) == 10 and {code for code, _ in said} == {INCOMPLETE}
-    assert min(n for _, n in said) >= 1
+    assert said == [(INCOMPLETE, 3)] * 10  # limits, the opening record, usage
 
 
 SLOW = """
@@ -263,7 +262,40 @@ def test_an_opening_record_left_between_two_looks_is_not_missed(tmp_path):
                               env={**os.environ, "PYTHONPATH": SRC})
         print(done)
         assert done.stdout == "hi\n" and done.returncode == INCOMPLETE
-        assert lost(done.stderr) == 1
+        assert lost(done.stderr) == 3  # limits, the opening record, usage
+
+
+LATE = """
+import time
+from hlyn import jail
+seal = jail._seal
+def late(*args, **more):  # the disk has room again after the fork, before the child opens its log
+    time.sleep(2)
+    return seal(*args, **more)
+jail._seal = late
+""" + LAUNCH
+
+
+@pytest.mark.parametrize("net", ["", "example.com"], ids=["plain", "gate"])
+def test_a_row_waiting_when_the_command_is_forked_is_written_once(tmp_path, net):
+    with disk(str(tmp_path)) as small:
+        log = small.record(50)  # the first row, `limits`, doesn't fit
+        most = os.path.getsize(log) + 50
+        proc = subprocess.Popen([sys.executable, "-c", LATE, log, net, "", "/bin/echo", "hi"], text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env={**os.environ, "PYTHONPATH": SRC})
+        end = time.monotonic() + 3
+        while os.path.getsize(log) < most and time.monotonic() < end:
+            time.sleep(0.02)
+        assert os.path.getsize(log) == most, "the row fitted: nothing was tested"
+        time.sleep(0.8)  # the child is forked, and late
+        small.free()
+        out, err = proc.communicate(timeout=60)
+        print(proc.returncode, out, err)
+        kinds = [r["kind"] for r in own(lines(log))]
+        print(kinds)
+        assert proc.returncode == 0 and out == "hi\n" and verify(log) == 0
+        assert sorted(kinds) == ["limits", "seal", "usage"]
 
 
 def unsealed(folder: str) -> int:

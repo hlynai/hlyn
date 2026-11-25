@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The record's `limits`, `stopped` and `usage` rows (`usage.py`)."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+
+import pytest
+from conftest import SRC, enforces
+from smalldisk import disk
+
+from hlyn import log, seal, usage
+
+seals = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
+ENV = {**os.environ, "PYTHONPATH": SRC}
+NETS = pytest.mark.parametrize("net", [[], ["--net", "example.com"]], ids=["plain", "gate"])
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    for name in ("work", "outside"):
+        (tmp_path / name).mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    return tmp_path
+
+
+def rows(path) -> list[dict]:
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
+def run(work, code: str, *flags: str) -> tuple[int, list[dict], dict]:
+    path = work / "r.jsonl"
+    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--log", str(path), *flags, "--",
+                           sys.executable, "-c", code], capture_output=True, text=True, timeout=90,
+                          check=False, env=ENV)
+    got = rows(path)
+    last = next(row for row in got if row["kind"] == "usage")
+    print(f"exit {done.returncode}\n{done.stdout}{done.stderr}usage row: {last}")
+    return done.returncode, got, last
+
+
+@seals
+@NETS
+def test_limits_come_first_and_usage_last_before_the_final_seal(work, net):
+    code, got, _ = run(work, "open('../outside/x', 'w')", "--seal-every", "end", *net)
+    kinds = [row["kind"] for row in got]
+    print(kinds)
+    assert code == 1
+    assert kinds[0] == "limits" and kinds[-2:] == ["usage", "log-seal"]
+    assert kinds.count("limits") == kinds.count("usage") == kinds.count("seal") == 1 and "deny" in kinds
+    assert got[0]["v"] == usage.VERSION
+    assert got[0]["limits"] == [{"limit": "log-full", "value": "stop after 5s", "by": "watched by hlyn"}]
+    assert got[0]["pid"] == got[-2]["pid"], "the launcher writes both, not the command"
+
+
+@seals
+def test_usage_is_covered_by_the_last_seal_when_seals_come_often(work):
+    code, got, _ = run(work, "import time\nfor n in range(4):\n    try:\n"
+                             "        open(f'../outside/{n}', 'w')\n"
+                             "    except OSError:\n        pass\n    time.sleep(0.8)", "--seal-every", "1s")
+    kinds = [row["kind"] for row in got]
+    print(kinds, seal.verify(str(work / "r.jsonl")))
+    assert code == 0 and kinds.count("log-seal") >= 2 and kinds[-2:] == ["usage", "log-seal"]
+    assert seal.verify(str(work / "r.jsonl"))["state"] == "sealed"
+
+
+@seals
+@NETS
+@pytest.mark.parametrize(("code", "want"), [
+    ("pass", ("exited", 0, None)),
+    ("raise SystemExit(3)", ("exited", 3, None)),
+    (f"import os\nos.kill(os.getpid(), {int(signal.SIGKILL)})", ("exited", None, int(signal.SIGKILL))),
+], ids=["0", "3", "killed"])
+def test_how_the_command_ended(work, net, code, want):
+    _, _, last = run(work, code, *net)
+    assert (last["status"], last["exit"], last["signal"]) == want
+
+
+@seals
+@NETS
+@pytest.mark.parametrize("code", [124, 125])
+def test_a_command_that_exits_with_one_of_hlyns_codes_is_told_apart(work, net, code):
+    """Its own 124 or 125: `exited` in the record, no `stopped` row. Its twin, a
+    run hlyn stopped, is test_a_stop_is_in_the_record_once_there_is_room."""
+    status, got, last = run(work, f"raise SystemExit({code})", *net)
+    assert status == code
+    assert (last["status"], last["exit"]) == ("exited", code)
+    assert not [row for row in got if row["kind"] == "stopped"]
+
+
+@seals
+def test_a_command_that_never_started_is_hlyns_error(work):
+    program = work / "work" / "broken"
+    program.write_bytes(b"\x7fELF not a program")
+    program.chmod(0o755)
+    path = work / "r.jsonl"
+    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--log", str(path), "--", str(program)],
+                          capture_output=True, text=True, timeout=60, check=False, env=ENV)
+    last = rows(path)[-2]
+    print(done.returncode, done.stderr, last)
+    assert done.returncode == 1 and "can't start" in done.stderr
+    assert last["kind"] == "usage" and last["status"] == "hlyn-error"
+
+
+@seals
+@NETS
+def test_cpu_is_what_the_command_and_its_children_used(work, net):
+    """The command says what it and its child used; hlyn's own part is under 0.5 s."""
+    burn = ("import os, time\n"
+            "def burn(s):\n    while time.process_time() < s:\n        pass\n"
+            "if os.fork() == 0:\n    burn(0.6)\n    os._exit(0)\n"
+            "os.wait()\nburn(0.5)\nt = os.times()\nprint('used', t[0] + t[1] + t[2] + t[3])")
+    path = work / "r.jsonl"
+    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--log", str(path), *net, "--",
+                           sys.executable, "-c", burn], capture_output=True, text=True, timeout=60,
+                          check=False, env=ENV)
+    used = float(done.stdout.split()[1])
+    cpu = rows(path)[-2]["cpu"]
+    print(f"the command said {used:.3f} s; the row {cpu}")
+    assert used > 1.0 and used <= cpu["value"] < used + 0.5
+    assert "programs it waited for" in cpu["method"]
+
+
+@seals
+def test_a_command_that_only_waits_uses_almost_none(work):
+    _, _, last = run(work, "import time\ntime.sleep(1)")
+    assert last["wall"] >= 1.0 and last["cpu"]["value"] < 0.5
+
+
+@seals
+@NETS
+def test_memory_peak_is_the_largest_process(work, net):
+    _, _, big = run(work, "b = bytearray(200 << 20)\nfor i in range(0, len(b), 4096):\n    b[i] = 1", *net)
+    (work / "r.jsonl").unlink()
+    _, _, small = run(work, "pass", *net)
+    print(big["memory_peak"], small["memory_peak"])
+    assert 200 << 20 <= big["memory_peak"]["value"] < 260 << 20
+    assert small["memory_peak"]["value"] < 60 << 20
+    assert "single process" in big["memory_peak"]["method"]
+
+
+@seals
+def test_refusals_are_counted(work):
+    _, got, last = run(work, "for n in range(7):\n    try:\n        open(f'../outside/{n}', 'w')\n"
+                             "    except OSError:\n        pass")
+    outside = [row for row in got if row["kind"] == "deny" and "/outside/" in row["target"]]
+    print(len(outside), "refused writes in the log")
+    assert len(outside) == 7
+    # Linux also refuses Python listing the folder it starts in.
+    assert last["refusals"] == sum(row["kind"] == "deny" for row in got) and last["unwritten"] == 0
+
+
+@seals
+def test_a_stop_is_in_the_record_once_there_is_room(work):
+    """The disk has room again before the command has ended: the reason is
+    there, and the record is whole and sealed."""
+    with disk(str(work)) as small:
+        path = small.record(1500)
+        code = ("import os, signal, sys, time\n"
+                "def end(*_):\n    print('asked', flush=True)\n    time.sleep(2)\n    sys.exit(0)\n"
+                "signal.signal(signal.SIGTERM, end)\n"
+                "for n in range(30):\n    try:\n        open(f'../outside/{n}', 'w')\n"
+                "    except OSError:\n        pass\n"
+                "time.sleep(60)\n")
+        proc = subprocess.Popen([sys.executable, "-m", "hlyn.cli", "run", "--log", path, "--",
+                                 sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=ENV)
+        assert proc.stdout is not None and proc.stdout.readline() == "asked\n"
+        small.free()
+        _, err = proc.communicate(timeout=60)
+        with open(path, "rb") as fh:
+            got = [json.loads(line) for line in fh.read().split(b"\n") if line.endswith(b"}")]
+        stop = [row for row in got if row["kind"] == "stopped"]
+        print(proc.returncode, err, stop, got[-2])
+        assert proc.returncode == 124 and len(stop) == 1
+        assert (stop[0]["limit"], stop[0]["value"], stop[0]["by"]) == ("log-full", "5s", "watched by hlyn")
+        assert 5 <= stop[0]["seen"] < 6.5
+        assert got[-2]["kind"] == "usage" and got[-2]["status"] == "stopped" and got[-2]["unwritten"] == 0
+        assert seal.verify(path)["state"] == "sealed"
+
+
+@seals
+@pytest.mark.parametrize("flags", [["--no-log"], []], ids=["no log", "stderr"])
+def test_a_run_without_a_log_file_gets_no_such_rows(work, flags):
+    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", *flags, "--",
+                           sys.executable, "-c", "pass"],
+                          capture_output=True, text=True, timeout=60, check=False, env=ENV)
+    print(done.returncode, done.stderr)
+    assert done.returncode == 0
+    assert not any(f'"kind": "{kind}"' in done.stderr for kind in ("limits", "usage", "near", "stopped"))
+    assert ('"kind": "seal"' in done.stderr) == (not flags)
+
+
+def test_the_rows_of_a_process_just_forked_are_its_own(tmp_path, monkeypatch):
+    """What waits in the launcher is not written a second time by its child."""
+    path = str(tmp_path / "r.jsonl")
+    log.sink(path)
+    try:
+        monkeypatch.setattr(log.Lines, "flush", lambda self: None)  # nothing gets out
+        log.emit("mine")
+        monkeypatch.undo()
+        assert log.unwritten() == 1
+        pid = os.fork()
+        if pid == 0:
+            log.fresh()
+            log.sink(path)
+            log.emit("childs")
+            os._exit(log.unwritten())
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+        log.flush()
+        kinds = [row["kind"] for row in rows(path)]
+        print(kinds)
+        assert kinds == ["childs", "mine"] and log.unwritten() == 0
+    finally:
+        log.sink(True)
+
+
+def test_near_and_stopped_rows(tmp_path):
+    path = str(tmp_path / "r.jsonl")
+    log.sink(path)
+    try:
+        usage.near("memory", "4GB", "3.3GB")
+        usage.stopped("memory", "4GB", "4.0GB", "the kernel")
+    finally:
+        log.sink(True)
+    got = rows(path)
+    print(got)
+    assert [(r["kind"], r["v"], r["limit"], r["value"], r["seen"]) for r in got] == [
+        ("near", 1, "memory", "4GB", "3.3GB"), ("stopped", 1, "memory", "4GB", "4.0GB")]
+    assert got[1]["by"] == "the kernel"
+
+
+def test_a_run_that_ended_in_hlyns_own_error_says_so():
+    row = usage.Run().row(0, 4)
+    print(row)
+    assert row["status"] == "hlyn-error" and row["exit"] is row["signal"] is None and row["unwritten"] == 4
+    assert "cpu" not in row and "memory_peak" not in row, "a figure that was not measured"
+    assert 0 <= row["wall"] < 1
