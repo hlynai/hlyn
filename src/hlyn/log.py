@@ -30,11 +30,17 @@ import time
 from collections.abc import Iterable
 from typing import Any, TextIO
 
-__all__ = ["allow", "deny", "emit", "fileno", "line", "off", "record", "seal", "seal_file", "sink", "totals"]
+from .lines import Lines
+
+__all__ = [
+    "allow", "deny", "emit", "fileno", "finish", "flush", "line", "missing", "off", "record", "seal",
+    "seal_file", "sink", "totals",
+]
 
 
-_where: TextIO | None = None
+_where: TextIO | Lines | None = None
 _on = True
+_lost = 0  # records given up on, besides those the sink counts itself (`finish`)
 
 # How many times each distinct record has been seen. See `_often` for why the
 # same refusal repeated four hundred times is not four hundred lines.
@@ -54,7 +60,12 @@ def sink(target: bool | str | TextIO = True, writable: Iterable[str] | bool = ()
     A path is opened through `record`, which refuses a link, a file with a
     second name, and a file inside `writable` (the agent's write grants).
     """
-    global _where, _on
+    global _where, _on, _lost
+    if isinstance(_where, Lines):
+        _lost += _where.finish()
+        with contextlib.suppress(OSError):
+            os.close(_where.fd)
+        _where = None
     if target is False:
         _on = False
         return
@@ -66,7 +77,7 @@ def sink(target: bool | str | TextIO = True, writable: Iterable[str] | bool = ()
         # not a one-shot write, and reopening per record would lose ordering
         # between agents sharing a file. A copy of `record`'s descriptor, so
         # every writer in this process writes through the one file checked.
-        _where = os.fdopen(os.dup(record(target, writable)), "a", buffering=1, encoding="utf-8")
+        _where = Lines(os.dup(record(target, writable)))
     else:
         _where = target
 
@@ -199,12 +210,24 @@ def seal_at_exit(path: str, writable: Iterable[str] | bool = ()) -> None:
     def close() -> None:
         if os.getpid() != owner:
             return
+        missing(path)
         try:
             sealing.seal(record(path, writable))
         except (OSError, ValueError) as exc:
             print(f"hlyn: the log {path} could not be sealed: {exc}", file=sys.stderr)
 
     atexit.register(close)
+
+
+def missing(path: str) -> int:
+    """Say on stderr how many of this process's records never reached the log
+    at `path`, if any, and return that."""
+    count, why = finish()
+    if count:
+        print(f"hlyn: {count} record{'s were' if count > 1 else ' was'} not written to the log {path}"
+              f"{f': {why.strerror}' if why is not None and why.strerror else ''}.\n"
+              f"      Make room there, or log to another disk with --log PATH.", file=sys.stderr)
+    return count
 
 
 def off() -> None:
@@ -286,13 +309,31 @@ def emit(kind: str, **fields: Any) -> None:
 
     # Never raises: a record that cannot be written must not take the agent
     # down with it. The boundary is what matters; the log is evidence about it.
-    with contextlib.suppress(Exception):
+    # What doesn't reach the log is counted (`finish`), never dropped unseen.
+    global _lost
+    try:
         text = line(kind, fields, _seen)
         if text is None:
             return
         stream = _where if _where is not None else sys.stderr
         stream.write(text + "\n")
         stream.flush()
+    except Exception:  # noqa: BLE001 - whatever it was, this record is counted as lost and the agent goes on
+        _lost += 1
+
+
+def flush() -> None:
+    """Try again what a full disk kept waiting. Never raises."""
+    if isinstance(_where, Lines):
+        _where.flush()
+
+
+def finish() -> tuple[int, OSError | None]:
+    """A last try at what waits; how many of this process's records were never
+    written, and why the last of them wasn't."""
+    if isinstance(_where, Lines):
+        return _lost + _where.finish(), _where.error
+    return _lost, None
 
 
 def fileno() -> int | None:

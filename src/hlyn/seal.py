@@ -38,6 +38,7 @@ Standard library only: `hashlib` and `fcntl`.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -48,6 +49,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+
+from . import lines
 
 __all__ = ["EVERY", "KIND", "Every", "Sealer", "every", "seal", "verify"]
 
@@ -197,6 +200,7 @@ def _seal(fd: int, mark: Mark | None, idle: bool) -> tuple[str | None, Mark | No
     (None, the last seal's mark)."""
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
+        lines.end(fd)  # a line the disk had no room to finish: the seal covers it, as a line of its own
         size = os.fstat(fd).st_size
         marks = _seals(fd, size, mark.at) if mark is not None and _starts(fd, mark, size) else []
         if not marks:
@@ -220,7 +224,8 @@ def _seal(fd: int, mark: Mark | None, idle: bool) -> tuple[str | None, Mark | No
         row = {"t": round(time.time(), 3), "kind": KIND, "pid": os.getpid(), "from": begin,
                "bytes": length, "records": records, "prev": prev, "sha256": digest}
         line = (json.dumps(row) + "\n").encode()
-        os.write(fd, line)
+        if os.write(fd, line) < len(line):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
         return digest, Mark(_found(fd, line, size), line, size)
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)

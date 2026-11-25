@@ -28,6 +28,7 @@ linux = pytest.mark.skipif(sys.platform != "linux", reason="the gate's refusals 
 
 COUNT = 30  # distinct refusals, each one record
 ROOM = 1500  # bytes: a few records' worth
+INCOMPLETE = 125  # the command finished, its record did not
 STOPPED = 124
 
 FILES = textwrap.dedent(f"""
@@ -120,6 +121,11 @@ def verify(log: str) -> int:
     return code
 
 
+def own(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The run's records: not the one before it, not the seal."""
+    return [r for r in rows if r["kind"] not in ("earlier", "log-seal")]
+
+
 def lost(err: str) -> int:
     found = re.search(r"(\d+) records? (?:was|were) not written", err)
     assert found, "the run doesn't say how many records were not written"
@@ -129,13 +135,16 @@ def lost(err: str) -> int:
 @pytest.mark.parametrize(("code", "flags"), WRITERS)
 def test_records_that_can_not_be_written_are_counted_and_the_run_does_not_exit_0(tmp_path, code, flags):
     with disk(str(tmp_path)) as small:
+        whole = os.path.join(str(tmp_path), "whole.jsonl")
+        run(whole, code, flags)  # the same run with room: how many records it writes here
+        made = len(own(lines(whole)))
         log = small.record(ROOM)
         status, err, _ = run(log, code, flags)
-        kept = [r for r in lines(log) if r["kind"] == "deny"]
-        assert status == STOPPED
-        assert 0 < len(kept) < COUNT, "the disk held none, or all: nothing was tested"
-        missing = COUNT - len(kept)
-        assert missing <= lost(err) <= missing + 3  # its own few (the opening record, a folder listed)
+        kept = len(own(lines(log)))
+        print(f"{made} records made, {kept} kept")
+        assert made >= COUNT and 0 < kept < made, "the disk held none, or all: nothing was tested"
+        assert lost(err) == made - kept
+        assert status == INCOMPLETE
         assert verify(log) == 3
 
 
@@ -153,11 +162,15 @@ def test_the_same_run_with_room_keeps_every_record(tmp_path, code, flags):
 def test_an_opening_record_that_does_not_fit_is_counted(tmp_path):
     """The first record is the confined process's own: the policy it sealed with."""
     with disk(str(tmp_path)) as small:
+        whole = os.path.join(str(tmp_path), "whole.jsonl")
+        run(whole, "print('agent done')", [])
+        made = own(lines(whole))
+        assert made[0]["kind"] == "seal"
         log = small.record(100)
         status, err, _ = run(log, "print('agent done')", [])
         kinds = [r["kind"] for r in lines(log)]
-        assert status == STOPPED and kinds == ["earlier"]
-        assert lost(err) >= 1
+        assert status == INCOMPLETE and kinds == ["earlier"]
+        assert lost(err) == len(made)  # the opening record, and any the launcher writes
         assert verify(log) == 3
 
 
@@ -183,8 +196,9 @@ def test_a_seal_stands_only_when_it_fits(tmp_path, extra, fits):
         status, err, _ = run(log, "print('agent done')", [])
         seals = [r for r in lines(log) if r["kind"] == "log-seal"]
         assert len(seals) == (1 if fits else 0)
-        assert ("could not be sealed" in err) == (not fits)
-        assert status == (0 if fits else STOPPED)
+        said = "could not be sealed: [Errno 28] No space left on device" in err  # the real cause
+        assert said == (not fits)
+        assert status == (0 if fits else INCOMPLETE)
         assert verify(log) == (0 if fits else 3)
 
 
@@ -212,6 +226,15 @@ def test_a_full_record_that_gets_room_again_loses_nothing(tmp_path):
         time.sleep(1.5)
         full = os.path.getsize(log)
         small.free()
+        # Written as soon as there is room, not only when the run ends.
+        end = time.monotonic() + 3
+        during = 0
+        while during < COUNT and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+            with open(log, "rb") as fh:
+                during = fh.read().count(b'"kind": "deny"')
+        print(f"{during} refusals in the log while the command still ran: {proc.poll() is None}")
+        assert proc.poll() is None and during >= COUNT
         out, err = proc.communicate(timeout=60)
         print(f"exit {proc.returncode}; {full} bytes while full\n{out}{err}")
         kept = [r for r in lines(log) if r["kind"] == "deny"]
@@ -225,6 +248,13 @@ def test_a_command_keeps_its_own_exit_code_and_output_when_the_record_is_whole(t
         log = os.path.join(small.path, "r.jsonl")
         status, err, _ = run(log, "raise SystemExit(7)", [])
         assert status == 7 and "not written" not in err
+
+
+def test_a_command_that_failed_keeps_its_own_exit_code_when_the_record_is_not_whole(tmp_path):
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        status, err, _ = run(log, FILES + "raise SystemExit(7)", [])
+        assert status == 7 and lost(err) > 0
 
 
 @pytest.mark.parametrize("room", [0, 1, 100, 4095, 4096, 4097, 9000])

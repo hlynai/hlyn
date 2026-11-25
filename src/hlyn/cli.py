@@ -577,6 +577,11 @@ def _gist(plan: Policy) -> str:
     return "; ".join(said)
 
 
+# The command ended well but its record didn't: not a success. 125 is what
+# `timeout` and `docker run` exit with when they, not the command, failed.
+INCOMPLETE = 125
+
+
 def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = False,
             own: bool = False, brief: dict[str, Any] | None = None, keep: tuple[int, ...] = (),
             every: tuple[float | None, int | None] = (None, None)) -> int:
@@ -617,6 +622,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     # Ctrl-C while the macOS listener is starting would otherwise leave its
     # `log stream` running for good, since nothing it filters for will come.
     ticker = _ticker(plan, every)
+    whole = True
     try:
         ear.start()
         book = report.Report(plan)
@@ -627,7 +633,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         ear.close()
         if blocked is not None:
             blocked.close()
-        _sealed(plan, ticker)
+        whole = _sealed(plan, ticker)
 
     if failed:
         return 1
@@ -639,6 +645,8 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         sys.stderr.write(book.brief(code, cmd, **brief))
     else:
         sys.stderr.write(book.text(code, cmd))
+    if code == 0 and not whole:
+        return INCOMPLETE
     return code if code >= 0 else 128 - code
 
 
@@ -668,13 +676,15 @@ def _ticker(plan: Policy, every: tuple[float | None, int | None]) -> Any:
         return None
 
 
-def _sealed(plan: Policy, ticker: Any = None) -> None:
+def _sealed(plan: Policy, ticker: Any = None) -> bool:
     """Seal the record file, if the run wrote one, so a later edit shows
-    (`seal.py`). Never fails the run: a record that can't be sealed is said so."""
+    (`seal.py`). Whether the record is whole: every line of it written, and
+    sealed; what isn't is said."""
     if not isinstance(plan.log, str):
-        return
+        return True
     from . import log
 
+    whole = not log.missing(plan.log)
     try:
         if ticker is not None:
             log.record(plan.log, plan.writes())  # the same checks as every other write
@@ -683,6 +693,8 @@ def _sealed(plan: Policy, ticker: Any = None) -> None:
             log.seal_file(plan.log, plan.writes())
     except (OSError, ValueError) as exc:
         print(f"hlyn: the log {plan.log} could not be sealed: {exc}", file=sys.stderr)
+        return False
+    return whole
 
 
 def _own(grants: Policy) -> Policy:
@@ -716,7 +728,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     import select
     import signal
 
-    from . import procns  # imported now: nothing may be after the fork
+    from . import log, procns  # imported now: nothing may be after the fork
 
     # SIGCHLD wakes the wait below the moment the command exits, instead of
     # on the next poll. Set up before the fork so an instant exit is not missed.
@@ -866,6 +878,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 r = -1
             _hear(ear, book)
             _starting(way)
+            log.flush()
             if ticker is not None:
                 ticker.tick()
             done, found = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
