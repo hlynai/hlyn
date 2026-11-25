@@ -1549,6 +1549,10 @@ class Reporter:
             if self.queue:  # left unwritten as the gate finishes
                 self.unlogged += len(self.queue)
                 self.queue.clear()
+            if self.unlogged and self.events is None:  # no report to say it in (hlyn.run(fn), hlyn.spawn)
+                with contextlib.suppress(OSError):
+                    os.write(2, f"hlyn: {self.unlogged} of the gate's records were not written to the "
+                                f"log.\n".encode())
             if self.more or self.dropped or self.unlogged:
                 self._send({"kind": "more", "count": self.more, "dropped": self.dropped,
                             "unlogged": self.unlogged}, wait=self.LAST)

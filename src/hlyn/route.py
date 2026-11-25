@@ -419,10 +419,13 @@ class Shared:
             raise Unsupported(f"the proxy gave no port for this run: {reply!r}. Nothing was sealed.")
         return port
 
-    def release(self, port: int) -> None:
-        """Close a run's port once the run is over."""
+    def release(self, port: int) -> int:
+        """Close a run's port once the run is over; how many of its denials
+        the proxy could not write to its log."""
         with self.lock, contextlib.suppress(OSError, Unsupported):
-            self._ask({"close": port}, [])
+            unwritten = self._ask({"close": port}, []).get("unwritten")
+            return unwritten if isinstance(unwritten, int) else 0
+        return 0
 
     def _ask(self, request: dict[str, object], fds: list[int]) -> dict[str, object]:
         sock = self.route.control

@@ -1139,6 +1139,12 @@ def _flag(target: str) -> str | None:
 _LINE = 512
 
 
+class End(threading.Event):
+    """Set once a run's log is finished; `unwritten` is how many of its records never reached it."""
+
+    unwritten = 0
+
+
 class Sinks:
     """Where the helper's denials go (design 4.6).
 
@@ -1175,11 +1181,12 @@ class Sinks:
         self.human = human
         self.machine = machine
         self.dropped: dict[int, int] = {}  # per log descriptor: records not written there, not said yet
+        self.gone: dict[int, int] = {}  # per log descriptor: every record given up on
         self.unlogged = 0  # records never written to the default log: the report says so (`_more`)
         self.full: dict[int, collections.deque[bytes]] = {}  # per descriptor: waiting for room on a disk
         self.since: float | None = None  # when the default log's oldest waiting record began to wait
         self.lost = 0  # refusals whose report event found no room in the pipe
-        self._items: collections.deque[tuple[int, bytes | None, threading.Event | None]] = collections.deque()
+        self._items: collections.deque[tuple[int, bytes | None, End | None]] = collections.deque()
         self._records = 0  # records (not finishes) in `_items`
         self._cv = threading.Condition()
         self._stop = False
@@ -1200,7 +1207,7 @@ class Sinks:
         if fd is not None:
             self.logs[port] = fd
 
-    def remove(self, port: int) -> threading.Event | None:
+    def remove(self, port: int) -> End | None:
         """Finish a run's log: its repeat totals, then everything queued, then
         the descriptor is closed (nothing lands on a reused one). Returns what
         is set once that is done, for the run's `close` answer to wait on."""
@@ -1224,14 +1231,12 @@ class Sinks:
         if (self.lost or self.unlogged) and self.events is not None:
             self._more(wait=1.0)
 
-    def _finish(self, fd: int, close: bool) -> threading.Event:
-        import threading
-
+    def _finish(self, fd: int, close: bool) -> End:
         from . import log
 
         for text in log.rollup(self.seen.pop(fd, {})):
             self._put(fd, text)
-        done = threading.Event()
+        done = End()
         with self._cv:
             self._items.append((fd, b"close" if close else None, done))
             self._cv.notify()
@@ -1293,6 +1298,7 @@ class Sinks:
             with self._cv:
                 self._drop(fd, len(self.full.pop(fd, ())))
                 self.dropped.pop(fd, None)
+                done.unwritten = self.gone.pop(fd, 0)
             if data is not None:  # a run's log, not the default one: closed once finished
                 with contextlib.suppress(OSError):
                     os.close(fd)
@@ -1327,6 +1333,7 @@ class Sinks:
         """Count `count` records that won't be written to `fd`."""
         if count:
             self.dropped[fd] = self.dropped.get(fd, 0) + count
+            self.gone[fd] = self.gone.get(fd, 0) + count
             if fd == self.default:
                 self.unlogged += count
 
@@ -1707,7 +1714,7 @@ class _Control:
     request can never be mistaken for another's:
 
         {"open": ID} + optional log descriptor  ->  {"open": ID, "port": P}
-        {"close": P}                             ->  {"close": P}
+        {"close": P}                             ->  {"close": P, "unwritten": N}
 
     Anything else is answered with {"error": why}. The caller is the process
     that started this proxy; nothing else holds the other end.
@@ -1756,7 +1763,7 @@ class _Control:
                     # Answered once the run's log has every record and its
                     # totals: the caller seals it after this answer (finding 12).
                     await asyncio.get_running_loop().run_in_executor(None, done.wait, Sinks.SETTLE)
-                reply = {"close": ask["close"]}
+                reply = {"close": ask["close"], "unwritten": done.unwritten if done is not None else 0}
             else:
                 raise ValueError(f"unknown request {data[:80]!r}")
         except (ValueError, OSError) as exc:

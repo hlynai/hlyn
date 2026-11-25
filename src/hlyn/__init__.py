@@ -13,6 +13,7 @@ from .helpers import helper
 from .hosts import Reach
 from .jail import on, probe, run, sealed, spawn
 from .later import Runs
+from .log import Unrecorded
 from .policy import SAFE, Policy, preset, presets, register, runtime
 from .secret import Exposed, Partial, exposed
 from .spec import load
@@ -31,6 +32,7 @@ __all__ = [
     "Reach",
     "Runs",
     "Sealed",
+    "Unrecorded",
     "Unsupported",
     "__version__",
     "exposed",

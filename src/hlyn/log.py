@@ -40,6 +40,17 @@ __all__ = [
 
 _where: TextIO | Lines | None = None
 _on = True
+
+
+class Unrecorded(UserWarning):
+    """Records of a run never reached its log: a full disk, most likely.
+
+    A warning, not a refusal: the run is over and its result is returned.
+    Make it an error (`warnings.simplefilter("error", hlyn.Unrecorded)`) where
+    a run without its whole record must not count.
+    """
+
+
 _lost = 0  # records given up on, besides those the sink counts itself (`finish`)
 
 # How many times each distinct record has been seen. See `_often` for why the
@@ -376,12 +387,30 @@ def leave(path: str) -> None:
         missing(path)
         return
     fd, _heir = _heir, None
-    left = b"".join(_where.take())
+    rows = _where.take()
+    left = b"".join(rows)
     with contextlib.suppress(OSError):
         while left:
             left = left[os.write(fd, left):]
+    if left:  # the reader is gone, or a pipe that won't wait is full: counted here
+        _where.lost += left.count(b"\n")
+        missing(path)
     with contextlib.suppress(OSError):
         os.close(fd)
+
+
+def settle(path: str, rows: bytes, others: int = 0, writable: Iterable[str] | bool = ()) -> int:
+    """Write `rows`, left by a process of this one's (`leave`), to the log at
+    `path`, and return how many of the run's records never reached it: of
+    these, and the `others` its helpers counted."""
+    sink = Lines(os.dup(record(path, writable)))
+    try:
+        *whole, part = rows.split(b"\n")
+        for row in whole:
+            sink.write(row.decode("utf-8", "replace") + "\n")
+        return sink.finish() + others + bool(part)
+    finally:
+        os.close(sink.fd)
 
 
 def inherit(fd: int, rest: bytes) -> tuple[bytes, bool, int | None]:

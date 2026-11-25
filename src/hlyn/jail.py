@@ -693,6 +693,8 @@ def run(fn: Callable[[], Any], policy: object = None, *, keep_fds: Sequence[int]
     port = 0
     alone = False
     told: int | None = None
+    left = -1
+    unwritten = 0
     found: list[str] = []
     if watch:
         # Unix sockets before Linux 7.1: the child becomes a gate, as in host
@@ -721,36 +723,42 @@ def run(fn: Callable[[], Any], policy: object = None, *, keep_fds: Sequence[int]
             gate.prepare()
     try:
         read, write = os.pipe()
+        left, leave = os.pipe()  # what the child's log had no room for (`log.leave`)
+        os.set_blocking(leave, False)  # this process reads the result first
         _flush()
         kid = os.fork()
         if kid == 0:  # child
             os.close(read)
+            os.close(left)
+            log.fresh()
+            log.bequeath(leave)
             if share is None:
                 def plain() -> None:
                     closed = _neutral(plan)
-                    fds.shut((write, *kept, *_gate_fds(), *_usable()), everything=True)
+                    fds.shut((write, leave, *kept, *_gate_fds(), *_usable()), everything=True)
                     _seal(plan, found=_warn(plan), closed=closed)
 
                 if not watch:
                     _own_group()
-                    _child(fn, plain, write)
-                gate.become(lambda: _child(fn, plain, write), forward=gate.DUTY, isolate=False,
-                            group=gate.DUTY, close=[write], fresh=not alone, log=told)
+                    _child(fn, plain, write, plan.log)
+                gate.become(lambda: _child(fn, plain, write, plan.log), forward=gate.DUTY, isolate=False,
+                            group=gate.DUTY, close=[write, leave], fresh=not alone, log=told)
             pid = share.route.pid
 
             def sealed() -> None:
                 closed = _neutral(plan)
-                fds.shut((write, *kept, *_gate_fds(), *_usable()), everything=True)
+                fds.shut((write, leave, *kept, *_gate_fds(), *_usable()), everything=True)
                 _seal(plan, _proxied(port), found=found, proxy=(port, pid), closed=closed)
 
             # On Linux the sealed child gets its own process group, away from
             # the gate and this caller (5.2), and the gate passes on what is
             # sent to this group (Ctrl-C). Not the terminal: a caller with
             # threads may be reading it. macOS's gate only waits (gate.DUTY).
-            gate.become(lambda: _child(fn, sealed, write), forward=gate.DUTY, isolate=False,
-                        group=gate.DUTY, close=[write], fresh=not alone, log=told)
+            gate.become(lambda: _child(fn, sealed, write, plan.log), forward=gate.DUTY, isolate=False,
+                        group=gate.DUTY, close=[write, leave], fresh=not alone, log=told)
 
         os.close(write)
+        os.close(leave)
         if told is not None:
             os.close(told)
             told = None
@@ -768,6 +776,7 @@ def run(fn: Callable[[], Any], policy: object = None, *, keep_fds: Sequence[int]
                     f"Write big results to a file the policy grants (--write) and return its name."
                 )
             _, status = os.waitpid(kid, 0)
+            rows = _left(left)
         except BaseException as stopped:
             # A caller that is interrupted (or fails) ends the run: the child, or its
             # gate, which passes the signal on. Out of the caller's group, the child
@@ -788,16 +797,27 @@ def run(fn: Callable[[], Any], policy: object = None, *, keep_fds: Sequence[int]
             raise
     finally:
         if share is not None:
-            share.release(port)
+            unwritten = share.release(port)
         if told is not None:
             os.close(told)
+        if left >= 0:
+            os.close(left)
 
     if isinstance(plan.log, str):
-        # This process stayed unconfined: it seals what the child recorded.
+        # This process stayed unconfined: it writes what the child couldn't,
+        # and seals what it recorded.
+        lost = 0
         try:
+            lost = log.settle(plan.log, rows, unwritten, plan.writes())
             log.seal_file(plan.log, plan.writes())
         except (OSError, ValueError) as exc:
             print(f"hlyn: the log {plan.log} could not be sealed: {exc}", file=sys.stderr)
+        if lost:
+            import warnings
+
+            warnings.warn(f"hlyn: {lost} record{'s were' if lost > 1 else ' was'} not written to the log "
+                          f"{plan.log}. Make room there, or name a log on another disk.",
+                          log.Unrecorded, stacklevel=2)
     if not body:
         if os.WIFSIGNALED(status):
             hurt = os.WTERMSIG(status)
@@ -808,6 +828,18 @@ def run(fn: Callable[[], Any], policy: object = None, *, keep_fds: Sequence[int]
         raise Failed(f"the confined child returned nothing (exit {os.WEXITSTATUS(status)})")
 
     return _decode(body)
+
+
+def _left(fd: int) -> bytes:
+    """What the confined child left on `fd` (`log.leave`), now that it has
+    gone. Never waited for: another run's process, forked meanwhile, may hold
+    the other end. The child closed its own before any agent code ran."""
+    data = b""
+    os.set_blocking(fd, False)
+    with contextlib.suppress(BlockingIOError):
+        while block := os.read(fd, 65536):
+            data += block
+    return data
 
 
 def _usable() -> list[int]:
@@ -990,12 +1022,15 @@ def _flush() -> None:
                 stream.flush()
 
 
-def _child(fn: Callable[[], Any], seal: Callable[[], object], write: int) -> NoReturn:
+def _child(fn: Callable[[], Any], seal: Callable[[], object], write: int,
+           where: object = None) -> NoReturn:
     """In the confined child: seal, run `fn`, send back its result or its
     exception, and exit."""
     code = 0
     try:
         seal()
+        if isinstance(where, str):
+            log.leave(where)  # now: agent code never holds that pipe
         out: tuple[str, Any] = ("ok", fn())
     except BaseException as exc:  # noqa: BLE001 - report it rather than die silently
         out, code = ("no", exc), 1
@@ -1071,6 +1106,8 @@ def spawn(cmd: Sequence[str], policy: object = None, *, keep_fds: Sequence[int] 
         fds.shut((*kept, way.life, *_usable()))  # the lifetime pipe is hlyn's own (macOS)
         _seal(plan, _proxied(port), found=found, proxy=(port, way.pid), closed=closed)
         _flush()
+        if isinstance(plan.log, str):
+            log.leave(plan.log)
         os.execv(run, argv)  # noqa: S606 - see _spawn
 
     _flush()

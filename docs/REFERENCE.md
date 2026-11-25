@@ -591,7 +591,7 @@ wider = base.with_(net=["api.openai.com"])
 
 ### Errors
 
-Every error inherits from `hlyn.Error`, so one `except` catches them all. `hlyn.Exposed` is a warning, not an error: it never stops the run.
+Every error inherits from `hlyn.Error`, so one `except` catches them all. `hlyn.Exposed` is a warning, not an error: it never stops the run. `hlyn.Unrecorded` is one too: after `hlyn.run(fn)`, some of its records never reached the log file (a full disk, most likely); make it an error where a run without its whole record must not count. A library run is not stopped for it, unlike `hlyn run` (`--log-full`): `hlyn.on()` says it on stderr when the process exits, `hlyn.spawn` before it becomes the command.
 
 | Error | Raised when | The process is |
 |---|---|---|
