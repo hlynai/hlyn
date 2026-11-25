@@ -1474,6 +1474,7 @@ class Reporter:
         self.queue: collections.deque[bytes] = collections.deque()
         self.logging = log is not None  # a log was asked for, even after it failed
         self.plain = log is not None and lines.plain(log)
+        self.since: float | None = None  # when a full disk first kept the oldest line waiting
         self.sent = time.monotonic()
         if events is not None:
             with contextlib.suppress(OSError):
@@ -1570,6 +1571,10 @@ class Reporter:
                 return
             except OSError as exc:
                 if exc.errno in lines.PASSING:
+                    if self.since is None:
+                        self.since = time.monotonic()
+                    waited = time.monotonic() - self.since + 0.001
+                    self._send({"kind": "full", "by": "gate", "seconds": waited})
                     return
                 self.unlogged += len(self.queue)
                 self.queue.clear()
@@ -1579,6 +1584,9 @@ class Reporter:
                 self.queue[0] = self.queue[0][written:]
             else:
                 self.queue.popleft()
+        if self.since is not None and not self.queue:
+            self.since = None
+            self._send({"kind": "full", "by": "gate", "seconds": 0})
 
     def _send(self, event: dict[str, object], wait: float = 0.0) -> None:
         """One line to the report, a single atomic write. A full pipe drops it,
@@ -1594,7 +1602,7 @@ class Reporter:
         try:
             os.write(self.events, line)
         except BlockingIOError:
-            if event.get("kind") != "more":
+            if event.get("kind") not in ("more", "full"):
                 count = event.get("count", 1)
                 self.dropped += count if isinstance(count, int) and count > 0 else 1
         except OSError:

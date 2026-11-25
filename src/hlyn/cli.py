@@ -73,6 +73,9 @@ def build() -> argparse.ArgumentParser:
                        help="seal the record while the run goes, every TIME (30s, 5m) or SIZE "
                             "(64MB), whichever comes first (default 1m and 8MB); end seals only "
                             "when the run ends. Repeatable")
+        p.add_argument("--log-full", choices=("stop", "continue"), default="stop",
+                       help="when the record can't be written for 5 seconds (a full disk): stop the "
+                            "command (the default), or continue without those records, counting them")
 
     go = sub.add_parser("run", help="confine this shell's child, then run a command")
     grants(go)
@@ -584,13 +587,14 @@ INCOMPLETE = 125
 
 def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = False,
             own: bool = False, brief: dict[str, Any] | None = None, keep: tuple[int, ...] = (),
-            every: tuple[float | None, int | None] = (None, None)) -> int:
+            every: tuple[float | None, int | None] = (None, None), unrecorded: bool = False) -> int:
     """Run `cmd` confined in a child, and say what it was refused. `keep` lists
     the descriptors to pass on (`--keep-fd`); every other one above 2 is closed.
     `every` is how often the record is sealed while it goes (`_every`). `own`
     gives the command its own /proc on Linux (`procns`, `_own`). `brief`, from
     `hlyn claude`, asks for the compact report (`Report.brief`) with these
-    arguments.
+    arguments. `unrecorded` (--log-full continue) lets it go on when the record
+    can't be written.
 
     The child seals itself and becomes `cmd`; this process stays unconfined to
     wait, listen for refusals while the command runs, pass on the exit code,
@@ -602,6 +606,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     the child) apart from the command itself failing.
     """
     from . import report
+    from .full import STOPPED, Full
 
     # --no-report hides the list, but the log still gets every refusal heard
     # (finding 40); only with no log at all is there nothing to listen for.
@@ -622,31 +627,37 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     # Ctrl-C while the macOS listener is starting would otherwise leave its
     # `log stream` running for good, since nothing it filters for will come.
     ticker = _ticker(plan, every)
-    whole = True
+    lost, sealed = 0, None
     book = None
+    full = Full(plan.log, unrecorded) if isinstance(plan.log, str) else None
     try:
         ear.start()
         book = report.Report(plan)
         book.silent = quiet
         book.blocked = blocked
-        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker)
+        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full)
     finally:
         ear.close()
         if blocked is not None:
             blocked.close()
-        whole = _sealed(plan, ticker, book.unlogged if book is not None else 0)
+        stopped = full is not None and full.stopped is not None
+        lost, sealed = _sealed(plan, ticker, book.unlogged if book is not None else 0, hint=not stopped)
 
     if failed:
         return 1
     code = os.waitstatus_to_exitcode(status)
     book.why = ear.why or _deaf(ear, cmd)
+    book.stopped = "its record could not be written" if stopped else ""
+    book.unwritten, book.sealed = lost, sealed
     if as_json:
         sys.stderr.write(json.dumps(book.json(code)) + "\n")
     elif brief is not None:
         sys.stderr.write(book.brief(code, cmd, **brief))
     else:
         sys.stderr.write(book.text(code, cmd))
-    if code == 0 and not whole:
+    if stopped:
+        return STOPPED
+    if code == 0 and (lost or sealed is False) and not unrecorded:
         return INCOMPLETE
     return code if code >= 0 else 128 - code
 
@@ -677,16 +688,17 @@ def _ticker(plan: Policy, every: tuple[float | None, int | None]) -> Any:
         return None
 
 
-def _sealed(plan: Policy, ticker: Any = None, unlogged: int = 0) -> bool:
+def _sealed(plan: Policy, ticker: Any = None, unlogged: int = 0,
+            hint: bool = True) -> tuple[int, bool | None]:
     """Seal the record file, if the run wrote one, so a later edit shows
-    (`seal.py`). Whether the record is whole: every line of it written, and
-    sealed; what isn't is said. `unlogged` is what the gate and the proxy
-    could not write."""
+    (`seal.py`). How many records never reached it, and whether it is sealed
+    (None: no file); either is said, with what to do (`hint`). `unlogged` is
+    what the gate and the proxy could not write."""
     if not isinstance(plan.log, str):
-        return True
+        return 0, None
     from . import log
 
-    whole = not log.missing(plan.log, unlogged)
+    lost = log.missing(plan.log, unlogged, hint)
     try:
         if ticker is not None:
             log.record(plan.log, plan.writes())  # the same checks as every other write
@@ -695,8 +707,8 @@ def _sealed(plan: Policy, ticker: Any = None, unlogged: int = 0) -> bool:
             log.seal_file(plan.log, plan.writes())
     except (OSError, ValueError) as exc:
         print(f"hlyn: the log {plan.log} could not be sealed: {exc}", file=sys.stderr)
-        return False
-    return whole
+        return lost, False
+    return lost, True
 
 
 def _own(grants: Policy) -> Policy:
@@ -721,9 +733,11 @@ def _own(grants: Policy) -> Policy:
 
 
 def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
-          own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None) -> tuple[bool, int]:
+          own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None,
+          full: Any = None) -> tuple[bool, int]:
     """Fork, seal and start the command, then listen until it exits, sealing
-    the record as it goes (`ticker`, a `seal.Every`).
+    the record as it goes (`ticker`, a `seal.Every`) and stopping the command
+    if it can't be written (`full`, a `full.Full`).
 
     Returns whether it failed to start, and its wait status.
     """
@@ -782,6 +796,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     r = -1
     left = -1  # the opening record, when the command's process couldn't write it
     estate = b""
+    command: int | None = None  # the command's process, which a gate may stand before
     # With one thread, the gate can serve in the forked process rather than
     # start a fresh interpreter (gate.become's `fresh`, as `hlyn.run(fn)`
     # does): no other thread can have held a lock across the fork.
@@ -812,6 +827,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
 
             def start() -> NoReturn:
                 log.bequeath(leave)
+                log.present()
                 try:
                     if own and sys.platform == "linux":
                         procns.contain()  # the command's own /proc, or its own pid's (`_own`)
@@ -885,13 +901,19 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 os.close(r)
                 r = -1
             if left >= 0 and left in ready:
-                estate, more = log.inherit(left, estate)
+                estate, more, named = log.inherit(left, estate)
+                command = named or command
                 if not more:
                     os.close(left)
                     left = -1
             _hear(ear, book)
             _starting(way)
             log.flush()
+            if full is not None:
+                for helper, seconds in book.waits.items():
+                    full.hear(helper, seconds)
+                book.waits.clear()
+                full.tick(*log.stuck(), pid, command)
             if ticker is not None:
                 ticker.tick()
             done, found = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
@@ -905,7 +927,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 reaped = True
                 status = found
         while left >= 0:  # a command that ended before its last word was read
-            estate, more = log.inherit(left, estate)
+            estate, more, _ = log.inherit(left, estate)
             if not more:
                 os.close(left)
                 left = -1
@@ -1094,7 +1116,8 @@ def _agent(args: argparse.Namespace, cmd: list[str], kit: agents.Kit) -> int:
         full = kit.hinted(full, os.path.join(plan.tmp, BLOCKED), os.environ)
     brief = {"log": plan.log if isinstance(plan.log, str) else None, "hide": go.hide, "who": go.who,
              "name": kit.TITLE, "verb": f"hlyn {kit.NAME}"}
-    return _launch(full, plan, args.no_report, args.json, own=True, brief=brief, every=every)
+    return _launch(full, plan, args.no_report, args.json, own=True, brief=brief, every=every,
+                   unrecorded=args.log_full == "continue")
 
 
 def _later(plan: Policy, known: tuple[str, ...] = (), quiet: bool = False) -> bool:
@@ -1303,6 +1326,9 @@ def _proxied(fd: int, rest: bytes, book: Any) -> bytes:
                 book.more += int(event.get("count") or 0) + int(event.get("dropped") or 0)
                 book.unlogged += int(event.get("unlogged") or 0)
                 continue
+            if event.get("kind") == "full":
+                book.waits[str(event.get("by"))] = float(event.get("seconds") or 0)
+                continue
             source = "gate" if event.get("source") == "gate" else "proxy"
             denial = Denial("net", str(event["target"]), op=str(event["why"]), source=source,
                             by=str(event.get("by") or ""), count=int(event.get("count") or 1),
@@ -1489,7 +1515,8 @@ def _run(argv: Sequence[str] | None = None) -> int:
         _no_stdin()
     else:
         _stdin(plan)
-    return _launch(cmd, plan, args.no_report, args.json, keep=fds.keeps(args.keep_fd), every=every)
+    return _launch(cmd, plan, args.no_report, args.json, keep=fds.keeps(args.keep_fd), every=every,
+                   unrecorded=args.log_full == "continue")
 
 
 if __name__ == "__main__":

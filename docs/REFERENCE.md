@@ -433,7 +433,7 @@ Some details:
 - **Refusals from child processes are included**, labelled with the process name: `[by git]`.
 - **Environment variables are named, never their values.**
 - The agent can read the list too, while it runs: `$HLYN_BLOCKED` names a short file in its scratch folder with one line per refusal and the flag that would allow it (a credential is marked closed, with no flag). It can't change anything from inside; it tells you the flag. `hlyn claude` points Claude Code at it.
-- `--json` prints the same report as JSON on stderr for CI; `--no-report` turns the list off (a command that failed still gets its exit code and the one-line hint).
+- `--json` prints the same report as JSON on stderr for CI (`stopped` says why hlyn ended the command, `record` whether the log file is whole: `unwritten` records, `sealed`); `--no-report` turns the list off (a command that failed still gets its exit code and the one-line hint).
 - `hlyn probe` tells you whether reporting is available on the machine.
 
 How it hears the refusals, and what it can miss:
@@ -510,6 +510,18 @@ hlyn show --intent --read ./src --net 443 > policy.toml
 | `hlyn log verify FILE` | Says whether a `--log` file is intact, edited, or cut short (see [The log](#the-log)). `--anchor HASH` pins the last seal; `--json` |
 | `hlyn --version` | Prints the version |
 
+Exit codes of `hlyn run`, `hlyn claude` and `hlyn opencode`:
+
+| Code | Means |
+|---|---|
+| the command's own | It ran to its end (128 + the signal when one ended it) |
+| 1 | The command could not be started (or it exited with 1) |
+| 2 | The policy or the flags are wrong, or this machine can't enforce them |
+| 124 | hlyn stopped the command: its record could not be written (`--log-full`) |
+| 125 | The command exited with 0, but its record is not whole: records missing, or not sealed |
+
+A command may exit with 124 or 125 of its own; `--json` tells them apart.
+
 Flags for `run`, `claude` (all but `-p` and `-f`) and `show`:
 
 | Flag | Grants |
@@ -528,6 +540,7 @@ Flags for `run`, `claude` (all but `-p` and `-f`) and `show`:
 | `--no-tmp` | No private scratch folder |
 | `--log PATH` / `--no-log` | Write the log to a file, or nowhere. It must be a plain file (not a link, and with no second name) outside every `--write` folder, or hlyn refuses to start. Every writer, the proxy included, writes through the one descriptor checked |
 | `--seal-every TIME\|SIZE` | Seal the log file while the run goes, every `TIME` (`30s`, `5m`, `1h`) or `SIZE` (`64MB`), whichever comes first; repeatable. Default `1m` and `8MB`, so a run killed hard (`kill -9`, out of memory) leaves only its last minute unsealed. `end` seals only when the run ends. Nothing is sealed while nothing is written |
+| `--log-full stop\|continue` | What happens when the `--log` file can't be written for 5 seconds (a full disk). `stop`, the default, ends the command (SIGTERM, then SIGKILL after 10 seconds): an agent must not go on unrecorded. `continue` lets it, without those records. Either way they are counted and said. A shorter gap loses nothing: what waited is written as soon as there is room |
 
 Only on `run` and `claude`:
 

@@ -219,15 +219,17 @@ def seal_at_exit(path: str, writable: Iterable[str] | bool = ()) -> None:
     atexit.register(close)
 
 
-def missing(path: str, others: int = 0) -> int:
+def missing(path: str, others: int = 0, hint: bool = True) -> int:
     """Say on stderr how many records never reached the log at `path`, if any,
-    and return that: this process's, and `others` its helpers counted."""
+    and return that: this process's, and `others` its helpers counted. `hint`
+    off when what to do has been said."""
     count, why = finish()
     count += others
     if count:
         print(f"hlyn: {count} record{'s were' if count > 1 else ' was'} not written to the log {path}"
-              f"{f': {why.strerror}' if why is not None and why.strerror else ''}.\n"
-              f"      Make room there, or log to another disk with --log PATH.", file=sys.stderr)
+              f"{f': {why.strerror}' if why is not None and why.strerror else ''}."
+              + ("\n      Make room there, or log to another disk with --log PATH." if hint else ""),
+              file=sys.stderr)
     return count
 
 
@@ -329,6 +331,13 @@ def flush() -> None:
         _where.flush()
 
 
+def stuck() -> tuple[float | None, str]:
+    """When the oldest record a full disk keeps began to wait, and why it does."""
+    if isinstance(_where, Lines) and _where.since is not None:
+        return _where.since, (_where.error.strerror or "") if _where.error is not None else ""
+    return None, ""
+
+
 _heir: int | None = None  # where a process about to exec leaves what it couldn't write (`bequeath`)
 
 
@@ -336,6 +345,14 @@ def bequeath(fd: int) -> None:
     """Name the pipe whose reader writes what this process leaves (`leave`)."""
     global _heir
     _heir = fd
+
+
+def present() -> None:
+    """Tell the reader of `bequeath`'s pipe which process this is, for it to end
+    (`full.py`): first on the pipe, before anything that may fail."""
+    if _heir is not None:
+        with contextlib.suppress(OSError):
+            os.write(_heir, b"%d\n" % os.getpid())
 
 
 def leave(path: str) -> None:
@@ -356,24 +373,25 @@ def leave(path: str) -> None:
         os.close(fd)
 
 
-def inherit(fd: int, rest: bytes) -> tuple[bytes, bool]:
+def inherit(fd: int, rest: bytes) -> tuple[bytes, bool, int | None]:
     """Take the records another process left on the non-blocking `fd`
     (`leave`), whole lines, for this one to write; `rest` is the part of a line
-    read before. Returns what is left of one, and whether more may have come:
-    not its end only, since a process that outlives the one that left them may
-    hold the pipe open."""
+    read before. Returns what is left of one, whether more may have come (not
+    its end only: a process that outlives the one that left them may hold the
+    pipe open), and the process `present` named, if it has."""
     try:
         data = os.read(fd, 65536)
     except BlockingIOError:
-        return rest, False
+        return rest, False, None
     if not data:
-        return rest, False
+        return rest, False, None
     *rows, rest = (rest + data).split(b"\n")
+    named = int(rows.pop(0)) if rows and rows[0].isdigit() else None
     if isinstance(_where, Lines):
         for row in rows:
             _where.write(row.decode("utf-8", "replace") + "\n")
         _where.flush()
-    return rest, True
+    return rest, True, named
 
 
 def finish() -> tuple[int, OSError | None]:

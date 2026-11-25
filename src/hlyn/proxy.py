@@ -1177,6 +1177,7 @@ class Sinks:
         self.dropped: dict[int, int] = {}  # per log descriptor: records not written there, not said yet
         self.unlogged = 0  # records never written to the default log: the report says so (`_more`)
         self.full: dict[int, collections.deque[bytes]] = {}  # per descriptor: waiting for room on a disk
+        self.since: float | None = None  # when the default log's oldest waiting record began to wait
         self.lost = 0  # refusals whose report event found no room in the pipe
         self._items: collections.deque[tuple[int, bytes | None, threading.Event | None]] = collections.deque()
         self._records = 0  # records (not finishes) in `_items`
@@ -1274,6 +1275,7 @@ class Sinks:
                 item = self._items.popleft() if self._items else None
             for waiting in list(self.full):  # whatever had no room is tried first, in order
                 self._again(waiting)
+            self._tell_full()
             if item is None:
                 continue
             fd, data, done = item
@@ -1295,6 +1297,22 @@ class Sinks:
                 with contextlib.suppress(OSError):
                     os.close(fd)
             done.set()
+
+    def _tell_full(self) -> None:
+        """Tell the launcher, at every try, how long its log has had no room,
+        and once when it has again. Lost lines don't matter: the next says the same."""
+        waits = self.default is not None and self.default in self.full
+        if not waits and self.since is None:
+            return
+        now = time.monotonic()
+        if waits and self.since is None:
+            self.since = now
+        seconds = now - self.since + 0.001 if waits and self.since is not None else 0
+        if not waits:
+            self.since = None
+        if self.events is not None:
+            with contextlib.suppress(OSError):
+                os.write(self.events, _fit_event({"kind": "full", "by": "proxy", "seconds": seconds}) + b"\n")
 
     def _own_up(self, fd: int, lost: int) -> bool:
         """Say in the log itself that records are missing from it; whether that could be written."""

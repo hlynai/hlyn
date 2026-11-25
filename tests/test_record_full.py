@@ -303,6 +303,84 @@ def test_a_run_whose_record_stays_full_is_stopped(tmp_path):
         lines(log)
 
 
+HEAVY = [
+    pytest.param(code, flags, id=name, marks=marks) for name, code, flags, marks in (
+        ("hlyn", FILES, [], ()), ("gate", DIRECT, ["--net", "example.com"], linux),
+        ("proxy", PROXIED, ["--net", "example.com"], ()))
+]
+THEN = "import os, time\nprint('pid', os.getpid(), flush=True)\ntime.sleep(60)\n"
+DEAF = "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+SAVES = ("import os, signal, sys\ndef end(*_):\n    print('saved', flush=True)\n    sys.exit(0)\n"
+         "signal.signal(signal.SIGTERM, end)\n")
+
+
+def gone(pid: int) -> bool:
+    for _ in range(40):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize(("code", "flags"), HEAVY)
+def test_whichever_writer_is_stuck_the_run_is_stopped(tmp_path, code, flags):
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        status, out, err, took = hlyn("run", "--log", log, *flags, "--", sys.executable, "-c",
+                                      SAVES + code + THEN)
+        print(f"exit {status} after {took:.1f} s\n{out}{err}")
+        assert status == STOPPED and 4.5 < took < 9
+        assert "stopping the command" in err and "--log-full continue" in err and lost(err) > 0
+        assert "the command finished" not in err and "before it was stopped" in err
+        assert err.count("Make room") == 1, "said twice"
+        assert "saved" in out, "it was not asked to end before it was made to"
+        assert gone(int(out.split("pid ")[1].split()[0]))
+        lines(log)
+
+
+@pytest.mark.parametrize(("room", "extra", "then", "want"), [
+    (ROOM, [], THEN, {"stopped": "its record could not be written", "sealed": False}),
+    (ROOM, ["--log-full", "continue"], "", {"stopped": None, "sealed": False}),
+    (60000, [], "", {"stopped": None, "sealed": True}),
+], ids=["stopped", "continued", "whole"])
+def test_json_says_what_became_of_the_record(tmp_path, room, extra, then, want):
+    with disk(str(tmp_path)) as small:
+        log = small.record(room)
+        status, _, err, _ = hlyn("run", "--json", "--log", log, *extra, "--",
+                                 sys.executable, "-c", FILES + then)
+        got = json.loads(err.strip().splitlines()[-1])
+        print(status, {k: got[k] for k in ("exit", "stopped", "record")}, err)
+        assert got["stopped"] == want["stopped"] and got["record"]["sealed"] is want["sealed"]
+        unwritten = got["record"]["unwritten"]
+        assert (unwritten == 0) == want["sealed"]
+        assert unwritten == (0 if want["sealed"] else lost(err))
+
+
+@pytest.mark.parametrize("flags", [[], ["--net", "example.com"]], ids=["plain", "gate"])
+def test_a_command_that_ignores_being_asked_is_killed(tmp_path, flags):
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        status, out, err, took = hlyn("run", "--log", log, *flags, "--", sys.executable, "-c",
+                                      DEAF + FILES + THEN)
+        print(f"exit {status} after {took:.1f} s\n{out}{err}")
+        assert status == STOPPED and 14 < took < 20
+        assert gone(int(out.split("pid ")[1].split()[0]))
+
+
+@pytest.mark.parametrize(("code", "flags"), HEAVY)
+def test_log_full_continue_lets_it_finish_and_counts(tmp_path, code, flags):
+    """The twin of the stop: the person said to go on."""
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        status, out, err, took = hlyn("run", "--log", log, "--log-full", "continue", *flags, "--",
+                                      sys.executable, "-c", code + "import time\ntime.sleep(8)\nprint('end')")
+        print(f"exit {status} after {took:.1f} s\n{out}{err}")
+        assert status == 0 and took > 8 and out.endswith("end\n")
+        assert lost(err) > 0 and "stopping" not in err
+
+
 @pytest.mark.parametrize(("code", "flags"), WRITERS)
 def test_a_full_record_that_gets_room_again_loses_nothing(tmp_path, code, flags):
     """The twin of the stop: the disk has room again within the 5 seconds."""

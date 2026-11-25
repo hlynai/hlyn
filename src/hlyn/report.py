@@ -530,6 +530,10 @@ class Report:
         self.dropped = 0  # refusals the policy explains away: see `verify`
         self.system = 0  # refusals of OS plumbing no flag allows: see `judge`
         self.more = 0  # refusals not kept: every one past LIMIT distinct kinds, and the gate's dropped lines
+        self.stopped = ""  # why hlyn stopped the command, if it did
+        self.unwritten = 0  # records of every writer that never reached the log file
+        self.sealed: bool | None = None  # whether the log file was sealed at the end; None: no file
+        self.waits: dict[str, float] = {}  # helper -> seconds its oldest log line has waited (`full.py`)
         self.unlogged = 0  # log records a helper couldn't write (its log was full)
         self.why: str | None = None  # set when listening was degraded
         # --no-report: the person asked for no list of what was blocked. The
@@ -1001,6 +1005,8 @@ class Report:
             "blocked": [entry.json() for entry in self.items()],
             "more": self.more,
             "unlogged": self.unlogged,
+            "stopped": self.stopped or None,
+            "record": None if self.sealed is None else {"unwritten": self.unwritten, "sealed": self.sealed},
             "system": self.system,
             "removed_env": self.env,
             "why": self.why,
@@ -1040,14 +1046,16 @@ class Report:
                 out.extend(self._listed(items, cmd))
         elif items:
             said = f"signal {-code}" if code < 0 else f"code {code}"
-            if code:
+            if self.stopped:
+                out.append(f"hlyn: before it was stopped, hlyn blocked {things}:")
+            elif code:
                 out.append(f"hlyn: the command exited with {said}. hlyn blocked {things}:")
             else:
                 out.append(
                     f"hlyn: the command finished, but hlyn blocked {things} it may have worked around:"
                 )
             out.extend(self._listed(items, cmd))
-        elif code:
+        elif code and not self.stopped:  # stopped by hlyn: said when it was
             said = f"signal {-code}" if code < 0 else f"code {code}"
             out.append(f"hlyn: the command exited with {said}.")
             if self.why:
@@ -1059,7 +1067,7 @@ class Report:
             if cmd and os.path.basename(cmd[0]).startswith("python"):
                 out.append(f"      Or draft the policy it needs with: hlyn watch -- {shlex.join(cmd)}")
 
-        if code and code != -signal.SIGSYS and self.env:
+        if code and code != -signal.SIGSYS and self.env and not self.stopped:
             out.append(self._removed())
         if items and self.why:
             out.append(f"hlyn: this list may be incomplete: {self.why}.")
@@ -1115,6 +1123,8 @@ class Report:
         paint, cols = Paint(stream), width(stream)
         count = len(items) + self.more
         ending = {0: "ended", -signal.SIGSYS: "was stopped by the kernel"}.get(code)
+        if self.stopped:
+            ending = "was stopped by hlyn"
         how = ending or (f"stopped (signal {-code})" if code < 0 else f"exited with code {code}")
         lines = ["", paint(f"{name} {how}. hlyn blocked "
                            f"{count} thing{'s' if count != 1 else ''}:", "bold"), ""]
