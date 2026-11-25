@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A small disk of the test's own, to fill to the byte.
+
+A tmpfs on Linux (needs root), a disk image on macOS (no admin needed): a
+real file system that really answers ENOSPC, where a limit on the process or
+a mocked write would not (they fail differently, and only where planted).
+Nothing else is on it, and it is detached on the way out.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+
+import pytest
+
+BLOCK = 4096  # both file systems hand out space in these
+
+
+class Disk:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.ballast = os.path.join(path, "ballast")
+
+    def record(self, room: int, name: str = "r.jsonl") -> str:
+        """A log file, with one record in it, to which `room` more bytes can
+        be written and not one more: its size leaves `room` bytes of its last
+        block, and everything else is taken."""
+        log = os.path.join(self.path, name)
+        row = json.dumps({"kind": "earlier", "pad": ""})
+        with open(log, "x", encoding="ascii") as fh:
+            # A block to itself first, so what is left of the next can be any length.
+            size = BLOCK * 2 - room % BLOCK
+            fh.write(row[:-2] + "x" * (size - len(row) - 1) + row[-2:] + "\n")
+        os.chmod(log, 0o600)
+        # The whole blocks of `room` are held while the rest is taken, then given back.
+        spare = os.path.join(self.path, "spare")
+        with open(spare, "wb") as fh:
+            fh.write(b"x" * BLOCK * (room // BLOCK))
+        self.fill()
+        os.unlink(spare)
+        return log
+
+    def fill(self) -> None:
+        fd = os.open(self.ballast, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+        try:
+            for size in (BLOCK * 16, BLOCK, 1):
+                while True:
+                    try:
+                        os.write(fd, b"x" * size)
+                    except OSError as exc:
+                        if exc.errno != errno.ENOSPC:
+                            raise
+                        break
+        finally:
+            os.close(fd)
+
+    def free(self) -> None:
+        os.unlink(self.ballast)
+
+
+@contextlib.contextmanager
+def disk(folder: str) -> Iterator[Disk]:
+    """A new small disk mounted on a folder made in `folder`."""
+    at = os.path.join(folder, "disk")
+    os.mkdir(at)
+    if sys.platform == "darwin":
+        image = os.path.join(folder, "disk.dmg")
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "hlyn-test",
+                        "-o", image], check=True, capture_output=True)
+        got = subprocess.run(["hdiutil", "attach", "-nobrowse", "-noautoopen", "-owners", "on",
+                              "-mountpoint", at, image], check=True, capture_output=True, text=True)
+        device = got.stdout.split()[0]
+        # The device, not the mount point: that leaves the disk attached (FINDINGS, sparse image).
+        end = ["hdiutil", "detach", "-quiet", "-force", device]
+    else:
+        got = subprocess.run(["mount", "-t", "tmpfs", "-o", "size=256k", "tmpfs", at],
+                             check=False, capture_output=True, text=True)
+        if got.returncode:
+            pytest.skip(f"can't mount a small disk here: {got.stderr.strip()}")
+        end = ["umount", "-l", at]
+    try:
+        yield Disk(at)
+    finally:
+        subprocess.run(end, check=True, capture_output=True)
