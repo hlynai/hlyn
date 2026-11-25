@@ -214,17 +214,22 @@ def test_a_run_whose_record_stays_full_is_stopped(tmp_path):
         lines(log)
 
 
-def test_a_full_record_that_gets_room_again_loses_nothing(tmp_path):
+@pytest.mark.parametrize(("code", "flags"), WRITERS)
+def test_a_full_record_that_gets_room_again_loses_nothing(tmp_path, code, flags):
     """The twin of the stop: the disk has room again within the 5 seconds."""
     with disk(str(tmp_path)) as small:
         log = small.record(ROOM)
-        proc = subprocess.Popen([sys.executable, "-m", "hlyn.cli", "run", "--log", log, "--",
-                                 sys.executable, "-c", FILES + "import time\ntime.sleep(4)\n"],
+        most = os.path.getsize(log) + ROOM
+        proc = subprocess.Popen([sys.executable, "-m", "hlyn.cli", "run", "--log", log, *flags, "--",
+                                 sys.executable, "-c", code + "import time\ntime.sleep(4)\n"],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env={**os.environ, "PYTHONPATH": SRC})
         assert proc.stdout is not None and proc.stdout.readline() == "agent done\n"
-        time.sleep(1.5)
+        end = time.monotonic() + 3
+        while os.path.getsize(log) < most and time.monotonic() < end:
+            time.sleep(0.02)
         full = os.path.getsize(log)
+        assert full == most, "the disk never filled: nothing was tested"
         small.free()
         # Written as soon as there is room, not only when the run ends.
         end = time.monotonic() + 3

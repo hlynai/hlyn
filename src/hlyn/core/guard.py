@@ -82,7 +82,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
-from .. import hosts
+from .. import hosts, lines
 from ..hosts import Rule
 from ..wire import header
 from . import notify, seccomp
@@ -1473,6 +1473,7 @@ class Reporter:
         self.unlogged = 0  # refusals whose log line couldn't be written
         self.queue: collections.deque[bytes] = collections.deque()
         self.logging = log is not None  # a log was asked for, even after it failed
+        self.plain = log is not None and lines.plain(log)
         self.sent = time.monotonic()
         if events is not None:
             with contextlib.suppress(OSError):
@@ -1552,18 +1553,23 @@ class Reporter:
                             "unlogged": self.unlogged}, wait=self.LAST)
 
     def _write_log(self) -> None:
-        """Queued log lines, as far as the log takes them now. A short write
+        """Queued log lines, as far as the log takes them now. Into a file each
+        goes whole or waits whole (`lines.put`); a short write into a pipe
         keeps the rest of its line first in the queue. A full disk or an I/O
         error may pass, so the line waits for the next try; any other error
         means the log is gone, and its lines and every later refusal are
         counted (`unlogged`), never dropped unseen (ares 2026-11-18)."""
         while self.queue and self.log is not None and self._writable(self.log):
             try:
-                written = os.write(self.log, self.queue[0])
+                if self.plain:
+                    lines.put(self.log, self.queue[0])
+                    written = len(self.queue[0])
+                else:
+                    written = os.write(self.log, self.queue[0])
             except BlockingIOError:
                 return
             except OSError as exc:
-                if exc.errno in (errno.ENOSPC, errno.EDQUOT, errno.EIO):
+                if exc.errno in lines.PASSING:
                     return
                 self.unlogged += len(self.queue)
                 self.queue.clear()

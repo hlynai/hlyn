@@ -1070,7 +1070,7 @@ class Report:
         out = self._rows(items, cmd)
         if self.more:
             out.append(f"  and {self.more} more refusals past the first {LIMIT}, not listed.")
-        if self.unlogged:
+        if self.unlogged and not isinstance(self.plan.log, str):  # a log file: `log.missing` says it
             out.append(f"  {self.unlogged} of these couldn't be written to hlyn's log: it wasn't being "
                        f"read fast enough (a log file keeps up: --log PATH).")
         combined = [e.allow for e in items if e.allow and not e.quiet]

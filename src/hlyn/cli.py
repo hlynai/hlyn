@@ -623,6 +623,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     # `log stream` running for good, since nothing it filters for will come.
     ticker = _ticker(plan, every)
     whole = True
+    book = None
     try:
         ear.start()
         book = report.Report(plan)
@@ -633,7 +634,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         ear.close()
         if blocked is not None:
             blocked.close()
-        whole = _sealed(plan, ticker)
+        whole = _sealed(plan, ticker, book.unlogged if book is not None else 0)
 
     if failed:
         return 1
@@ -676,15 +677,16 @@ def _ticker(plan: Policy, every: tuple[float | None, int | None]) -> Any:
         return None
 
 
-def _sealed(plan: Policy, ticker: Any = None) -> bool:
+def _sealed(plan: Policy, ticker: Any = None, unlogged: int = 0) -> bool:
     """Seal the record file, if the run wrote one, so a later edit shows
     (`seal.py`). Whether the record is whole: every line of it written, and
-    sealed; what isn't is said."""
+    sealed; what isn't is said. `unlogged` is what the gate and the proxy
+    could not write."""
     if not isinstance(plan.log, str):
         return True
     from . import log
 
-    whole = not log.missing(plan.log)
+    whole = not log.missing(plan.log, unlogged)
     try:
         if ticker is not None:
             log.record(plan.log, plan.writes())  # the same checks as every other write

@@ -26,6 +26,11 @@ import time
 PASSING = (errno.ENOSPC, errno.EDQUOT, errno.EIO)
 
 
+def plain(fd: int) -> bool:
+    """Whether `fd` is an ordinary file: where a line can be looked at again."""
+    return stat.S_ISREG(os.fstat(fd).st_mode)
+
+
 def end(fd: int) -> None:
     """End a line another write was cut short in, if the file ends in one."""
     size = os.fstat(fd).st_size
@@ -64,7 +69,7 @@ class Lines:
 
     def __init__(self, fd: int) -> None:
         self.fd = fd
-        self.plain = stat.S_ISREG(os.fstat(fd).st_mode)
+        self.plain = plain(fd)
         self.waiting: collections.deque[bytes] = collections.deque()
         self.lost = 0
         self.error: OSError | None = None  # why a line last could not be written

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import contextlib
 import contextvars
 import errno
@@ -46,7 +47,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TypeVar
 
-from . import hosts
+from . import hosts, lines
 from .chain import Upstream, upstream
 from .error import Invalid
 from .listen import bind, interfaces, taken
@@ -1162,20 +1163,20 @@ class Sinks:
 
     QUEUE = 1024  # records waiting for the writer, all logs together
     SETTLE = 5.0  # seconds a finish waits for the writer
+    RETRY = 0.25  # seconds between tries at a disk that is full
     STALL = 5.0  # seconds the writer waits on a full log before giving a record up
 
     def __init__(self, log: int | None = None, events: int | None = None, human: bool = False,
                  machine: bool = False) -> None:
-        import collections
-        import threading
-
         self.default = log
         self.logs: dict[int, int] = {}  # port -> the log descriptor of the run it belongs to
         self.seen: dict[int, dict[str, int]] = {}  # per descriptor, for repeat collapsing
         self.events = events
         self.human = human
         self.machine = machine
-        self.dropped: dict[int, int] = {}  # per log descriptor: records not written there
+        self.dropped: dict[int, int] = {}  # per log descriptor: records not written there, not said yet
+        self.unlogged = 0  # records never written to the default log: the report says so (`_more`)
+        self.full: dict[int, collections.deque[bytes]] = {}  # per descriptor: waiting for room on a disk
         self.lost = 0  # refusals whose report event found no room in the pipe
         self._items: collections.deque[tuple[int, bytes | None, threading.Event | None]] = collections.deque()
         self._records = 0  # records (not finishes) in `_items`
@@ -1219,7 +1220,7 @@ class Sinks:
             self._cv.notify()
         if self._thread is not None:
             self._thread.join(self.SETTLE)
-        if self.lost and self.events is not None:
+        if (self.lost or self.unlogged) and self.events is not None:
             self._more(wait=1.0)
 
     def _finish(self, fd: int, close: bool) -> threading.Event:
@@ -1256,7 +1257,7 @@ class Sinks:
     def _put(self, fd: int, text: str) -> None:
         with self._cv:
             if self._records >= self.QUEUE:
-                self.dropped[fd] = self.dropped.get(fd, 0) + 1
+                self._drop(fd, 1)
                 return
             self._items.append((fd, (text + "\n").encode(), None))
             self._records += 1
@@ -1266,24 +1267,81 @@ class Sinks:
         while True:
             with self._cv:
                 while not self._items and not self._stop:
-                    self._cv.wait()
-                if not self._items:
+                    if not self._cv.wait(self.RETRY if self.full else None):
+                        break
+                if not self._items and self._stop:
                     return
-                fd, data, done = self._items.popleft()
+                item = self._items.popleft() if self._items else None
+            for waiting in list(self.full):  # whatever had no room is tried first, in order
+                self._again(waiting)
+            if item is None:
+                continue
+            fd, data, done = item
+            with self._cv:
                 if done is None:
                     self._records -= 1
                 lost = self.dropped.pop(fd, 0)
-            if lost:
-                self._line(fd, self._dropped(lost))
+            if lost and not self._own_up(fd, lost):
+                with self._cv:
+                    self.dropped[fd] = self.dropped.get(fd, 0) + lost
             if done is None:
-                if data is not None and not self._line(fd, data):
-                    with self._cv:
-                        self.dropped[fd] = self.dropped.get(fd, 0) + 1
+                if data is not None:
+                    self._keep(fd, data)
                 continue
+            with self._cv:
+                self._drop(fd, len(self.full.pop(fd, ())))
+                self.dropped.pop(fd, None)
             if data is not None:  # a run's log, not the default one: closed once finished
                 with contextlib.suppress(OSError):
                     os.close(fd)
             done.set()
+
+    def _own_up(self, fd: int, lost: int) -> bool:
+        """Say in the log itself that records are missing from it; whether that could be written."""
+        if fd in self.full:
+            return False
+        try:
+            return self._line(fd, self._dropped(lost))
+        except OSError:
+            return False
+
+    def _drop(self, fd: int, count: int) -> None:
+        """Count `count` records that won't be written to `fd`."""
+        if count:
+            self.dropped[fd] = self.dropped.get(fd, 0) + count
+            if fd == self.default:
+                self.unlogged += count
+
+    def _keep(self, fd: int, data: bytes) -> None:
+        """Write one record, or keep it, in order, while its disk is full."""
+        waiting = self.full.get(fd)
+        if waiting is not None:
+            if len(waiting) >= self.QUEUE:
+                with self._cv:
+                    self._drop(fd, 1)
+            else:
+                waiting.append(data)
+            return
+        try:
+            if self._line(fd, data):
+                return
+        except OSError:
+            self.full[fd] = collections.deque([data])
+            return
+        with self._cv:
+            self._drop(fd, 1)
+
+    def _again(self, fd: int) -> None:
+        waiting = self.full[fd]
+        while waiting:
+            try:
+                if not self._line(fd, waiting[0]):
+                    with self._cv:
+                        self._drop(fd, 1)
+            except OSError:
+                return  # still full
+            waiting.popleft()
+        del self.full[fd]
 
     @staticmethod
     def _dropped(count: int) -> bytes:
@@ -1292,9 +1350,18 @@ class Sinks:
         return (json.dumps({"kind": "dropped", "count": count, "by": "hlyn-proxy"}) + "\n").encode()
 
     def _line(self, fd: int, data: bytes) -> bool:
-        """Write one whole line; whether it all went. A log that is full
-        (`EAGAIN`, a non-blocking descriptor) gets `STALL` seconds; a line cut
-        short by an error is ended, so the next record still parses."""
+        """Write one whole line; whether it all went. Raises `OSError` when a
+        file has no room for it now (`lines.PASSING`): it may yet. A pipe that
+        is full (`EAGAIN`, a non-blocking descriptor) gets `STALL` seconds; a
+        line cut short there by an error is ended, so the next still parses."""
+        try:
+            if lines.plain(fd):
+                lines.put(fd, data)
+                return True
+        except OSError as exc:
+            if exc.errno in lines.PASSING:
+                raise
+            return False
         view = memoryview(data)
         try:
             while view:
@@ -1337,7 +1404,8 @@ class Sinks:
             poll = select.poll()
             poll.register(self.events, select.POLLOUT)
             poll.poll(int(wait * 1000))
-        line = json.dumps({"kind": "more", "count": 0, "dropped": self.lost}, separators=(",", ":"))
+        line = json.dumps({"kind": "more", "count": 0, "dropped": self.lost,
+                           "unlogged": self.unlogged}, separators=(",", ":"))
         try:
             os.write(self.events, (line + "\n").encode())
         except BlockingIOError:

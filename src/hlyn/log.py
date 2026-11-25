@@ -219,10 +219,11 @@ def seal_at_exit(path: str, writable: Iterable[str] | bool = ()) -> None:
     atexit.register(close)
 
 
-def missing(path: str) -> int:
-    """Say on stderr how many of this process's records never reached the log
-    at `path`, if any, and return that."""
+def missing(path: str, others: int = 0) -> int:
+    """Say on stderr how many records never reached the log at `path`, if any,
+    and return that: this process's, and `others` its helpers counted."""
     count, why = finish()
+    count += others
     if count:
         print(f"hlyn: {count} record{'s were' if count > 1 else ' was'} not written to the log {path}"
               f"{f': {why.strerror}' if why is not None and why.strerror else ''}.\n"
