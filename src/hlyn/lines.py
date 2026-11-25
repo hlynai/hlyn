@@ -104,6 +104,12 @@ class Lines:
     def fileno(self) -> int:
         return self.fd
 
+    def take(self) -> list[bytes]:
+        """What waits, for another process to write: this one keeps none of it."""
+        left = list(self.waiting)
+        self.waiting.clear()
+        return left
+
     def finish(self) -> int:
         """A last try; how many lines were never written."""
         self.flush()

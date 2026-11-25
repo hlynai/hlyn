@@ -1187,6 +1187,8 @@ def _spawn(
     fds.shut((*keep, *_usable()))
     _seal(plan, extra, tag, found, proxy=proxy, closed=closed)
     _flush()
+    if isinstance(plan.log, str):
+        log.leave(plan.log)
     # No shell, deliberately: the command is executed as given, so nothing in
     # it is ever interpreted as shell syntax.
     os.execv(run, argv)  # noqa: S606

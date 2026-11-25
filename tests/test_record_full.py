@@ -174,6 +174,95 @@ def test_an_opening_record_that_does_not_fit_is_counted(tmp_path):
         assert verify(log) == 3
 
 
+LAUNCH = """
+import sys
+from hlyn import cli
+from hlyn.policy import Policy
+policy = Policy(log=sys.argv[1], net=sys.argv[2].split() or False)
+raise SystemExit(cli._launch(sys.argv[4:], policy, own=sys.argv[3] == "own"))
+"""
+LAYERS = [
+    pytest.param("", "", id="plain"),
+    pytest.param("example.com", "", id="gate"),
+    pytest.param("", "own", id="namespace", marks=linux),
+    pytest.param("example.com", "own", id="gate and namespace", marks=linux),
+]
+
+
+def launch(log: str, net: str, own: str, *cmd: str) -> subprocess.Popen[str]:
+    return subprocess.Popen([sys.executable, "-c", LAUNCH, log, net, own, *cmd], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env={**os.environ, "PYTHONPATH": SRC})
+
+
+@pytest.mark.parametrize(("net", "mode"), LAYERS)
+def test_an_opening_record_that_did_not_fit_is_written_once_there_is_room(tmp_path, net, mode):
+    """Its process has become the command by then: the launcher has the record,
+    while the command runs, whatever stands between the two."""
+    with disk(str(tmp_path)) as small:
+        log = small.record(100)
+        proc = launch(log, net, mode, sys.executable, "-c",
+                      "import time\nprint('agent up', flush=True)\ntime.sleep(4)")
+        assert proc.stdout is not None and proc.stdout.readline() == "agent up\n"
+        time.sleep(0.3)
+        small.free()
+        end = time.monotonic() + 3
+        opening = 0
+        while not opening and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+            with open(log, "rb") as fh:
+                opening = fh.read().count(b'"effective"')  # its last field: whole, not the cut one
+        print(f"opening records while the command ran: {opening}")
+        running = proc.poll() is None
+        out, err = proc.communicate(timeout=60)
+        print(f"exit {proc.returncode}\n{out}{err}")
+        rows = [r for r in lines(log) if r["kind"] == "seal"]
+        assert running and opening == 1
+        assert proc.returncode == 0 and "not written" not in err
+        assert len(rows) == 1 and rows[0]["pid"] != proc.pid
+        assert verify(log) == 0
+
+
+@pytest.mark.parametrize(("net", "mode"), LAYERS)
+def test_the_opening_record_of_a_command_that_ends_at_once_is_still_counted(tmp_path, net, mode):
+    said = []
+    with disk(str(tmp_path)) as small:
+        log = small.record(100)
+        for _ in range(10):
+            proc = launch(log, net, mode, "/bin/echo", "hi")
+            out, err = proc.communicate(timeout=60)
+            said.append((proc.returncode, lost(err)))
+            assert out == "hi\n", err
+    print(said)
+    assert len(said) == 10 and {code for code, _ in said} == {INCOMPLETE}
+    assert min(n for _, n in said) >= 1
+
+
+SLOW = """
+import time
+from hlyn import cli, jail
+seal, hear = jail._seal, cli._hear
+def late(*args, **more):  # the launcher's first wait is over before the command is confined ...
+    time.sleep(0.8)
+    return seal(*args, **more)
+def busy(*args):  # ... and it looks up again only after the command has come and gone
+    time.sleep(1.5)
+    return hear(*args)
+jail._seal, cli._hear = late, busy
+""" + LAUNCH
+
+
+def test_an_opening_record_left_between_two_looks_is_not_missed(tmp_path):
+    with disk(str(tmp_path)) as small:
+        log = small.record(100)
+        done = subprocess.run([sys.executable, "-c", SLOW, log, "", "", "/bin/echo", "hi"], text=True,
+                              capture_output=True, timeout=60, check=False,
+                              env={**os.environ, "PYTHONPATH": SRC})
+        print(done)
+        assert done.stdout == "hi\n" and done.returncode == INCOMPLETE
+        assert lost(done.stderr) == 1
+
+
 def unsealed(folder: str) -> int:
     """The bytes a quiet run writes before its seal, measured."""
     with disk(folder) as small:

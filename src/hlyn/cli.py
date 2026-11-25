@@ -780,6 +780,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     old_chld = signal.signal(signal.SIGCHLD, lambda *_: None)
     restore: dict[signal.Signals, Any] = {}  # the handlers set below, to put back on the way out
     r = -1
+    left = -1  # the opening record, when the command's process couldn't write it
+    estate = b""
     # With one thread, the gate can serve in the forked process rather than
     # start a fresh interpreter (gate.become's `fresh`, as `hlyn.run(fn)`
     # does): no other thread can have held a lock across the fork.
@@ -800,14 +802,16 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             gate.prepare()
     try:
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
+        left, leave = os.pipe()  # the same
         pid = os.fork()
         if pid == 0:
             signal.set_wakeup_fd(-1)
             signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-            for fd in (r, wake_r, wake_w, *([heard] if heard >= 0 else [])):
+            for fd in (r, left, wake_r, wake_w, *([heard] if heard >= 0 else [])):
                 os.close(fd)
 
             def start() -> NoReturn:
+                log.bequeath(leave)
                 try:
                     if own and sys.platform == "linux":
                         procns.contain()  # the command's own /proc, or its own pid's (`_own`)
@@ -834,10 +838,12 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if way is None and not minded:
                 start()
             # This child becomes the gate for the command: CLI -> gate -> agent.
-            gate.become(start, forward=True, isolate=True, close=[*([way.life] if way else []), w],
+            gate.become(start, forward=True, isolate=True, close=[*([way.life] if way else []), w, leave],
                         fresh=not alone, log=told[0], events=told[1])
 
         os.close(w)
+        os.close(leave)
+        os.set_blocking(left, False)
         for fd in told:
             if fd is not None:
                 os.close(fd)
@@ -864,7 +870,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         failed = False
         status = None
         while status is None:
-            watch = [wake_r] + ([r] if r >= 0 else []) + ([heard] if heard >= 0 else [])
+            watch = [wake_r, *(fd for fd in (r, left, heard) if fd >= 0)]
             listening = ear.fileno()
             if listening is not None:
                 watch.append(listening)
@@ -878,6 +884,11 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 failed = bool(os.read(r, 1))
                 os.close(r)
                 r = -1
+            if left >= 0 and left in ready:
+                estate, more = log.inherit(left, estate)
+                if not more:
+                    os.close(left)
+                    left = -1
             _hear(ear, book)
             _starting(way)
             log.flush()
@@ -893,6 +904,13 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             elif done:
                 reaped = True
                 status = found
+        while left >= 0:  # a command that ended before its last word was read
+            estate, more = log.inherit(left, estate)
+            if not more:
+                os.close(left)
+                left = -1
+        if estate:
+            book.unlogged += 1  # its process died in the middle of handing it over
         for denial in ear.finish():
             _file(book, denial)
         _settled(way)
@@ -901,8 +919,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         _starting(way, final=True)
         return failed, status
     finally:
-        if r >= 0:
-            os.close(r)
+        for fd in (r, left):
+            if fd >= 0:
+                os.close(fd)
         if heard >= 0:
             os.close(heard)
         signal.set_wakeup_fd(old_wake)

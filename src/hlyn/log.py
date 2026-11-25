@@ -329,6 +329,53 @@ def flush() -> None:
         _where.flush()
 
 
+_heir: int | None = None  # where a process about to exec leaves what it couldn't write (`bequeath`)
+
+
+def bequeath(fd: int) -> None:
+    """Name the pipe whose reader writes what this process leaves (`leave`)."""
+    global _heir
+    _heir = fd
+
+
+def leave(path: str) -> None:
+    """Before an exec, which would take them with it: hand the records a full
+    disk kept waiting to the process that waits for this one, or, with none,
+    say how many are lost."""
+    global _heir
+    flush()
+    if _heir is None or not isinstance(_where, Lines):
+        missing(path)
+        return
+    fd, _heir = _heir, None
+    left = b"".join(_where.take())
+    with contextlib.suppress(OSError):
+        while left:
+            left = left[os.write(fd, left):]
+    with contextlib.suppress(OSError):
+        os.close(fd)
+
+
+def inherit(fd: int, rest: bytes) -> tuple[bytes, bool]:
+    """Take the records another process left on the non-blocking `fd`
+    (`leave`), whole lines, for this one to write; `rest` is the part of a line
+    read before. Returns what is left of one, and whether more may have come:
+    not its end only, since a process that outlives the one that left them may
+    hold the pipe open."""
+    try:
+        data = os.read(fd, 65536)
+    except BlockingIOError:
+        return rest, False
+    if not data:
+        return rest, False
+    *rows, rest = (rest + data).split(b"\n")
+    if isinstance(_where, Lines):
+        for row in rows:
+            _where.write(row.decode("utf-8", "replace") + "\n")
+        _where.flush()
+    return rest, True
+
+
 def finish() -> tuple[int, OSError | None]:
     """A last try at what waits; how many of this process's records were never
     written, and why the last of them wasn't."""
