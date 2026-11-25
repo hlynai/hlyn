@@ -515,8 +515,8 @@ Exit codes of `hlyn run`, `hlyn claude` and `hlyn opencode`:
 | Code | Means |
 |---|---|
 | the command's own | It ran to its end (128 + the signal when one ended it) |
-| 1 | The command could not be started (or it exited with 1) |
-| 2 | The policy or the flags are wrong, or this machine can't enforce them |
+| 1 | The command could not be started, or this machine can't enforce the policy (or the command exited with 1) |
+| 2 | The policy or the flags are wrong |
 | 124 | hlyn stopped the command: its record could not be written (`--log-full`) |
 | 125 | The command exited with 0, but its record is not whole: records missing, or not sealed |
 

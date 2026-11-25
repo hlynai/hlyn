@@ -94,17 +94,20 @@ def lines(log: str) -> list[dict[str, object]]:
         data = fh.read()
     whole = []
     cut: list[bytes] = []
-    for part in data.split(b"\n"):
-        if not part.strip():
-            continue
+    *ended, last = data.split(b"\n")
+    for part in filter(None, ended):
         try:
             whole.append(json.loads(part))
         except ValueError:
             cut.append(part)
-            print("not a record:", part[:200])
+    if last:  # its newline had no room: cut, even if all the rest is there
+        cut.append(last)
+    for part in cut:
+        print("not a record:", part[:200])
     print(f"log: {len(data)} bytes, {len(whole)} records, {len(cut)} cut short")
     for part in cut:
-        assert part.startswith(b'{"t') and part.count(b'{"t') == 1, "a cut record swallowed another"
+        start = b'{"t": '  # cut anywhere, even inside this
+        assert part[:6] == start[:len(part)] and part.count(start) <= 1, "a cut record swallowed another"
     return whole
 
 

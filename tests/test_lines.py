@@ -184,3 +184,16 @@ def test_a_seal_after_a_cut_line_is_a_line_of_its_own_and_stands(tmp_path, log):
     print(read(log), found)
     assert found["state"] == "sealed" and found["seals"] == 1
     assert read(log).startswith(b'{"kind": "deny"}\n{"kind": "de\n{"t"')
+
+
+def test_a_line_with_room_for_all_but_its_newline_is_written_again(log, monkeypatch):
+    """Twice in the log rather than not at all: until the newline is there,
+    another process's line could still land on this one."""
+    real = os.write
+    monkeypatch.setattr(lines.os, "write", lambda fd, data: real(fd, data[:-1]))
+    with pytest.raises(OSError, match="No space left"):
+        lines.put(log, b"whole\n")
+    monkeypatch.undo()
+    lines.put(log, b"whole\n")
+    print(read(log))
+    assert read(log) == b"whole\nwhole\n"
