@@ -950,13 +950,21 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if adopting is None:
                 tree.reap(pid)
             done, found, used = os.wait4(pid, os.WNOHANG | os.WUNTRACED)
-            if done and os.WIFSTOPPED(found):
+            while done and os.WIFSTOPPED(found):
                 # The command was stopped (Ctrl-Z) and its gate with it: stop
-                # too, so the shell sees the job stop, then wake the gate,
-                # which hands the command back its terminal.
+                # too, so the shell sees the job stop.
                 os.kill(os.getpid(), signal.SIGSTOP)
-                os.kill(pid, signal.SIGCONT)
-            elif done:
+                # Resumed. A shell continues the whole job, the gate in it,
+                # which hands the command back its terminal and wakes it. Wake
+                # the gate only if nothing did (a SIGCONT to this process
+                # alone): sent anyway, it woke a command that had stopped again
+                # meanwhile, and the shell never saw that stop (HL-87).
+                done, found, used = os.wait4(pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+                if not done:
+                    os.kill(pid, signal.SIGCONT)
+            if done and os.WIFCONTINUED(found):
+                done = 0
+            if done:
                 reaped = True
                 status = found
                 if spent is not None:
