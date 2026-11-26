@@ -112,3 +112,11 @@ def test_a_named_test_skipped_here_is_not_expected_to_fail(tree):
         fh.write("\nimport pytest\n\n@pytest.mark.skip('another system')\ndef test_elsewhere():\n    pass\n")
     got = one(tree, "n * 2", "n * 3", ["test_double", "test_elsewhere"])
     assert (got.verdict, got.failed) == ("caught", ["test_double"])
+
+
+def test_a_plant_whose_tests_all_skip_here_is_not_called_caught(tree):
+    """Nothing that ran could catch it: "elsewhere", never "caught"."""
+    with open(os.path.join(tree, "tests", "test_tiny.py"), "a") as fh:
+        fh.write("\nimport pytest\n\n@pytest.mark.skip('another system')\ndef test_elsewhere():\n    pass\n")
+    got = one(tree, "n // 2", "n // 3", ["test_elsewhere"])
+    assert got.verdict == "elsewhere"

@@ -117,6 +117,8 @@ def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: 
             return Result(name, "broken", failed, f"named tests that don't exist: {unknown}")
         # A named test skipped here (another system's) is not expected to fail here.
         expect = sorted(test for test in edit.get("expect", []) if test in ran)
+        if not expect and edit.get("expect"):  # every named test skipped here: nothing could catch it
+            return Result(name, "elsewhere", failed, "its tests were all skipped here")
         if sorted(failed) == expect:
             return Result(name, "caught", failed)
         return Result(name, "missed", failed, f"expected to fail: {expect}")
