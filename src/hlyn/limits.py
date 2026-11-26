@@ -137,6 +137,7 @@ class Limits:
 
     log_full: str = "stop"  # or "continue": go on while the record can't be written
     keep_running: bool = False  # leave what the command started running when it ends (T36)
+    file_size: int | None = None  # bytes: no file the command writes grows past it (RLIMIT_FSIZE)
 
     @property
     def unrecorded(self) -> bool:
@@ -148,8 +149,23 @@ class Limits:
 
         log_full = "continue" if self.unrecorded else f"stop after {full.LIMIT:.0f}s"
         left = "kept running" if self.keep_running else "ended when the command ends"
-        return [{"limit": "log-full", "value": log_full, "by": "watched by hlyn"},
+        rows = [{"limit": "log-full", "value": log_full, "by": "watched by hlyn"},
                 {"limit": "leftovers", "value": left, "by": "hlyn"}]
+        if self.file_size is not None:
+            rows.append({"limit": "file-size", "value": said(self.file_size), "by": "kernel (RLIMIT_FSIZE)"})
+        return rows
+
+    def apply(self) -> None:
+        """In the command's own process, before exec: the limits the kernel
+        keeps for it. SIGXFSZ is ignored on purpose (not left to whatever the
+        launching program did): a write past --file-size then fails with
+        EFBIG, which the agent can report, instead of killing it."""
+        import resource
+        import signal
+
+        if self.file_size is not None:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (self.file_size, self.file_size))
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 
 
 DEFAULT = Limits()  # what a run gets with no limit flag
@@ -160,6 +176,8 @@ def flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--log-full", choices=("stop", "continue"), default="stop",
                    help="when the record can't be written for 5 seconds (a full disk): stop the "
                         "command (the default), or continue without those records, counting them")
+    p.add_argument("--file-size", metavar="SIZE",
+                   help="no file the command writes may grow past SIZE (64MB): a write past it fails")
     p.add_argument("--keep-running", action="store_true",
                    help="leave running what the command started and left behind (they stay confined); "
                         "by default hlyn ends them when the command ends")
@@ -167,4 +185,18 @@ def flags(p: argparse.ArgumentParser) -> None:
 
 def read(args: argparse.Namespace) -> Limits:
     """The limits the parsed flags give."""
-    return Limits(log_full=args.log_full, keep_running=args.keep_running)
+    from .error import Invalid
+
+    try:
+        file_size = None if args.file_size is None else size("--file-size", args.file_size)
+    except ValueError as exc:
+        raise Invalid(str(exc)) from None
+    return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size)
+
+
+def said(value: int) -> str:
+    """A number of bytes as people write it: the largest unit it is whole in."""
+    for unit in ("GB", "MB", "KB"):
+        if value % SIZES[unit.lower()] == 0:
+            return f"{value // SIZES[unit.lower()]}{unit}"
+    return f"{value} bytes"

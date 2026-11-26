@@ -647,7 +647,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         book.silent = quiet
         book.blocked = blocked
         failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full, spent,
-                               keeping=chosen.keep_running)
+                               chosen=chosen)
         finished = True
     finally:
         # Before anything is written: a report drawn on the command's screen
@@ -759,7 +759,7 @@ def _own(grants: Policy) -> Policy:
 
 def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
           own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None,
-          full: Any = None, spent: Any = None, keeping: bool = False) -> tuple[bool, int]:
+          full: Any = None, spent: Any = None, chosen: limits.Limits = limits.DEFAULT) -> tuple[bool, int]:
     """Fork, seal and start the command, then listen until it exits, sealing
     the record as it goes (`ticker`, a `seal.Every`) and stopping the command
     if it can't be written (`full`, a `full.Full`). What it used goes to
@@ -861,7 +861,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             read = grants.read if isinstance(grants.read, tuple) else ()  # True: no canary was made
             grants = grants.with_(read=(*read, made.path))
     try:
-        if not keeping:
+        if not chosen.keep_running:
             _tellable(adopting, marked, grants, ear.tag, way)
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
         left, leave = os.pipe()  # the same
@@ -881,6 +881,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                     if own and sys.platform == "linux":
                         procns.contain()  # the command's own /proc, or its own pid's (`_own`)
                     mine = _own(grants) if own else grants
+                    chosen.apply()  # in the command's process, after the namespace's pid 1 is made
                     if way is None:
                         jail._spawn(cmd, mine, where, ear.tag, keep=keep)
                     else:
@@ -1022,7 +1023,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             # what the command left running: ended (SIGTERM, a grace, then the
             # stop), or with --keep-running left and named (T36).
             before = _left(adopting, helpers, marked, grants, ear.tag, way)
-            book.leftovers = {**before, "kept": True} if keeping else {
+            book.leftovers = {**before, "kept": True} if chosen.keep_running else {
                 **before, **_ended(ending(tree.end))}
         if estate:
             book.unlogged += 1  # its process died in the middle of handing it over
