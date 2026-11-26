@@ -35,6 +35,7 @@ import os
 import re
 import secrets
 import select
+import signal
 import subprocess
 import time
 from collections.abc import Mapping
@@ -144,6 +145,14 @@ def parse(line: str, tag: str) -> Denial | None:
     )
 
 
+# `log stream` would outlive a hlyn killed with -9: started in a session of its
+# own, it gets no signal, and nothing it filters for comes after, so it never
+# writes to the closed pipe either (HL-86). So a shell starts it and waits on
+# a pipe only hlyn writes to: when hlyn is gone, by any means, the pipe reads
+# end-of-file and the shell ends the stream. The shell lets go of the stream's
+# output, so hlyn still sees end-of-file when the stream itself exits.
+LIFELINE = 'exec 3<&0 0</dev/null; "$0" "$@" & stream=$!; exec >&-; read -r _ <&3; kill "$stream" 2>/dev/null'
+
 class Listener:
     """Streams Seatbelt's reports for one tagged run."""
 
@@ -178,10 +187,11 @@ class Listener:
             # In a session of its own: Ctrl-C and Ctrl-Z at a terminal go to
             # the whole foreground job, and would otherwise end or stop the
             # stream along with the command, losing the report of what it was
-            # refused (tests/test_terminal.py). It is ended by `finish`.
-            self._stream = subprocess.Popen(  # noqa: S603 - fixed program, fixed arguments
-                [LOG, "stream", "--style", "ndjson", "--predicate", predicate],
-                stdin=subprocess.DEVNULL,
+            # refused (tests/test_terminal.py). It is ended by `finish`, or,
+            # when hlyn dies without it (kill -9), by its lifeline (HL-86).
+            self._stream = subprocess.Popen(  # noqa: S603 - fixed programs, fixed arguments
+                ["/bin/sh", "-c", LIFELINE, LOG, "stream", "--style", "ndjson", "--predicate", predicate],
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
@@ -328,12 +338,13 @@ class Listener:
         if stream is None:
             return
         with contextlib.suppress(OSError):
-            stream.kill()
+            os.killpg(stream.pid, signal.SIGKILL)  # the lifeline and the stream: a group of their own
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             stream.wait(timeout=2)
-        if stream.stdout is not None:
-            with contextlib.suppress(OSError):
-                stream.stdout.close()
+        for end in (stream.stdin, stream.stdout):
+            if end is not None:
+                with contextlib.suppress(OSError):
+                    end.close()
 
     def close(self) -> None:
         self._kill()

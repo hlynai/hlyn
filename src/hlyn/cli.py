@@ -850,6 +850,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     else:
         from . import canary
 
+        for said in canary.sweep():  # what runs killed outright left (T26)
+            if not getattr(book, "silent", False):
+                print(f"hlyn: {said}.", file=sys.stderr)
         # Made with --keep-running too: what is kept is named.
         made = canary.Canary.make(grants.reads(), grants.writes())
         adopting = made if isinstance(made, str) else "macOS: told by the canary"  # not a subreaper

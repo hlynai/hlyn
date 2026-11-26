@@ -89,8 +89,8 @@ def test_the_run_is_told_by_its_canary_in_a_folder_no_grant_covers(tmp_path, fla
     run.wait(30)
     print(f"members {members}; this unconfined test a member: {me}; after the run {folders() - before}")
     assert folder is not None and os.path.dirname(folder) == place
-    assert members == ["sleep"], "the command is the run's, hlyn's own listener (log) is not"
-    assert sorted(kids.values()) == ["log", "sleep"]
+    assert members == ["sleep"], "the command is the run's, hlyn's own listener (log, under sh) is not"
+    assert sorted(kids.values()) == ["sh", "sleep"]  # sh: the listener's lifeline (HL-86)
     assert me is False, "an unconfined process is not"
     assert folders() - before == set(), "removed when the run ends"
 

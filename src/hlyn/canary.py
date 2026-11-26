@@ -126,6 +126,63 @@ def send(pid: int, was: Ident, number: int, api: ctypes.CDLL | None = None) -> b
     return True
 
 
+OWNER = "owner"  # in each run's folder: the pid, uid, start and unique id of the hlyn that made it
+STALE = 24 * 3600  # a folder with no owner file (an older hlyn's) is swept once this old
+
+
+def _owner(folder: str) -> tuple[int, Ident] | None:
+    try:
+        with open(os.path.join(folder, OWNER)) as fh:
+            pid, uid, start, unique = (int(word) for word in fh.read().split())
+    except (OSError, ValueError):
+        return None
+    return pid, Ident(uid, start, unique, "")
+
+
+def sweep(api: ctypes.CDLL | None = None) -> list[str]:
+    """Before a run: what runs killed outright left (kill -9 mid-stop leaves
+    their programs frozen), found by their folders whose hlyn is gone. Each
+    program its canary still tells is killed, then the folder is removed.
+    What was done, as one row (none when nothing was left); never raises."""
+    lib = api or _api()
+    done: list[str] = []  # the programs ended
+    runs = 0
+    for name in PLACES:
+        base = _place(name)
+        try:
+            folders = [os.path.join(base, entry) for entry in os.listdir(base)]
+        except OSError:
+            continue
+        for folder in folders:
+            owner = _owner(folder)
+            if owner is not None and same(owner[0], owner[1], lib):
+                continue  # its run is still going
+            left = Canary(folder)
+            told = []
+            with contextlib.suppress(OSError):
+                left.inodes = (os.stat(left.path).st_ino, os.stat(left.twin).st_ino)
+                for pid in pids(lib):
+                    who = ident(pid, lib)
+                    mine = who is not None and who.uid == os.getuid() and pid != os.getpid()
+                    if mine and who is not None and left.member(pid, lib):
+                        told.append((pid, who))
+            if owner is None and told:
+                with contextlib.suppress(OSError):
+                    if time.time() - os.stat(folder).st_mtime < STALE:
+                        continue  # an older hlyn's (no owner file), whose run may still be going
+            ended = [f"{who.name} (pid {pid})" for pid, who in told if send(pid, who, 9, lib)]
+            left.remove()
+            runs += 1
+            done.extend(ended)
+    if not runs:
+        return []
+    said = f"cleaned up after {runs} run{'s' if runs != 1 else ''} killed outright"
+    if done:
+        programs = f"{len(done)} program{'s' if len(done) != 1 else ''}"
+        said += f", ending {programs} left frozen: {', '.join(done[:5])}"
+    return [said]
+
+
 class Canary:
     """One run's canary and twin, in a folder no grant covers."""
 
@@ -204,6 +261,10 @@ class Canary:
             for path in (made.path, made.twin):
                 os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             made.inodes = (os.stat(made.path).st_ino, os.stat(made.twin).st_ino)
+            me = ident(os.getpid())
+            if me is not None:  # who made it, for `sweep` once that one is gone
+                with open(os.path.join(folder, OWNER), "x") as fh:
+                    fh.write(f"{os.getpid()} {me.uid} {me.start} {me.unique}\n")
             return made
         return "no folder outside the run's grants for its canary: " + "; ".join(passed)
 
