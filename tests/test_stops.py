@@ -107,7 +107,7 @@ class World:
         self.sent: list[tuple[int, int]] = []
         self.add(999, member=False)  # not the run's: never signalled
 
-    def add(self, pid: int, member: bool = True, unseen: int = 0) -> None:
+    def add(self, pid: int, *, member: bool = True, unseen: int = 0) -> None:
         self.procs[pid] = [f"who-{pid}", "run", member, unseen]
 
     def live(self) -> list[int]:

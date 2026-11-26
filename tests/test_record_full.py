@@ -659,6 +659,10 @@ def test_the_finder_of_a_leaderless_process_sees_one_that_lives():
 
 @pytest.mark.parametrize("way", ["plain", pytest.param("namespace", marks=PROC)])
 def test_a_process_whose_first_thread_has_exited_is_ended(tmp_path, way):
+    """It reads as a zombie, and must still be ended. In the run's namespace
+    this shows the outcome only: the kernel ends every process of a pid
+    namespace when its pid 1 exits, so the stop is not what is tested there
+    (removing its check for live threads fails `plain` alone, FINDINGS)."""
     name = f"hl-left-{os.getpid() % 100000}"
     if way == "namespace":
         from hlyn import procns

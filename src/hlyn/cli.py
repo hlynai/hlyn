@@ -899,7 +899,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                                  marked.named)
             if adopting is not None:
                 return tree.Ended(why=adopting)
-            return tree.stop(lambda _found_one: tree.members(os.getpid(), helpers), tree.send, tree.named)
+            return tree.stop(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send,
+                             tree.named)
         for fd in told:
             if fd is not None:
                 os.close(fd)

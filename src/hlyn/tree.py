@@ -131,11 +131,14 @@ class Helpers:
         return parent in self.outer and len(inner) > 1 and inner[-1] == "1"
 
 
-def members(root: int, helpers: Helpers) -> list[tuple[int, int]]:
+def members(root: int, helpers: Helpers,
+            found_one: Callable[[int, int], object] | None = None) -> list[tuple[int, int]]:
     """The run's live processes under `root` (pid, start time): its
     descendants, through hlyn's helpers but not counting them, and none that
     has already exited. Not a frozen picture: one that forks meanwhile may
-    be missed, which the stop procedure's repeated scans are for (§5)."""
+    be missed, which the stop procedure's repeated scans are for (§5).
+    `found_one` is called on each as it is found, before its children are
+    read: frozen then, it can fork no more while the walk goes on."""
     found: list[tuple[int, int]] = []
     seen: set[tuple[int, int]] = set()
     todo: list[tuple[int, tuple[int, int] | None]] = [(kid, None) for kid in children(root)]
@@ -147,6 +150,8 @@ def members(root: int, helpers: Helpers) -> list[tuple[int, int]]:
         seen.add((pid, got[2]))
         if (got[1] not in ("Z", "X") or _threads(pid)) and not helpers.mine(pid, got[2], parent):
             found.append((pid, got[2]))
+            if found_one is not None:
+                found_one(pid, got[2])
         todo.extend((kid, (pid, got[2])) for kid in children(pid))
     return found
 

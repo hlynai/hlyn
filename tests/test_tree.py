@@ -334,3 +334,37 @@ def test_a_signal_goes_only_to_the_process_it_was_meant_for():
     finally:
         if sleeper.poll() is None:
             sleeper.kill()
+
+
+@LINUX
+def test_each_process_is_told_before_its_children_are_read(monkeypatch):
+    """`tree.stop` freezes a process the moment the walk finds it, so it can
+    fork no more while the walk reads its children."""
+    family = subprocess.Popen([sys.executable, "-c", textwrap.dedent("""
+        import os, time
+        if os.fork() == 0:
+            os.fork()
+        print("ready", flush=True)
+        time.sleep(30)
+    """)], stdout=subprocess.PIPE, text=True)
+    try:
+        for _ in range(3):
+            family.stdout.readline()
+        steps: list[str] = []
+        read = tree.children
+
+        def children(pid):
+            steps.append(f"children {pid}")
+            return read(pid)
+
+        monkeypatch.setattr(tree, "children", children)
+        found = tree.members(family.pid, tree.Helpers(), lambda pid, start: steps.append(f"told {pid}"))
+        print(steps)
+        assert len(found) == 2
+        for pid, _ in found:
+            assert steps.index(f"told {pid}") < steps.index(f"children {pid}")
+    finally:
+        for pid in [family.pid, *(p for p, _ in tree.members(family.pid, tree.Helpers()))]:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        family.wait(5)
