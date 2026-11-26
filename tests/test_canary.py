@@ -97,12 +97,31 @@ def test_the_run_is_told_by_its_canary_in_a_folder_no_grant_covers(tmp_path, fla
 
 @MAC
 def test_a_run_whose_grants_leave_no_folder_says_so(tmp_path):
-    log, run = hlyn(tmp_path, "--read", "/", command=("/bin/echo", "ran"))
+    """With --keep-running it runs, and the count says why it can't be made."""
+    log, run = hlyn(tmp_path, "--keep-running", "--read", "/", command=("/bin/echo", "ran"))
     run.wait(30)
     left = usage(log)["left_running"]
     print(left)
     assert left["off"].startswith("no folder outside the run's grants for its canary: "
                                                    "~/Library/Caches/hlyn/runs (under /)")
+
+
+@MAC
+def test_a_run_whose_leftovers_cant_be_told_apart_is_refused_before_it_starts(tmp_path):
+    """By default what the command leaves is ended, which needs the canary:
+    with no folder for it, the run is refused before the command starts, and
+    the refusal names --keep-running (T36)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    marker = work / "ran"
+    _, run = hlyn(tmp_path, "--read", "/", "--write", str(work), command=("/usr/bin/touch", str(marker)))
+    _, err = run.communicate(timeout=30)
+    print(f"exit {run.returncode}; {err}")
+    assert run.returncode == 2 and not marker.exists()
+    rows = err.rstrip().split("\n")
+    assert rows[0] == "hlyn: can't tell this run's programs from your others, to end what it leaves."
+    assert rows[1].startswith("      Why: no folder outside the run's grants for its canary")
+    assert rows[-1] == "      Or run with --keep-running to leave them running"
 
 
 class Real:
@@ -203,7 +222,8 @@ def test_a_probe_that_has_exited_is_not_taken_as_an_answer():
     try:
         said = made.selftest("(version 1)(this is not a profile)", api=Late())
         print(repr(said))
-        assert said is not None and said.startswith("a process given the run's profile exited: ")
+        # Never asked: it exits before it is /bin/sleep (canary.selftest waits for that).
+        assert said is not None and said.startswith("a process given the run's profile didn't start: ")
     finally:
         made.remove()
 
@@ -267,18 +287,36 @@ def leftover(path, within=5.0):
 def test_a_detached_program_is_counted_as_left_running_one_of_all(tmp_path):
     out = tmp_path / "work"
     out.mkdir()
-    log, run = hlyn(tmp_path, "--write", str(out), command=leaves(out, "0"))
+    log, run = hlyn(tmp_path, "--keep-running", "--write", str(out), command=leaves(out, "0"))
     run.wait(30)
     left = leftover(out / "pid")
     try:
         everyone = len(canary.pids())
         got = usage(log)["left_running"]
         print(f"the program {left}, alive {canary.ident(left)}; {everyone} processes on the machine; {got}")
-        assert got["value"] == 1 and got["names"] == ["Python"]
+        assert got["value"] == 1 and got["names"] == ["Python"] and got["kept"] is True
+        assert canary.ident(left) is not None, "kept running"
         assert got["method"] == ("this user's processes that may read the run's canary and not its twin "
                                  "(sandbox_check)")
     finally:
         os.kill(left, 9)
+
+
+@MAC
+def test_by_default_a_detached_program_is_ended_when_the_command_ends(tmp_path):
+    """The twin of the --keep-running count: the same program, asked to go
+    (SIGTERM) when the command ends; the record says one was left and ended."""
+    out = tmp_path / "work"
+    out.mkdir()
+    log, run = hlyn(tmp_path, "--write", str(out), command=leaves(out, "0"))
+    run.wait(30)
+    left = leftover(out / "pid")
+    gone = canary.ident(left) is None
+    if not gone:
+        os.kill(left, 9)
+    got = usage(log)["left_running"]
+    print(f"the program {left} gone: {gone}; {got}")
+    assert gone and got["value"] == 1 and got["ended"] == 1 and "kept" not in got
 
 
 @MAC
@@ -298,7 +336,7 @@ def test_a_twin_removed_while_the_run_lasts_tells_nothing(tmp_path):
     out = tmp_path / "work"
     out.mkdir()
     before = folders()
-    log, run = hlyn(tmp_path, "--write", str(out), command=leaves(out, "1.5"))
+    log, run = hlyn(tmp_path, "--keep-running", "--write", str(out), command=leaves(out, "1.5"))
     new = appears(before)
     left = leftover(out / "pid")
     for folder in new:
@@ -308,7 +346,8 @@ def test_a_twin_removed_while_the_run_lasts_tells_nothing(tmp_path):
         got = usage(log)["left_running"]
         alive = canary.ident(left)
         print(f"twin removed in {new}; {got}; the program {left} still {alive}")
-        assert got == {"off": "can't tell the run's processes: its canary files were changed or removed"}
+        assert got == {"off": "can't tell the run's processes: its canary files were changed or removed",
+                       "kept": True}
         assert alive is not None
     finally:
         os.kill(left, 9)
@@ -346,7 +385,7 @@ def test_a_process_that_has_exited_is_not_counted(tmp_path):
     zombie = "        if os.fork() == 0:\n            os._exit(0)\n"
     keeps = LEAVES.replace("        open(sys.argv[1]", zombie + "        open(sys.argv[1]")
     command = (sys.executable, "-c", keeps, str(out / "pid"), "0")
-    log, run = hlyn(tmp_path, "--write", str(out), command=command)
+    log, run = hlyn(tmp_path, "--keep-running", "--write", str(out), command=command)
     run.wait(30)
     left = leftover(out / "pid")
     try:

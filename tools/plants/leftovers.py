@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Plants for ending what the command leaves (HL-17.14). Run:
+python3 tools/plant.py tools/plants/leftovers.py"""
+
+ARGS = ["tests/test_leftovers.py", "tests/test_cli.py", "tests/test_canary.py", "tests/test_report_run.py",
+        "-k", "daemon or keep_running or detached or background_child or cant_be_told or ended"]
+
+CLI, TREE, PROCNS = "src/hlyn/cli.py", "src/hlyn/tree.py", "src/hlyn/procns.py"
+ENDS = "        if not failed and not (full is not None and full.stopped is not None):\n"
+TERM = ("    asked: set[tuple[int, Hashable]] = "
+        "{(pid, who) for pid, who in found if signal_(pid, who, signal.SIGTERM)}\n")
+GRACE = "    deadline = time.monotonic() + grace\n"
+TELL = "        if not keeping:\n            _tellable(adopting, marked, grants, ear.tag, way)\n"
+LAST = "    _last()\n    os.write(out, struct.pack(\"i\", status))\n"
+
+SAVES = "test_a_daemon_left_running_is_asked_to_go_and_saves_its_work"
+DEAF = "test_a_daemon_that_ignores_being_asked_is_ended_anyway"
+KEPT = "test_keep_running_leaves_the_daemon_and_names_it"
+REFUSED_NS = "test_keep_running_in_the_agents_own_process_view_is_refused"
+CLI_DEFAULT = "test_by_default_a_detached_child_is_ended_with_the_command"
+CLI_KEPT = "test_a_detached_child_kept_running_outlives_the_command_and_stays_confined"
+MAC_DEFAULT = "test_by_default_a_detached_program_is_ended_when_the_command_ends"
+MAC_KEPT = "test_a_detached_program_is_counted_as_left_running_one_of_all"
+MAC_REFUSED = "test_a_run_whose_leftovers_cant_be_told_apart_is_refused_before_it_starts"
+BACKGROUND = "test_a_background_child_does_not_hold_the_run_open"
+
+
+def plant(name, file, old, new, *expect, on=None):
+    found = {"name": name, "file": file, "old": old, "new": new, "expect": list(expect)}
+    return {**found, "on": on} if on else found
+
+
+PLANTS = [
+    plant("never end leftovers", CLI, ENDS, "        if False:\n",
+          SAVES + "[launcher]", DEAF + "[launcher]", CLI_DEFAULT, MAC_DEFAULT, BACKGROUND, KEPT, MAC_KEPT),
+    plant("end them even with --keep-running", CLI,
+          "            book.leftovers = {**before, \"kept\": True} if keeping else {",
+          "            book.leftovers = {",
+          KEPT, CLI_KEPT, MAC_KEPT),
+    plant("no SIGTERM first", TREE, TERM, "    asked: set[tuple[int, Hashable]] = set()\n",
+          SAVES + "[launcher]"),
+    plant("no grace", TREE, GRACE, "    deadline = time.monotonic()\n",
+          SAVES + "[launcher]", DEAF + "[launcher]"),
+    plant("macOS: no check before the start", CLI, TELL, "", MAC_REFUSED, on="darwin"),
+    plant("namespace: no SIGTERM before pid 1 exits", PROCNS, LAST,
+          "    os.write(out, struct.pack(\"i\", status))\n",
+          SAVES + "[own process view]", DEAF + "[own process view]", on="linux"),
+    plant("namespace: --keep-running not refused", CLI, "        if procns.possible():  # its pid 1",
+          "        if False:  # its pid 1", REFUSED_NS, on="linux"),
+]

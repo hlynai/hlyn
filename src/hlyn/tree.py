@@ -192,6 +192,7 @@ class Ended:
     passes: int = 0
     left: list[str] = field(default_factory=list)  # survivors, by name (and why, where known)
     why: str = ""  # why the run's processes couldn't be told: nothing was ended by the scan
+    names: list[str] = field(default_factory=list)  # the first few ended, by name (`end`)
 
     @property
     def done(self) -> bool:
@@ -207,7 +208,8 @@ Send = Callable[[int, Any, int], bool]
 
 
 def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 20,
-         settle: float = 1.0, budget: float = 30.0, quiet_for: float = 0.3) -> Ended:
+         settle: float = 1.0, budget: float = 30.0, quiet_for: float = 0.3,
+         killed: set[tuple[int, Hashable]] | None = None) -> Ended:
     """End every process the run has (DESIGN-resource-limits.md §5): freeze
     each one `scan` finds, the moment it finds it, again and again until no
     scan finds a new one for `quiet_for` seconds and ten scans (a process can
@@ -218,7 +220,8 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
     while it is still that one (`signal_`). `scan` says why, as a string,
     when it can't tell the run's processes: then nothing is ended by it.
     Never longer than about `budget` seconds: past it, what is frozen is
-    killed and what still runs is listed, so a run can't hold hlyn forever."""
+    killed and what still runs is listed, so a run can't hold hlyn forever.
+    `killed`, if given, collects each process sent SIGKILL."""
     out = Ended()
     left: Sequence[tuple[int, Hashable]] = ()
     deadline = time.monotonic() + budget
@@ -248,6 +251,8 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
         for pid, who in frozen:
             if signal_(pid, who, signal.SIGKILL):
                 out.ended += 1
+                if killed is not None:
+                    killed.add((pid, who))
         end = time.monotonic() + settle
         left = []
         while time.monotonic() < end:  # the whole time: one empty scan can miss a chain
@@ -261,6 +266,35 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
         if not left or time.monotonic() >= deadline:
             break
     out.left = [named(pid) for pid, _ in left]
+    return out
+
+
+GRACE = 2.0  # seconds a leftover has to save its work after SIGTERM (T40)
+
+
+def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = GRACE) -> Ended:
+    """End what the command left running when it ended (T36): SIGTERM to
+    each, `grace` seconds to exit by itself (a daemon saving its work), then
+    the stop procedure for whatever is left, forks made meanwhile included.
+    `Ended.ended` counts every process that was sent a signal; `names` the
+    first few found, for the report."""
+    found = scan(lambda pid, who: None)
+    if isinstance(found, str):
+        return Ended(why=found)
+    if not found:
+        return Ended()
+    asked: set[tuple[int, Hashable]] = {(pid, who) for pid, who in found if signal_(pid, who, signal.SIGTERM)}
+    names = [named(pid) for pid, _ in list(found)[:5]]
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        left = scan(lambda pid, who: None)
+        if isinstance(left, str) or not left:
+            break
+        time.sleep(0.05)
+    killed: set[tuple[int, Hashable]] = set()
+    out = stop(scan, signal_, named, killed=killed)
+    out.ended = len(asked | killed)
+    out.names = names
     return out
 
 

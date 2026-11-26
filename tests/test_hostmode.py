@@ -369,7 +369,7 @@ def test_cli_explains_a_direct_connect_without_a_wrong_flag():
 ENTRIES = ["on", "run", "spawn", "cli"]
 
 
-def entry_argv(entry: str, body: str, net: list[str], prelude: str = "") -> list[str]:
+def entry_argv(entry: str, body: str, net: list[str], prelude: str = "", keep: bool = False) -> list[str]:
     """The command that runs `body` confined for `net` through one of the four
     entry points (5.8). `prelude` runs before hlyn is asked for anything, in
     the caller (`on`, `run`), which is where a library has to be imported
@@ -377,7 +377,8 @@ def entry_argv(entry: str, body: str, net: list[str], prelude: str = "") -> list
     new interpreter, so it imports its own."""
     if entry == "cli":
         hosts = [arg for host in net for arg in ("--net", host)]
-        return [*HLYN, "run", "--no-log", "--no-report", *hosts, "--", sys.executable, "-c", body]
+        kept = ["--keep-running"] if keep else []
+        return [*HLYN, "run", "--no-log", "--no-report", *kept, *hosts, "--", sys.executable, "-c", body]
     head = f"import sys\nsys.path.insert(0, {SRC!r})\n{prelude}\nimport hlyn\n"
     if entry == "on":
         code = head + f"got = hlyn.on(net={net!r}, log=False)\n" + body
@@ -388,11 +389,11 @@ def entry_argv(entry: str, body: str, net: list[str], prelude: str = "") -> list
     return [sys.executable, "-c", code]
 
 
-def start(entry: str, body: str, net: list[str], prelude: str = "") -> subprocess.Popen:
+def start(entry: str, body: str, net: list[str], prelude: str = "", keep: bool = False) -> subprocess.Popen:
     """Start the entry point on its own session, so a signal sent to the
     caller's group (or a refused one that isn't) can never reach pytest."""
     return subprocess.Popen(
-        entry_argv(entry, body, net, prelude), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        entry_argv(entry, body, net, prelude, keep), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, env=ENV, cwd="/tmp", start_new_session=True)
 
 
@@ -558,7 +559,10 @@ print("after, through the proxy:", proxied("https://evil.example.net/")[:60])
 print("after, straight to its port:", direct("127.0.0.1", port))
 print("after, direct elsewhere:", direct("1.1.1.1", 443))
 """
-    process = start(entry, body, [host])
+    # A killed gate reads to `hlyn run` as the command ending, and what is
+    # left (the agent) would be ended with it (HL-17.14): kept here, so its
+    # network can be tried after.
+    process = start(entry, body, [host], keep=which == "gate")
     lines = []
     for line in process.stdout:
         lines.append(line)
@@ -768,15 +772,19 @@ def _yama() -> int:
 
 
 @linux
-def test_a_program_left_running_keeps_its_network_after_the_command_exits(service, tmp_path):
-    """The command exits while a process it started still runs: the gate
-    hands the connection checks to a successor and exits with the command's
-    status, so `hlyn run` returns at once; the background process's listed
-    connection still works, and the successor exits after it."""
+@pytest.mark.parametrize("kept", [True, False], ids=["keep-running", "default"])
+def test_a_program_left_running_keeps_its_network_after_the_command_exits(service, tmp_path, kept):
+    """With --keep-running: the command exits while a process it started
+    still runs: the gate hands the connection checks to a successor and exits
+    with the command's status, so `hlyn run` returns at once; the background
+    process's listed connection still works, and the successor exits after it.
+    The twin, by default (T36): the background process is ended with the
+    command, so it never connects, and no gate is left either."""
     out = tmp_path / "background.txt"
     started = time.monotonic()
     done = subprocess.run(
-        [*HLYN, "run", "--no-log", "--no-report", "--net", f"localhost:{service.port}",
+        [*HLYN, "run", "--no-log", "--no-report", *(["--keep-running"] if kept else []),
+         "--net", f"localhost:{service.port}",
          "--write", str(tmp_path),
          "--", sys.executable, "-c", textwrap.dedent(f"""
             import os, socket, time
@@ -800,14 +808,21 @@ def test_a_program_left_running_keeps_its_network_after_the_command_exits(servic
     )
     took = time.monotonic() - started
     print(f"hlyn run returned {done.returncode} after {took:.2f} s", done.stderr[-500:])
-    assert done.returncode == 4 and took < 1.5, "hlyn run waited for the background process"
-    end = time.monotonic() + 15
+    if not kept:
+        time.sleep(2.5)  # past when it would have connected
+        print("background process wrote:", out.exists())
+        assert done.returncode == 4 and not out.exists()
+    else:
+        assert done.returncode == 4 and took < 1.5, "hlyn run waited for the background process"
+    end = time.monotonic() + (15 if kept else 0)
     while not out.exists() and time.monotonic() < end:
         time.sleep(0.1)
     time.sleep(0.2)
     got = out.read_text() if out.exists() else "(nothing written)"
     print("background process, after the command had exited:", got)
-    if _yama() >= 1:
+    if not kept:
+        assert got == "(nothing written)"
+    elif _yama() >= 1:
         # The successor gate is not the background program's ancestor, so under Yama
         # it can't read the program's memory and answers in reduced mode (design 5.3):
         # the address entry is unavailable and the connection fails closed. Measured

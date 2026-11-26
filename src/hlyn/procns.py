@@ -35,6 +35,7 @@ import resource
 import signal
 import struct
 import sys
+import time
 from typing import Any, NoReturn
 
 # Whether this process is the command, inside the namespace.
@@ -194,8 +195,27 @@ def _be_init(command: int, out: int) -> NoReturn:
         if info.si_signo != signal.SIGCHLD and info.si_code != _SI_KERNEL:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(command, info.si_signo)
+    _last()
     os.write(out, struct.pack("i", status))
     os._exit(0)
+
+
+def _last(grace: float = 2.0) -> None:
+    """The command has exited; what it left in the namespace ends when this
+    process does, killed by the kernel with no warning. First SIGTERM to
+    every one of them, and up to `grace` seconds to exit, so a daemon can
+    save its work (T40). Each is this process's child by then (an orphan
+    comes to pid 1), so they are waited for here."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(-1, signal.SIGTERM)  # in a pid namespace: every process in it but pid 1
+    end = time.monotonic() + grace
+    while time.monotonic() < end:
+        try:
+            got, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return  # none left
+        if not got:
+            time.sleep(0.02)
 
 
 def _wait(init: int, said: int) -> NoReturn:

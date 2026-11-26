@@ -32,12 +32,13 @@ pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal 
 # launcher's command line, which the gate and its successor inherit.
 LAUNCH = """
 import os, sys  # hlyn-tree-launch-7c1e
-from hlyn import cli
+from hlyn import cli, limits
 from hlyn.policy import Policy
 net = tuple(sys.argv[3].split(",")) if sys.argv[3] else ()
 sys.exit(cli._launch([sys.executable, "-c", sys.argv[1]],
                      Policy(write=(sys.argv[2],), net=net, log=sys.argv[2] + ".r.jsonl"),
-                     own=sys.argv[4] == "1", quiet=True))
+                     own=sys.argv[4] == "1", quiet=True,
+                     chosen=limits.Limits(keep_running=sys.argv[5] == "1")))
 """
 TOKEN = b"hlyn-tree-launch-7c1e"
 
@@ -61,7 +62,7 @@ sys.exit(int(sys.argv[3]))
 """
 
 
-def launch(tmp_path, code, *args, net="", own=False, env=None, patch=""):
+def launch(tmp_path, code, *args, net="", own=False, env=None, patch="", keep=False):
     """Run `code` (with `args`) under hlyn, the launcher first running
     `patch`; its exit code, the launcher's pid, the `usage` row, stderr, and
     the command's folder."""
@@ -69,8 +70,11 @@ def launch(tmp_path, code, *args, net="", own=False, env=None, patch=""):
     work.mkdir()
     command = f"import sys; sys.argv[1:] = {[str(work), *args]!r}\n" + code
     err = open(tmp_path / "err", "w+")  # noqa: SIM115 - read after: a leftover can't hold a pipe open
-    starts = LAUNCH.replace("from hlyn import cli\n", "from hlyn import cli\n" + patch)
-    run = subprocess.Popen([sys.executable, "-c", starts, command, str(work), net, "1" if own else "0"],
+    anchor = "from hlyn import cli, limits\n"
+    assert LAUNCH.count(anchor) == 1, "the patch would not be applied"  # it once wasn't, silently
+    starts = LAUNCH.replace(anchor, anchor + patch)
+    run = subprocess.Popen([sys.executable, "-c", starts, command, str(work), net, "1" if own else "0",
+                            "1" if keep else "0"],
                            env={**os.environ, "PYTHONPATH": SRC, **(env or {})},
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
     code = run.wait(60)
@@ -108,15 +112,33 @@ METHOD = "hlyn's descendants, its own processes left out, found in /proc (a subr
 @pytest.mark.parametrize("net", ["", "example.com"], ids=["plain", "hosts"])
 @pytest.mark.parametrize("exit_code", [0, 3])
 def test_a_detached_program_comes_to_hlyn_and_is_counted_as_left_running(tmp_path, net, exit_code):
-    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", str(exit_code), net=net)
+    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", str(exit_code), net=net, keep=True)
     left, parent = read(work / "pid"), read(work / "ppid")
     print(f"exit {code}, launcher {launcher}, the program {left} had parent {parent}; usage {usage}")
     try:
         assert code == exit_code, err
         assert parent == launcher
-        assert usage["left_running"] == {"value": 1, "names": ["python3"], "method": METHOD}
+        assert usage["left_running"] == {"value": 1, "names": ["python3"], "pids": [left], "method": METHOD,
+                                         "kept": True}
+        assert not gone(left, within=0.5), "kept running"
     finally:
         os.kill(left, signal.SIGKILL)
+
+
+@LINUX
+@pytest.mark.parametrize("net", ["", "example.com"], ids=["plain", "hosts"])
+def test_by_default_a_detached_program_is_ended_when_the_command_ends(tmp_path, net):
+    """The twin: the same program, asked to go (SIGTERM) when the command
+    ends; the record says one was left and ended, and the command's own exit
+    code is kept."""
+    code, _, usage, err, work = launch(tmp_path, LEAVES, "30", "3", net=net)
+    left = read(work / "pid")
+    ended = gone(left)
+    print(f"exit {code}; the program {left} gone: {ended}; usage {usage}")
+    if not ended:
+        os.kill(left, signal.SIGKILL)
+    assert code == 3, err
+    assert ended and usage["left_running"]["value"] == 1 and usage["left_running"]["ended"] == 1
 
 
 def test_without_hlyn_a_detached_program_goes_elsewhere(tmp_path):
@@ -138,7 +160,7 @@ def test_a_command_that_leaves_nothing_running_is_counted_so(tmp_path):
     code, _, usage, err, _ = launch(tmp_path, waits)
     print(f"exit {code}; usage {usage}")
     assert code == 0, err
-    assert usage["left_running"] == {"value": 0, "names": [], "method": METHOD}
+    assert usage["left_running"] == {"value": 0, "names": [], "pids": [], "method": METHOD, "ended": 0}
 
 
 @LINUX
@@ -147,7 +169,7 @@ def test_a_process_that_has_exited_is_not_counted_as_running(tmp_path):
     for (a zombie): one program is running, not two."""
     zombie = '        if os.fork() == 0:\n            os._exit(0)\n'
     keeps = LEAVES.replace('        open(out + "/pid", "w")', zombie + '        open(out + "/pid", "w")')
-    code, _, usage, err, work = launch(tmp_path, keeps, "30", "0")
+    code, _, usage, err, work = launch(tmp_path, keeps, "30", "0", keep=True)
     left = read(work / "pid")
     zombies = [kid for kid in tree.children(left) if (tree.stat(kid) or (0, ""))[1] == "Z"]
     print(f"exit {code}; the program {left} has zombie children {zombies}; usage {usage}")
@@ -161,7 +183,7 @@ def test_a_process_that_has_exited_is_not_counted_as_running(tmp_path):
 def test_the_gates_successor_is_not_counted(tmp_path):
     """With hosts, the gate leaves a successor to answer the program the command
     left: it is hlyn's (its command line is the launcher's), not counted."""
-    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", "0", net="example.com")
+    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", "0", net="example.com", keep=True)
     left = read(work / "pid")
     try:
         heirs = []
@@ -190,7 +212,7 @@ def test_an_adopted_program_that_exits_is_waited_for(tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     command = f"import sys; sys.argv[1:] = {[str(work), holds, '0']!r}\n" + code_
-    run = subprocess.Popen([sys.executable, "-c", LAUNCH, command, str(work), "", "0"],
+    run = subprocess.Popen([sys.executable, "-c", LAUNCH, command, str(work), "", "0", "0"],
                            env={**os.environ, "PYTHONPATH": SRC}, stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     left, parent = read(work / "pid"), read(work / "ppid")
@@ -213,14 +235,15 @@ def test_a_refused_subreaper_is_said_not_counted_as_none(tmp_path):
     os.kill(left, signal.SIGKILL)
     assert code == 0, err
     assert parent != launcher
-    assert usage["left_running"] == {"off": "refused for this test"}
+    refused = "refused for this test"
+    assert usage["left_running"] == {"off": refused, "ended": 0, "unended": refused}
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS's answer")
 def test_on_macos_what_was_left_running_is_counted_by_the_canary(tmp_path):
     """The same command as on Linux; macOS counts by the canary (`canary.py`,
     tests/test_canary.py has the rest)."""
-    code, _, usage, err, work = launch(tmp_path, LEAVES, "30", "0")
+    code, _, usage, err, work = launch(tmp_path, LEAVES, "30", "0", keep=True)
     print(f"exit {code}; usage {usage}")
     os.kill(read(work / "pid"), signal.SIGKILL)
     assert code == 0, err

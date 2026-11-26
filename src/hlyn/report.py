@@ -532,6 +532,7 @@ class Report:
         self.more = 0  # refusals not kept: every one past LIMIT distinct kinds, and the gate's dropped lines
         self.stopped = ""  # why hlyn stopped the command, if it did
         self.terminal: list[str] = []  # what was done to put the terminal back after (terminal.put_back)
+        self.leftovers: dict[str, Any] | None = None  # what the command left running, and what became of it
         self.unwritten = 0  # records of every writer that never reached the log file
         self.sealed: bool | None = None  # whether the log file was sealed at the end; None: no file
         self.waits: dict[str, float] = {}  # helper -> seconds its oldest log line has waited (`full.py`)
@@ -1012,6 +1013,7 @@ class Report:
             "unlogged": self.unlogged,
             "stopped": self.stopped or None,
             "terminal": self.terminal or None,
+            "leftovers": self.leftovers,
             "record": None if self.sealed is None else {"unwritten": self.unwritten, "sealed": self.sealed},
             "system": self.system,
             "removed_env": self.env,
@@ -1077,11 +1079,35 @@ class Report:
             out.append(self._removed())
         if items and self.why:
             out.append(f"hlyn: this list may be incomplete: {self.why}.")
+        out.extend(self._left())
         out.extend(self._screen())
         return "\n".join(out) + "\n" if out else ""
 
+    def _left(self) -> list[str]:
+        """Rows on what the command left running: ended, kept, or not ended."""
+        got = {} if self.silent else self.leftovers or {}
+        count, names = got.get("value") or 0, ", ".join(got.get("names") or [])
+        programs = f"{count} program{'s' if count != 1 else ''}"
+        rows = []
+        if got.get("kept") and count:
+            shown = got.get("pids") or []
+            pids = " ".join(str(pid) for pid in shown)
+            more = f" and {count - len(shown)} more" if count > len(shown) else ""
+            rows += [f"hlyn: kept running, still confined: {programs} ({names}{more}).",
+                     f"      Stop them with: kill {pids}"]
+        elif got.get("ended"):
+            rows += [f"hlyn: ended {programs} the command left running: {names}.",
+                     "      Keep them with --keep-running"]
+        if got.get("survivors"):
+            rows += [f"hlyn: couldn't end: {', '.join(got['survivors'])}."]
+        if got.get("unended"):
+            rows += [f"hlyn: couldn't end what the command left running: {got['unended']}."]
+        return rows
+
     def _screen(self) -> list[str]:
         """A row when hlyn couldn't be sure the terminal is as it was."""
+        if self.silent:
+            return []
         doubts = ("the terminal didn't", "the terminal could")
         unsure = [said for said in self.terminal if said.startswith(doubts)]
         if not unsure:
@@ -1133,7 +1159,9 @@ class Report:
             items = [e for e in items if not e.quiet]
         killed = code == -signal.SIGSYS
         if not items:
-            return self.text(code, cmd) if killed else "".join(row + "\n" for row in self._screen())
+            if killed:
+                return self.text(code, cmd)
+            return "".join(f"{row}\n" for row in [*self._left(), *self._screen()])
         stream = stream or sys.stderr
         paint, cols = Paint(stream), width(stream)
         count = len(items) + self.more
@@ -1186,7 +1214,7 @@ class Report:
             lines.append(paint(f"  every refusal: {tilde(log)}", "dim"))
         if items and self.why:
             lines.append(paint(f"  this list may be incomplete: {self.why}", "dim"))
-        return "\n".join([*lines, *self._screen()]) + "\n"
+        return "\n".join([*lines, *self._left(), *self._screen()]) + "\n"
 
     def _group(self, items: list[Entry]) -> list[Entry]:
         """Entries sharing one suggested flag, folded into a single line.

@@ -461,15 +461,29 @@ def test_killing_hlyn_stops_the_command_and_still_reports(tmp_path):
 def test_a_background_child_does_not_hold_the_run_open(tmp_path):
     # The command exits; something it started carries on. hlyn returns with
     # the command, not with the last process in the tree.
-    script = agent(tmp_path, """
+    # By default it is ended then (T36), and is gone when hlyn returns.
+    pid = tmp_path / "pid"
+    script = agent(tmp_path, f"""
         import subprocess
-        subprocess.Popen(["/bin/sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        child = subprocess.Popen(["/bin/sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        open({str(pid)!r}, "w").write(str(child.pid))
     """)
     began = time.monotonic()
-    done = hlyn("run", "--no-log", "--exec", "/bin/sleep", "--read", script, "--", sys.executable, script)
-    assert time.monotonic() - began < 15
+    done = hlyn("run", "--no-log", "--exec", "/bin/sleep", "--write", str(tmp_path), "--read", script, "--",
+                sys.executable, script)
+    took = time.monotonic() - began
+    left = int(pid.read_text())
+    try:
+        os.kill(left, 0)
+        alive = True
+        os.kill(left, signal.SIGKILL)
+    except ProcessLookupError:
+        alive = False
+    print(f"returned after {took:.1f} s; the child {left} alive after: {alive}")
+    assert took < 15
     assert done.returncode == 0, done.stderr
+    assert not alive
 
 
 # ---------------------------------------------------------------------------

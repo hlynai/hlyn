@@ -159,7 +159,7 @@ def test_log_full_is_read_on_every_command_that_starts_a_run(verb, given, unreco
     chosen = limits.read(args)
     print(verb[0], given, "->", chosen, chosen.rows())
     assert chosen.unrecorded is unrecorded
-    assert chosen.rows() == [{"limit": "log-full", "value": value, "by": "watched by hlyn"}]
+    assert chosen.rows()[0] == {"limit": "log-full", "value": value, "by": "watched by hlyn"}
 
 
 def test_log_full_refuses_anything_else_naming_the_flag(capsys):
@@ -174,3 +174,15 @@ def test_log_full_refuses_anything_else_naming_the_flag(capsys):
 def test_a_run_given_no_limit_gets_the_defaults():
     print(limits.DEFAULT, limits.DEFAULT.rows())
     assert limits.read(cli.build().parse_args(["run", "--", "true"])) == limits.DEFAULT
+
+
+@pytest.mark.parametrize("verb", [["run", "--", "true"], ["claude"], ["opencode"], ["show"]])
+@pytest.mark.parametrize(("given", "kept", "value"), [
+    ([], False, "ended when the command ends"), (["--keep-running"], True, "kept running")])
+def test_keep_running_is_read_on_every_command_that_starts_a_run(verb, given, kept, value):
+    """By default what the command leaves is ended (T36); --keep-running
+    leaves it, and the record's limits row says which."""
+    chosen = limits.read(cli.build().parse_args([verb[0], *given, *verb[1:]]))
+    print(verb[0], given, "->", chosen.rows()[1])
+    assert chosen.keep_running is kept
+    assert chosen.rows()[1] == {"limit": "leftovers", "value": value, "by": "hlyn"}

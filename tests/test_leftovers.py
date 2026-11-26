@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What the command leaves running is ended when it ends (HL-17.14, T36, T40).
+
+By default each program it left (detached, a daemon) is asked to go with
+SIGTERM, given 2 s to save its work, then ended by the stop procedure; with
+--keep-running it stays, confined, and the report names it. Routes: the
+launcher as a subreaper (Linux), the canary (macOS), and the agent's own
+process view, whose pid 1 asks them itself before it exits (Linux).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+from conftest import SRC, enforces
+
+pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
+
+# The command: a daemon of its own (setsid, a double fork) that says its pid,
+# and when asked to go (SIGTERM) writes "saved" first, or with "deaf" ignores
+# it; then the command exits.
+DAEMON = textwrap.dedent("""
+    import os, signal, sys, time
+    out, deaf = sys.argv[1], sys.argv[2] == "deaf"
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            def save(*_):
+                time.sleep(0.5)  # work that takes a moment
+                open(out + "/saved", "w").write("saved")
+                os._exit(0)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN if deaf else save)
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(null, fd)
+            open(out + "/pid", "w").write(str(os.getpid()))
+            time.sleep(60)
+            os._exit(0)
+        os._exit(0)
+    os.wait()
+    while not os.path.exists(out + "/pid"):
+        time.sleep(0.02)
+""")
+
+# The run in the agent's own process view, as `hlyn claude` makes it.
+OWN = ("import sys\nfrom hlyn import cli, limits\nfrom hlyn.policy import Policy\n"
+       "keep = sys.argv[1] == 'keep'\n"
+       "sys.exit(cli._launch([sys.executable, '-c', sys.argv[2], *sys.argv[3:]],\n"
+       "                     Policy(write=(sys.argv[3],), log=False), own=True,\n"
+       "                     chosen=limits.Limits(keep_running=keep)))\n")
+
+
+def env() -> dict[str, str]:
+    return {**os.environ, "PYTHONPATH": SRC}
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def run(tmp_path, how: str, *flags: str, own: bool = False) -> tuple[subprocess.CompletedProcess, int, float]:
+    out = tmp_path / "out"
+    out.mkdir()
+    if own:
+        keep = "keep" if "--keep-running" in flags else "end"
+        argv = [sys.executable, "-c", OWN, keep, DAEMON, str(out), how]
+    else:
+        argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", *flags, "--write", str(out), "--",
+                sys.executable, "-c", DAEMON, str(out), how]
+    began = time.monotonic()
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False, env=env())
+    took = time.monotonic() - began
+    pid = int((out / "pid").read_text()) if (out / "pid").exists() else -1
+    return done, pid, took
+
+
+def namespaced():
+    if sys.platform != "linux":
+        pytest.skip("the agent's own process view is Linux's")
+    from hlyn import procns
+
+    if not procns.possible():
+        pytest.skip("pid and user namespaces can't be made here")
+
+
+@pytest.mark.parametrize("route", ["launcher", "own process view"])
+def test_a_daemon_left_running_is_asked_to_go_and_saves_its_work(tmp_path, route):
+    """Asked with SIGTERM, it has time to save (0.5 s of its 2) and is gone."""
+    own = route == "own process view"
+    if own:
+        namespaced()
+    done, pid, took = run(tmp_path, "saves", own=own)
+    saved = (tmp_path / "out" / "saved").exists()
+    left = pid > 0 and alive(pid)
+    if left:
+        os.kill(pid, 9)
+    print(f"{route}: exit {done.returncode} after {took:.1f} s; the daemon {pid} saved {saved}, "
+          f"alive after {left}; said {done.stderr[-300:]!r}")
+    assert done.returncode == 0 and pid > 0
+    assert saved and not left
+
+
+@pytest.mark.parametrize("route", ["launcher", "own process view"])
+def test_a_daemon_that_ignores_being_asked_is_ended_anyway(tmp_path, route):
+    """It ignores SIGTERM: after the grace it is killed, never saving."""
+    own = route == "own process view"
+    if own:
+        namespaced()
+    done, pid, took = run(tmp_path, "deaf", own=own)
+    left = pid > 0 and alive(pid)
+    if left:
+        os.kill(pid, 9)
+    print(f"{route}: exit {done.returncode} after {took:.1f} s; the daemon {pid} alive after {left}")
+    assert done.returncode == 0 and pid > 0 and not left
+    assert not (tmp_path / "out" / "saved").exists()
+    assert took >= 2.0, "it had its grace first"
+
+
+def test_keep_running_leaves_the_daemon_and_names_it(tmp_path):
+    """The twin: with --keep-running it is never asked, stays running, and
+    the report gives its pid and how to stop it."""
+    done, pid, took = run(tmp_path, "saves", "--keep-running")
+    left = pid > 0 and alive(pid)
+    if left:
+        os.kill(pid, 9)
+    print(f"exit {done.returncode} after {took:.1f} s; the daemon {pid} alive after {left}; "
+          f"said {done.stderr!r}")
+    assert done.returncode == 0 and left
+    assert not (tmp_path / "out" / "saved").exists()
+    assert "hlyn: kept running, still confined: 1 program (" in done.stderr
+    assert f"      Stop them with: kill {pid}" in done.stderr
+
+
+def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
+    """Its pid 1 exits with the command and the kernel ends what is left: a
+    program can't be kept there. Refused before the command starts, naming
+    the flag (T40)."""
+    namespaced()
+    done, pid, _ = run(tmp_path, "saves", "--keep-running", own=True)
+    print(f"exit {done.returncode}; said {done.stderr!r}; the daemon {pid}")
+    assert done.returncode != 0 and pid == -1
+    assert "--keep-running can't keep programs in the agent's own process view" in done.stderr

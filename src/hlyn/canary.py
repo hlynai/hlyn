@@ -241,7 +241,11 @@ class Canary:
             return f"sandbox-exec would not start: {exc.strerror or exc}"
         try:
             end = time.monotonic() + 5
-            while lib.sandbox_check(probe.pid, None, _CHECK_NONE) != 1:  # not confined yet: still starting
+            # Asked only once it is /bin/sleep under the profile: before the
+            # exec it is sandbox-exec, which may read as confined while it
+            # fails on a bad profile (3 of 60 then said "isn't told", measured).
+            while not (lib.sandbox_check(probe.pid, None, _CHECK_NONE) == 1
+                       and (ident(probe.pid, lib) or Ident(0, 0, 0, "")).name == "sleep"):
                 if probe.poll() is not None or time.monotonic() > end:
                     err = probe.stderr.read().decode(errors="replace").strip() if probe.stderr else ""
                     return f"a process given the run's profile didn't start: {err[-200:] or probe.returncode}"

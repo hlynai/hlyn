@@ -136,6 +136,7 @@ class Limits:
     """The limits a run was given. Each is added with the code that enforces it."""
 
     log_full: str = "stop"  # or "continue": go on while the record can't be written
+    keep_running: bool = False  # leave what the command started running when it ends (T36)
 
     @property
     def unrecorded(self) -> bool:
@@ -146,7 +147,9 @@ class Limits:
         from . import full
 
         log_full = "continue" if self.unrecorded else f"stop after {full.LIMIT:.0f}s"
-        return [{"limit": "log-full", "value": log_full, "by": "watched by hlyn"}]
+        left = "kept running" if self.keep_running else "ended when the command ends"
+        return [{"limit": "log-full", "value": log_full, "by": "watched by hlyn"},
+                {"limit": "leftovers", "value": left, "by": "hlyn"}]
 
 
 DEFAULT = Limits()  # what a run gets with no limit flag
@@ -157,8 +160,11 @@ def flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--log-full", choices=("stop", "continue"), default="stop",
                    help="when the record can't be written for 5 seconds (a full disk): stop the "
                         "command (the default), or continue without those records, counting them")
+    p.add_argument("--keep-running", action="store_true",
+                   help="leave running what the command started and left behind (they stay confined); "
+                        "by default hlyn ends them when the command ends")
 
 
 def read(args: argparse.Namespace) -> Limits:
     """The limits the parsed flags give."""
-    return Limits(log_full=args.log_full)
+    return Limits(log_full=args.log_full, keep_running=args.keep_running)

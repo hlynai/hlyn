@@ -22,7 +22,7 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, NoReturn
 
 from . import __version__, agents, jail, limits, spec, terminal
@@ -606,6 +606,13 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     from . import report, usage
     from .full import STOPPED, Full
 
+    if own and chosen.keep_running and sys.platform == "linux":
+        from . import procns
+
+        if procns.possible():  # its pid 1 exits with the command, and the kernel ends the rest (T40)
+            raise Invalid("--keep-running can't keep programs in the agent's own process view: "
+                          "they end with it.\n      Run without --keep-running")
+
     # --no-report hides the list, but the log still gets every refusal heard
     # (finding 40); only with no log at all is there nothing to listen for.
     ear = _listener(quiet and plan.log is False)
@@ -639,7 +646,8 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         book = report.Report(plan)
         book.silent = quiet
         book.blocked = blocked
-        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full, spent)
+        failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full, spent,
+                               keeping=chosen.keep_running)
         finished = True
     finally:
         # Before anything is written: a report drawn on the command's screen
@@ -751,7 +759,7 @@ def _own(grants: Policy) -> Policy:
 
 def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
           own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None,
-          full: Any = None, spent: Any = None) -> tuple[bool, int]:
+          full: Any = None, spent: Any = None, keeping: bool = False) -> tuple[bool, int]:
     """Fork, seal and start the command, then listen until it exits, sealing
     the record as it goes (`ticker`, a `seal.Every`) and stopping the command
     if it can't be written (`full`, a `full.Full`). What it used goes to
@@ -840,18 +848,18 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     if sys.platform == "linux":
         adopting = tree.subreaper()
     else:
-        adopting = "not counted on macOS yet"
-        if spent is not None:
-            from . import canary
+        from . import canary
 
-            made = canary.Canary.make(grants.reads(), grants.writes())
-            if isinstance(made, str):
-                adopting = made
-            else:
-                marked = made
-                read = grants.read if isinstance(grants.read, tuple) else ()  # True: no canary was made
-                grants = grants.with_(read=(*read, made.path))
+        # Made with --keep-running too: what is kept is named.
+        made = canary.Canary.make(grants.reads(), grants.writes())
+        adopting = made if isinstance(made, str) else "macOS: told by the canary"  # not a subreaper
+        if not isinstance(made, str):
+            marked = made
+            read = grants.read if isinstance(grants.read, tuple) else ()  # True: no canary was made
+            grants = grants.with_(read=(*read, made.path))
     try:
+        if not keeping:
+            _tellable(adopting, marked, grants, ear.tag, way)
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
         left, leave = os.pipe()  # the same
         jail._flush()  # else the child writes what this process holds a second time
@@ -901,18 +909,18 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if way is not None or minded:
             helpers.add(pid)  # the gate, which stands before the command
 
-        def ending() -> tree.Ended:
-            """Stop every process of the run (`tree.stop`), told apart as `_left` counts them."""
+        def ending(how: Callable[..., tree.Ended] = tree.stop) -> tree.Ended:
+            """Stop every process of the run (`tree.stop`), or end what the
+            command left (`tree.end`), told apart as `_left` counts them."""
             if marked is not None:
                 from .core import mac
 
                 profile = mac.profile(grants, ear.tag, jail._port(way) if way is not None else None)
-                return tree.stop(lambda found_one: marked.members(profile, found_one=found_one), marked.send,
-                                 marked.named)
+                return how(lambda found_one: marked.members(profile, found_one=found_one), marked.send,
+                           marked.named)
             if adopting is not None:
                 return tree.Ended(why=adopting)
-            return tree.stop(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send,
-                             tree.named)
+            return how(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send, tree.named)
         for fd in told:
             if fd is not None:
                 os.close(fd)
@@ -1005,6 +1013,14 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if not more:
                 os.close(left)
                 left = -1
+        before = None
+        if not failed and not (full is not None and full.stopped is not None):
+            # hlyn stopping the run ends these too (`full.finish`). Otherwise,
+            # what the command left running: ended (SIGTERM, a grace, then the
+            # stop), or with --keep-running left and named (T36).
+            before = _left(adopting, helpers, marked, grants, ear.tag, way)
+            book.leftovers = {**before, "kept": True} if keeping else {
+                **before, **_ended(ending(tree.end))}
         if estate:
             book.unlogged += 1  # its process died in the middle of handing it over
         for denial in ear.finish():
@@ -1019,7 +1035,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             tree.reap(pid)
         if spent is not None:
             spent.failed = failed
-            spent.left = _left(adopting, helpers, marked, grants, ear.tag, way)
+            spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way)
         return failed, status
     finally:
         for fd in (r, left):
@@ -1037,6 +1053,35 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             signal.signal(sig, handler)
         for fd in (wake_r, wake_w):
             os.close(fd)
+
+
+def _tellable(adopting: str | None, marked: Any, grants: Policy, tag: str | None, way: Any) -> None:
+    """Before the command starts: refuse the run when what it leaves can't be
+    told apart from the user's other processes, and so can't be ended (macOS:
+    no folder for the canary, or its self-test failed). Linux tells them
+    apart as a subreaper; one refused is said at the end, as before."""
+    if sys.platform != "darwin":
+        return
+    why = adopting if marked is None else None
+    if marked is not None:
+        from .core import mac
+
+        why = marked.selftest(mac.profile(grants, tag, jail._port(way) if way is not None else None))
+        marked.tested.append(why)
+    if why:
+        raise Error(f"can't tell this run's programs from your others, to end what it leaves.\n"
+                    f"      Why: {why}.\n"
+                    f"      Or run with --keep-running to leave them running")
+
+
+def _ended(done: Any) -> dict[str, Any]:
+    """`tree.Ended` from ending the leftovers, for the record and the report."""
+    out: dict[str, Any] = {"ended": done.ended}
+    if done.left:
+        out["survivors"] = done.left
+    if done.why:
+        out["unended"] = done.why
+    return out
 
 
 def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
@@ -1060,13 +1105,14 @@ def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | Non
         if isinstance(told, str):
             return {"off": told}
         method = "this user's processes that may read the run's canary and not its twin (sandbox_check)"
-        return {"value": len(told), "names": [who.name for _, who in told[:5]], "method": method}
+        return {"value": len(told), "names": [who.name for _, who in told[:5]],
+                "pids": [pid for pid, _ in told[:5]], "method": method}
     if adopting is not None:
         return {"off": adopting}
     from . import tree
 
     found = tree.members(os.getpid(), helpers)
-    return {"value": len(found), "names": tree.names(found),
+    return {"value": len(found), "names": tree.names(found), "pids": [pid for pid, _ in found[:5]],
             "method": "hlyn's descendants, its own processes left out, found in /proc (a subreaper)"}
 
 

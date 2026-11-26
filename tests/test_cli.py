@@ -564,12 +564,11 @@ def test_a_command_that_cannot_start_gets_one_message_not_a_hint():
 
 
 @here
-def test_a_detached_child_outlives_the_command_and_stays_confined(tmp_path):
-    # By design (DESIGN-host-allowlisting.md 5.2, "Lifetimes"; README, Known
-    # limits): hlyn confines what the command starts but does not wait for it.
-    # The child waits for a file the test makes only after hlyn has returned,
-    # so there is no timing to get wrong, then tries a write inside its grant
-    # and one outside it.
+def test_a_detached_child_kept_running_outlives_the_command_and_stays_confined(tmp_path):
+    # With --keep-running (DESIGN-host-allowlisting.md 5.2, "Lifetimes"): hlyn
+    # confines what the command starts and leaves it running. The child waits
+    # for a file the test makes only after hlyn has returned, so there is no
+    # timing to get wrong, then tries a write inside its grant and one outside.
     out = tmp_path / "out"
     out.mkdir()
     outside = tmp_path / "outside.txt"
@@ -588,8 +587,8 @@ def test_a_detached_child_outlives_the_command_and_stays_confined(tmp_path):
         "except OSError as exc:\n    log.write('outside: refused ' + str(exc.errno))\n"
         "log.close()\n"
     )
-    done = hlyn("run", "--no-log", "--no-report", "--write", str(out), "--read", str(script), "--",
-                sys.executable, str(script), str(out), str(outside))
+    done = hlyn("run", "--no-log", "--no-report", "--keep-running", "--write", str(out), "--read",
+                str(script), "--", sys.executable, str(script), str(out), str(outside))
     assert done.returncode == 0
     assert not (out / "late.txt").exists(), "the child had not even started waiting"
     (out / "go").write_text("now")
@@ -603,3 +602,40 @@ def test_a_detached_child_outlives_the_command_and_stays_confined(tmp_path):
     print("the detached child said:", said)
     assert said is not None and said.startswith("outside: refused"), said
     assert not outside.exists(), "the detached child wrote outside its grant"
+
+
+@here
+def test_by_default_a_detached_child_is_ended_with_the_command(tmp_path):
+    """The twin (T36): the same kind of child, by default, is gone when hlyn
+    returns, and the report names it and the flag that keeps it."""
+    out = tmp_path / "out"
+    out.mkdir()
+    script = tmp_path / "linger.py"
+    script.write_text(
+        "import os, sys, time\n"
+        "if os.fork():\n    os._exit(0)\n"
+        "os.setsid()\n"
+        "null = os.open(os.devnull, os.O_RDWR)\n"
+        "for fd in (0, 1, 2):\n    os.dup2(null, fd)\n"
+        "if os.fork():\n    os._exit(0)\n"
+        "open(sys.argv[1] + '/pid', 'w').write(str(os.getpid()))\n"
+        "time.sleep(60)\n"
+    )
+    done = hlyn("run", "--no-log", "--write", str(out), "--read", str(script), "--",
+                sys.executable, str(script), str(out))
+    import time
+
+    end = time.monotonic() + 5
+    while not (out / "pid").exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    left = int((out / "pid").read_text())
+    try:
+        os.kill(left, 0)
+        alive = True
+        os.kill(left, 9)
+    except ProcessLookupError:
+        alive = False
+    print(f"exit {done.returncode}; the child {left} alive after: {alive}; said: {done.stderr!r}")
+    assert done.returncode == 0 and not alive
+    assert "hlyn: ended 1 program the command left running: " in done.stderr
+    assert "Keep them with --keep-running" in done.stderr
