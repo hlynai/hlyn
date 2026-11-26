@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Resource limits: the values people give them, read one way, and their flags.
+
+Every limit takes a size (KB, MB or GB, as powers of 1024), a time (s, m or
+h) or a count, read here and nowhere else; `--seal-every` reads its words
+here too (`amount`) and keeps its own messages. A value that can't be read is
+refused in two short rows, what is wrong and then what works, with the
+person's own number in the example.
+
+A flag is added (`flags`) in the same change as the code that enforces it,
+never before: a limit that parses and does nothing would be a promise nobody
+keeps (DESIGN-resource-limits.md §1, §13e). Design: §2 (flags), §8 (the
+`limits` row).
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+from dataclasses import dataclass
+from typing import Any
+
+SIZES = {"kb": 1 << 10, "mb": 1 << 20, "gb": 1 << 30}
+TIMES = {"s": 1, "m": 60, "h": 3600}
+
+# The largest of each that is read. More is surely a slip of the keyboard,
+# and every one of these still fits the kernel's 64-bit limits.
+SIZE_MOST = 1 << 50  # 1048576GB
+TIME_MOST = 366 * 24 * 3600  # 8784h, a year
+
+# Sizes in other tools' spellings (Docker's 512m and 4g, ls's 4K) and in
+# terabytes, as what they are here. In a size, m is not minutes: it is
+# refused with this. A time in days is said back in hours (`seconds`).
+_SPELT = {"k": (1, "KB"), "kib": (1, "KB"), "m": (1, "MB"), "mib": (1, "MB"), "g": (1, "GB"),
+          "gib": (1, "GB"), "t": (1024, "GB"), "tb": (1024, "GB"), "tib": (1024, "GB")}
+
+_MARGIN = " " * len("hlyn: ")  # the second row lines up under the first's words
+
+
+def amount(word: str) -> tuple[int, str] | None:
+    """A whole number and the letters after it, in lower case ("" for none),
+    or None if `word` is not that. Spaces around it are allowed, not inside.
+    At most 18 digits: past that it is no amount anyone means, and Python
+    itself refuses to read a number of more than 4300."""
+    found = re.fullmatch(r"([0-9]{1,18})([a-z]*)", word.strip().lower())
+    return (int(found.group(1)), found.group(2)) if found else None
+
+
+def size(flag: str, word: str, most: int = SIZE_MOST) -> int:
+    """`word` as a number of bytes (512MB), or ValueError naming `flag`."""
+    got = amount(word)
+    _check_long(flag, word, f"{most // SIZES['gb']}GB")
+    if got is not None and got[1] in SIZES:
+        return _within(flag, word, got[0] * SIZES[got[1]], SIZES["kb"], most, f"{most // SIZES['gb']}GB")
+    number, unit = got if got is not None else (0, "")
+    times, said = _SPELT.get(unit, (1, "MB"))
+    example = _whole(word, SIZES) or f"{number * times or 512}{said}"
+    why = ("isn't a size: m is minutes here" if unit == "m"
+           else "needs a unit" if got is not None and not unit else "isn't a size")
+    raise _refused(flag, word, why, "Use KB, MB or GB:", example)
+
+
+def seconds(flag: str, word: str, most: int = TIME_MOST) -> int:
+    """`word` as a number of seconds (30s, 5m, 2h), or ValueError naming `flag`."""
+    got = amount(word)
+    _check_long(flag, word, f"{most // TIMES['h']}h")
+    if got is not None and got[1] in TIMES:
+        return _within(flag, word, got[0] * TIMES[got[1]], 1, most, f"{most // TIMES['h']}h")
+    number, unit = got if got is not None else (0, "")
+    if got is not None and not unit:
+        raise _refused(flag, word, "needs a unit", "Use s, m or h:", f"{number}s")
+    example = f"{number * 24}h" if unit == "d" and number else _whole(word, TIMES) or f"{number or 30}m"
+    raise _refused(flag, word, "isn't a time", "Use s, m or h:", example)
+
+
+def count(flag: str, word: str, most: int) -> int:
+    """`word` as a whole number (256), or ValueError naming `flag`."""
+    got = amount(word)
+    _check_long(flag, word, str(most))
+    if got is not None and not got[1]:
+        return _within(flag, word, got[0], 1, most, str(most))
+    number, unit = got if got is not None else (0, "")
+    example = number * 1000 if unit == "k" else number or 100
+    raise _refused(flag, word, "isn't a whole number", "Use one with no unit:", str(example))
+
+
+def _refused(flag: str, word: str, why: str, use: str, example: str) -> ValueError:
+    """Two rows: what is wrong with the value, then what works, as a flag to type."""
+    return ValueError(f"{flag} {_shown(word)} {why}.\n{_MARGIN}{use} {flag} {example}")
+
+
+def _check_long(flag: str, word: str, most_said: str) -> None:
+    """A number of more digits than `amount` reads is too large, whatever its unit."""
+    if re.fullmatch(r"[0-9]{19,}[a-z]*", word.strip().lower()):
+        raise _refused(flag, word, "is too large", "The most is", most_said)
+
+
+def _within(flag: str, word: str, value: int, least: int, most: int, most_said: str) -> int:
+    if value < least:
+        raise _refused(flag, word, "is too small", "The least is", f"1{_unit(word)}")
+    if value > most:
+        raise _refused(flag, word, "is too large", "The most is", most_said)
+    return value
+
+
+def _whole(word: str, units: dict[str, int]) -> str | None:
+    """A number with a fraction (1.5GB) as the same amount in whole units of
+    the next size down (1536MB), or None."""
+    found = re.fullmatch(r"([0-9]{1,9})\.([0-9]{1,9})([a-z]+)", word.strip().lower())
+    if found is None or found.group(3) not in units:
+        return None
+    whole, part, unit = found.groups()
+    tenths, left = divmod(int(part) * units[unit], 10 ** len(part))
+    value = int(whole) * units[unit] + tenths
+    for name, size in sorted(units.items(), key=lambda item: -item[1]):
+        if not left and value and value % size == 0:
+            return f"{value // size}{name.upper() if name.endswith('b') else name}"
+    return None
+
+
+def _unit(word: str) -> str:
+    got = amount(word)
+    return got[1].upper() if got and got[1] in SIZES else got[1] if got else ""
+
+
+def _shown(word: str) -> str:
+    """The word as typed, safe to print: no terminal control characters, and
+    not so long the message wraps out of sight."""
+    word = word.strip()
+    shown = word if word.isprintable() and word else repr(word)
+    return shown if len(shown) <= 24 else shown[:21] + "..."
+
+
+@dataclass(frozen=True)
+class Limits:
+    """The limits a run was given. Each is added with the code that enforces it."""
+
+    log_full: str = "stop"  # or "continue": go on while the record can't be written
+
+    @property
+    def unrecorded(self) -> bool:
+        return self.log_full == "continue"
+
+    def rows(self) -> list[dict[str, Any]]:
+        """The record's `limits` row: each limit, its value, and what enforces it."""
+        from . import full
+
+        log_full = "continue" if self.unrecorded else f"stop after {full.LIMIT:.0f}s"
+        return [{"limit": "log-full", "value": log_full, "by": "watched by hlyn"}]
+
+
+DEFAULT = Limits()  # what a run gets with no limit flag
+
+
+def flags(p: argparse.ArgumentParser) -> None:
+    """The limit flags built so far, on a command that starts a run."""
+    p.add_argument("--log-full", choices=("stop", "continue"), default="stop",
+                   help="when the record can't be written for 5 seconds (a full disk): stop the "
+                        "command (the default), or continue without those records, counting them")
+
+
+def read(args: argparse.Namespace) -> Limits:
+    """The limits the parsed flags give."""
+    return Limits(log_full=args.log_full)

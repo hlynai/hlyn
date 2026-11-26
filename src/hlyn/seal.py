@@ -50,7 +50,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import lines
+from . import limits, lines
 
 __all__ = ["EVERY", "KIND", "Every", "Sealer", "every", "seal", "verify"]
 
@@ -314,8 +314,6 @@ class Every:
 # 8 MB new takes about 36 ms (16 MB 72 ms), checking whether one is due 19 us.
 EVERY = ("1m", "8MB")
 
-_UNITS = {"s": 1, "m": 60, "h": 3600, "kb": 1 << 10, "mb": 1 << 20, "gb": 1 << 30}
-
 
 def every(words: list[str]) -> tuple[float | None, int | None]:
     """`--seal-every` values (`30s`, `5m`, `1h`, `64MB`, or `end`) as seconds
@@ -326,16 +324,16 @@ def every(words: list[str]) -> tuple[float | None, int | None]:
     for word in words:
         if word == "end":
             continue
-        found = re.fullmatch(r"([0-9]+)(s|m|h|kb|mb|gb)", word.strip().lower())
-        number = int(found.group(1)) if found else 0
-        if not found or number <= 0:
+        number, unit = limits.amount(word) or (0, "")
+        if number <= 0 or (unit not in limits.TIMES and unit not in limits.SIZES):
             raise ValueError(f"--seal-every: {word!r} isn't a time or a size. Use a whole number with "
                              f"s, m or h (30s, 5m), or KB, MB or GB (64MB), or end to seal only when "
                              f"the run ends")
-        value = number * _UNITS[found.group(2)]
-        if found.group(2) in ("s", "m", "h"):
+        if unit in limits.TIMES:
+            value = number * limits.TIMES[unit]
             seconds = value if seconds is None else min(seconds, value)
         else:
+            value = number * limits.SIZES[unit]
             size = value if size is None else min(size, value)
     return seconds, size
 

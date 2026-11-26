@@ -25,7 +25,7 @@ import time
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
-from . import __version__, agents, jail, spec
+from . import __version__, agents, jail, limits, spec
 from .error import Error, Invalid
 from .policy import Policy, plain, ports, preset, presets
 
@@ -73,9 +73,7 @@ def build() -> argparse.ArgumentParser:
                        help="seal the record while the run goes, every TIME (30s, 5m) or SIZE "
                             "(64MB), whichever comes first (default 1m and 8MB); end seals only "
                             "when the run ends. Repeatable")
-        p.add_argument("--log-full", choices=("stop", "continue"), default="stop",
-                       help="when the record can't be written for 5 seconds (a full disk): stop the "
-                            "command (the default), or continue without those records, counting them")
+        limits.flags(p)
 
     go = sub.add_parser("run", help="confine this shell's child, then run a command")
     grants(go)
@@ -587,14 +585,14 @@ INCOMPLETE = 125
 
 def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = False,
             own: bool = False, brief: dict[str, Any] | None = None, keep: tuple[int, ...] = (),
-            every: tuple[float | None, int | None] = (None, None), unrecorded: bool = False) -> int:
+            every: tuple[float | None, int | None] = (None, None),
+            chosen: limits.Limits = limits.DEFAULT) -> int:
     """Run `cmd` confined in a child, and say what it was refused. `keep` lists
     the descriptors to pass on (`--keep-fd`); every other one above 2 is closed.
     `every` is how often the record is sealed while it goes (`_every`). `own`
     gives the command its own /proc on Linux (`procns`, `_own`). `brief`, from
     `hlyn claude`, asks for the compact report (`Report.brief`) with these
-    arguments. `unrecorded` (--log-full continue) lets it go on when the record
-    can't be written.
+    arguments. `chosen` holds the run's limits (`limits.read`).
 
     The child seals itself and becomes `cmd`; this process stays unconfined to
     wait, listen for refusals while the command runs, pass on the exit code,
@@ -631,9 +629,9 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     book = None
     full = spent = None
     if isinstance(plan.log, str):
-        full, spent = Full(plan.log, unrecorded), usage.Run()
+        full, spent = Full(plan.log, chosen.unrecorded), usage.Run()
         _log(plan)
-        usage.limits([full.row()])
+        usage.limits(chosen.rows())
     try:
         ear.start()
         book = report.Report(plan)
@@ -664,7 +662,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         sys.stderr.write(book.text(code, cmd))
     if stopped:
         return STOPPED
-    if code == 0 and (lost or sealed is False) and not unrecorded:
+    if code == 0 and (lost or sealed is False) and not chosen.unrecorded:
         return INCOMPLETE
     return code if code >= 0 else 128 - code
 
@@ -1131,7 +1129,7 @@ def _agent(args: argparse.Namespace, cmd: list[str], kit: agents.Kit) -> int:
     brief = {"log": plan.log if isinstance(plan.log, str) else None, "hide": go.hide, "who": go.who,
              "name": kit.TITLE, "verb": f"hlyn {kit.NAME}"}
     return _launch(full, plan, args.no_report, args.json, own=True, brief=brief, every=every,
-                   unrecorded=args.log_full == "continue")
+                   chosen=limits.read(args))
 
 
 def _later(plan: Policy, known: tuple[str, ...] = (), quiet: bool = False) -> bool:
@@ -1530,7 +1528,7 @@ def _run(argv: Sequence[str] | None = None) -> int:
     else:
         _stdin(plan)
     return _launch(cmd, plan, args.no_report, args.json, keep=fds.keeps(args.keep_fd), every=every,
-                   unrecorded=args.log_full == "continue")
+                   chosen=limits.read(args))
 
 
 if __name__ == "__main__":

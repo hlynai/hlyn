@@ -39,11 +39,6 @@ class Full:
         self.stopped: float | None = None
         self.killed = False
 
-    def row(self) -> dict[str, object]:
-        """This watch in the record's `limits` row."""
-        return {"limit": "log-full", "value": "continue" if self.keep else f"stop after {LIMIT:.0f}s",
-                "by": "watched by hlyn"}
-
     def hear(self, helper: str, seconds: float) -> None:
         """A helper says its oldest record has waited `seconds` (0: none waits)."""
         if seconds <= 0:
