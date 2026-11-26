@@ -412,3 +412,58 @@ def test_counting_never_changes_how_a_run_ends():
     got = cli._left("unused", None, Broken(), plan(), None, None)
     print(got)
     assert got == {"off": "couldn't count them: [Errno 5] Input/output error"}
+
+
+class Counted:
+    """The real library, counting the questions asked of `proc_pidinfo`."""
+
+    def __init__(self):
+        self.lib, self.asked = canary._api(), 0
+
+    def __getattr__(self, name):
+        return getattr(self.lib, name)
+
+    def proc_pidinfo(self, *args):
+        self.asked += 1
+        return self.lib.proc_pidinfo(*args)
+
+
+@MAC
+def test_each_of_the_runs_processes_is_told_mid_scan_even_when_already_known(monkeypatch):
+    """`tree.stop` freezes a process the moment the scan tells it (a chain's
+    link outlives no scan of every process): `found_one` is called before
+    the scan goes on to the next process, on the first scan and on the next,
+    when the process is already known."""
+    from hlyn.core import mac
+
+    given = plan()
+    made = canary.Canary.make(given.reads(), given.writes())
+    profile = mac.profile(given.with_(read=(*given.read, made.path)))
+    sleeper = subprocess.Popen(["/usr/bin/sandbox-exec", "-p",
+                                profile + '\n(allow process-exec file-read* (literal "/bin/sleep"))\n',
+                                "/bin/sleep", "30"], stdin=subprocess.DEVNULL)
+    try:
+        api, mine = Counted(), sleeper.pid
+        end = time.monotonic() + 5
+        while api.sandbox_check(mine, None, 0) != 1 and time.monotonic() < end:
+            time.sleep(0.01)
+        everyone = canary.pids()
+        monkeypatch.setattr(canary, "pids", lambda lib=None: [mine, *(p for p in everyone if p != mine)])
+        scans = []
+        for _ in range(2):
+            told: list[tuple[int, int]] = []
+
+            def tell(pid, who, told=told):
+                told.append((pid, api.asked))
+
+            found = made.members(profile, api, found_one=tell)
+            scans.append((told, api.asked, found))
+            api.asked = 0
+        print([(t, asked, [p for p, _ in f]) for t, asked, f in scans], f"of {len(everyone)} processes")
+        for told, asked, found in scans:
+            assert [p for p, _ in found] == [mine] and [p for p, _ in told] == [mine]
+            assert told[0][1] < asked - len(everyone) // 2, "told before the rest of the scan"
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+        made.remove()

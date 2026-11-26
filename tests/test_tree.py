@@ -312,3 +312,25 @@ def test_hlyn_is_a_subreaper_only_while_a_run_lasts(tmp_path):
                           check=False)
     print(done.stdout, done.stderr[-300:])
     assert done.stdout.split() == ["0", "0", "0"]
+
+
+@LINUX
+def test_a_signal_goes_only_to_the_process_it_was_meant_for():
+    """A pid the kernel gave to another process is never signalled: its start
+    time is checked first."""
+    sleeper = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        start = tree.stat(sleeper.pid)[2]
+        refused = tree.send(sleeper.pid, start + 1, signal.SIGTERM)
+        time.sleep(0.2)
+        alive = sleeper.poll() is None
+        sent = tree.send(sleeper.pid, start, signal.SIGTERM)
+        code = sleeper.wait(5)
+        print(f"start {start}; another's start: sent {refused}, alive after {alive}")
+        print(f"its own start: sent {sent}, exit {code}")
+        assert refused is False and alive
+        assert sent is True and code == -15
+        assert tree.send(sleeper.pid, start, signal.SIGTERM) is False, "gone now"
+    finally:
+        if sleeper.poll() is None:
+            sleeper.kill()

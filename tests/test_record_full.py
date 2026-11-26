@@ -11,6 +11,7 @@ meet a full disk here, a real one with room for an exact number of bytes
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -493,3 +494,226 @@ def test_the_small_disk_takes_exactly_what_it_was_made_for(tmp_path, room):
         os.close(fd)
         print(f"room {room}: took {took}, then {said}")
         assert took == room and said == "No space left on device"
+
+
+# HL-17.12: the stop ends what the command detached too (T34).
+DETACHES = ("import os, signal, sys, time\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            "    if os.fork() == 0:\n"
+            "        signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "        print('left', os.getpid(), flush=True)\n"
+            "        null = os.open(os.devnull, os.O_RDWR)\n"
+            "        for fd in (0, 1, 2):\n"
+            "            os.dup2(null, fd)\n"
+            "        time.sleep(60)\n"
+            "        os._exit(0)\n"
+            "    os._exit(0)\n"
+            "os.wait()\n")
+
+
+@pytest.mark.parametrize("deaf", [False, True], ids=["ends when asked", "ignores being asked"])
+@pytest.mark.parametrize("flags", [[], ["--net", "example.com"]], ids=["plain", "gate"])
+def test_a_stopped_run_ends_what_the_command_left_running(tmp_path, flags, deaf):
+    """The program the command detached (setsid, a double fork, SIGTERM
+    ignored) goes with it: when the command ends on being asked, and when it
+    is killed after the grace period."""
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        status, out, err, took = hlyn("run", "--log", log, *flags, "--", sys.executable, "-c",
+                                      DETACHES + (DEAF if deaf else "") + FILES + THEN)
+        left = int(out.split("left ")[1].split()[0])
+        ended = gone(left)
+        print(f"exit {status} after {took:.1f} s; the detached program {left} gone: {ended}\n{out}{err}")
+        if not ended:
+            os.kill(left, 9)
+        assert status == STOPPED and ended
+        assert (14 < took < 20) if deaf else (took < 10)
+        assert "may still run" not in err and "could not be ended" not in err
+
+
+MARK = "hlyn-chain-3f9a"
+# 50 chains: each link forks the next and exits at once, so a chain's process
+# is new every moment and never the one a scan just saw (DESIGN §5: keyed by
+# pid alone, 3 of 10 chains survived).
+# On macOS 10, not 50: fifty forking without pause took this Mac's load
+# average to 173 (2026-11-26); Linux runs in Docker, with a process cap. Every
+# link exits by itself past `END` (an absolute time, set by the test): the
+# chains end even if hlyn's stop and the test's sweep both fail.
+CHAINS = (f"import os, sys, time\n# {MARK}\nEND = float(os.environ['HLYN_TEST_END'])\n"
+          "print('group', os.getpgrp(), flush=True)\n"
+          f"for _ in range({50 if sys.platform == 'linux' else 10}):\n"
+          "    if os.fork() == 0:\n"
+          "        null = os.open(os.devnull, os.O_RDWR)\n"
+          "        for fd in (0, 1, 2):\n"
+          "            os.dup2(null, fd)\n"
+          "        while time.time() < END:\n"
+          "            if os.fork():\n"
+          "                os._exit(0)\n"
+          "        os._exit(0)\n")
+
+
+def strays(group: int) -> list[str]:
+    """The live processes left in the command's process group (hlyn ran in a
+    group of its own, so nothing else is in it), each as "pid name"."""
+    rows = subprocess.run(["ps", "-axo", "pid=,pgid=,stat=,comm="], capture_output=True, text=True,
+                          check=True).stdout.splitlines()
+    return [f"{row.split()[0]} {row.split(None, 3)[3]}" for row in rows
+            if row.split() and row.split()[1] == str(group) and not row.split()[2].startswith("Z")]
+
+
+def sweep(group: int) -> list[str]:
+    """Freeze, then kill, the command's group, once it holds only the
+    chains (listed first; nothing else is signalled)."""
+    import signal as signals
+
+    found = strays(group)
+    if found and all("Python" in item or "python" in item for item in found):
+        for _ in range(10):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(group, signals.SIGSTOP)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group, signals.SIGKILL)
+    return found
+
+
+@pytest.mark.parametrize("run", [1, 2, 3])
+def test_fifty_fork_and_exit_chains_are_all_ended(tmp_path, run):
+    """Every link of every chain is gone when hlyn has stopped the run. The
+    chains are bounded: each link exits by itself 40 s after the start."""
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        began = time.monotonic()
+        command = CHAINS + FILES + THEN
+        hlyn_ = subprocess.Popen([sys.executable, "-m", "hlyn.cli", "run", "--log", log,
+                                  "--env", "HLYN_TEST_END", "--", sys.executable, "-c", command],
+                                 env={**os.environ, "PYTHONPATH": SRC,
+                                      "HLYN_TEST_END": str(time.time() + 40)},
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, process_group=0)
+        group = int(hlyn_.stdout.readline().split()[1])
+        try:
+            _, err = hlyn_.communicate(timeout=60)
+            took = time.monotonic() - began
+            time.sleep(0.5)
+            left = strays(group)
+            print(f"run {run}: exit {hlyn_.returncode} after {took:.1f} s; left in the group: {left}\n{err}")
+            assert hlyn_.returncode == STOPPED and left == []
+        finally:
+            if hlyn_.poll() is None:
+                hlyn_.kill()
+            print(f"swept after the test: {sweep(group)}")
+
+
+# A process whose first thread has exited while another runs: it reads as a
+# zombie, and a cgroup's kill missed it on Linux 7.0 (DESIGN §5, measured).
+LEADERLESS = ("import ctypes, os, sys, threading, time\n"
+              "if os.fork() == 0:\n"
+              "    os.setsid()\n"
+              "    null = os.open(os.devnull, os.O_RDWR)\n"
+              "    print('left', os.getpid(), flush=True)\n"
+              "    for fd in (0, 1, 2):\n"
+              "        os.dup2(null, fd)\n"
+              "    def keep():\n"
+              "        ctypes.CDLL(None).prctl(15, sys.argv[1].encode())\n"  # PR_SET_NAME: found by it
+              "        time.sleep(60)\n"
+              "    threading.Thread(target=keep, daemon=True).start()\n"
+              "    ctypes.CDLL(None).pthread_exit(None)\n"
+              "time.sleep(0.5)\n")
+
+
+def named(name: str) -> list[str]:
+    """Every live thread on the machine called `name` (/proc/PID/task/TID):
+    found by name, since a pid inside the run's namespace is not the host's."""
+    found = []
+    for pid in (n for n in os.listdir("/proc") if n.isdigit()):
+        with contextlib.suppress(OSError):
+            for tid in os.listdir(f"/proc/{pid}/task"):
+                with contextlib.suppress(OSError), open(f"/proc/{pid}/task/{tid}/comm") as fh:
+                    if fh.read().strip() == name:
+                        found.append(f"{pid}/{tid}")
+    return found
+
+
+PROC = pytest.mark.skipif(sys.platform != "linux", reason="found by /proc, Linux's")
+
+
+@PROC
+def test_the_finder_of_a_leaderless_process_sees_one_that_lives():
+    """The twin: the same program, not confined and not stopped, is found by
+    its thread's name, and its first thread reads as a zombie."""
+    from hlyn import tree
+
+    name = f"hl-left-{os.getpid() % 100000}"
+    done = subprocess.run([sys.executable, "-c", LEADERLESS, name], capture_output=True, text=True,
+                          timeout=30, check=True)
+    left = int(done.stdout.split("left ")[1].split()[0])
+    try:
+        time.sleep(0.3)
+        found, state = named(name), tree.stat(left)
+        print(f"found {found}; the process {left}: {state}")
+        assert found and found[0].split("/")[0] == str(left) and state is not None and state[1] == "Z"
+    finally:
+        os.kill(left, 9)
+    assert gone(left)
+
+
+@pytest.mark.parametrize("way", ["plain", pytest.param("namespace", marks=PROC)])
+def test_a_process_whose_first_thread_has_exited_is_ended(tmp_path, way):
+    name = f"hl-left-{os.getpid() % 100000}"
+    if way == "namespace":
+        from hlyn import procns
+
+        if not procns.possible():
+            pytest.skip("pid and user namespaces can't be made here")
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        command = LEADERLESS + FILES + THEN
+        if way == "namespace":
+            began = time.monotonic()
+            done = subprocess.run([sys.executable, "-c", OWN, log, command, name], capture_output=True,
+                                  text=True, timeout=90, check=False, env={**os.environ, "PYTHONPATH": SRC})
+            status, out, took = done.returncode, done.stdout, time.monotonic() - began
+        else:
+            status, out, _, took = hlyn("run", "--log", log, "--", sys.executable, "-c", command, name)
+        left = int(out.split("left ")[1].split()[0])
+        time.sleep(0.3)
+        found = named(name) if sys.platform == "linux" else []
+        ended = gone(left) if way == "plain" else not found
+        print(f"exit {status} after {took:.1f} s; the process {left} whose first thread exited "
+              f"gone: {ended}; threads by its name: {found}")
+        if way == "plain" and not ended:
+            os.kill(left, 9)
+        for each in found:
+            with contextlib.suppress(OSError):
+                os.kill(int(each.split("/")[0]), 9)
+        assert status == STOPPED and ended and found == []
+
+
+# A stop hlyn makes is not the user's (T5, T39): on a terminal, the shell must
+# see no stop, though hlyn freezes the command and its gate stops with it.
+OWN = ("import sys\nfrom hlyn import cli\nfrom hlyn.policy import Policy\n"
+       "sys.exit(cli._launch([sys.executable, '-c', *sys.argv[2:]], Policy(log=sys.argv[1]), own=True))\n")
+
+
+@pytest.mark.parametrize("way", ["plain", "gate", "namespace"])
+def test_a_stop_hlyn_makes_is_not_a_stop_the_shell_sees(tmp_path, way):
+    from ptystate import run as on_a_terminal
+
+    if way == "namespace":
+        from hlyn import procns
+
+        if not procns.possible():
+            pytest.skip("pid and user namespaces can't be made here")
+    with disk(str(tmp_path)) as small:
+        log = small.record(ROOM)
+        code = DEAF + FILES + THEN
+        hosts = ["--net", "example.com"] if way == "gate" else []
+        run = [sys.executable, "-m", "hlyn.cli", "run", "--log", log, *hosts, "--",
+               sys.executable, "-c", code]
+        argv = [sys.executable, "-c", OWN, log, code] if way == "namespace" else run
+        seen = on_a_terminal(argv, env={**os.environ, "PYTHONPATH": SRC, "TERM": "xterm"}, timeout=40)
+        print(seen)
+        assert seen.exit == STOPPED and seen.stops == []
+        # The gate hands the terminal back to hlyn's group as it exits: one
+        # killed with the command (not told apart as hlyn's, T37) can't.
+        assert seen.front and seen.changed == []

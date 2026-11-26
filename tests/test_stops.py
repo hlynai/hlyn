@@ -20,6 +20,8 @@ import pytest
 from conftest import SRC, enforces
 from ptystate import run
 
+from hlyn import tree
+
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 
 
@@ -73,3 +75,161 @@ def test_a_resume_sent_to_hlyn_alone_still_wakes_the_command():
     print(f"hlyn stopped with its command: {stopped}; then exit {code}, said {out!r}")
     assert stopped
     assert code == 0 and out == "back\n"
+
+
+# The stop procedure (`tree.stop`, HL-17.12), against a process table of the
+# test's own: nothing forks, so each race is the same every run, on both
+# systems. Each scan moves a fake clock on by `step`. A real run's chains are
+# in test_record_full.py; there, on macOS, removing any one fix still passed
+# (archive/limits-build/17.12-stop-mac-plants.py), so each fix is pinned here.
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class World:
+    """Processes: pid -> [who, state ("run", "stop", "dead"), whether the run's,
+    scans it stays unseen]. `chain`: a running link, once a scan has passed it,
+    forks the next and exits (a link lives less than a scan). `on_kill`: what
+    a SIGKILL of that pid starts (a fork in flight)."""
+
+    def __init__(self, clock: Clock, step: float = 0.1) -> None:
+        self.clock, self.step = clock, step
+        self.procs: dict[int, list] = {}
+        self.chain: set[int] = set()
+        self.on_kill: dict[int, tuple[int, int]] = {}  # pid -> (its child's pid, scans it stays unseen)
+        self.stuck: set[int] = set()  # a SIGKILL doesn't end it yet (state D)
+        self.spawner = False  # something unseen starts a new member on every scan
+        self.scans = self.forked = 0
+        self.sent: list[tuple[int, int]] = []
+        self.add(999, member=False)  # not the run's: never signalled
+
+    def add(self, pid: int, member: bool = True, unseen: int = 0) -> None:
+        self.procs[pid] = [f"who-{pid}", "run", member, unseen]
+
+    def live(self) -> list[int]:
+        return [pid for pid, p in self.procs.items() if p[1] != "dead" and p[2]]
+
+    def scan(self, found_one) -> list[tuple[int, str]]:
+        self.scans += 1
+        if self.scans > 5_000:  # a stop this long has no budget
+            raise RuntimeError("the stop never ended")
+        self.clock.now += self.step
+        if self.spawner:
+            self.add(1000 + self.scans)
+        found = []
+        for pid, p in list(self.procs.items()):
+            if p[1] == "dead" or not p[2]:
+                continue
+            if p[3] > 0:
+                p[3] -= 1
+                continue
+            found.append((pid, p[0]))
+            found_one(pid, p[0])
+            if pid in self.chain and p[1] == "run":
+                self.forked += 1
+                self.add(pid + 1)
+                self.chain.add(pid + 1)
+                p[1] = "dead"
+        return found
+
+    def signal(self, pid: int, who: str, number: int) -> bool:
+        p = self.procs.get(pid)
+        if p is None or p[0] != who or p[1] == "dead":
+            return False
+        self.sent.append((pid, number))
+        if number == signal.SIGSTOP:
+            p[1] = "stop"
+        elif number == signal.SIGKILL and pid not in self.stuck:
+            p[1] = "dead"
+            if pid in self.on_kill:
+                child, unseen = self.on_kill[pid]
+                self.add(child, unseen=unseen)
+        return True
+
+    def stop(self, **kw) -> object:
+        ended = tree.stop(self.scan, self.signal, lambda pid: f"p (pid {pid})", **kw)
+        print(f"{ended}; scans {self.scans}, forked {self.forked}, at {self.clock.now:.2f}s; "
+              f"live {self.live()}")
+        assert 999 not in [pid for pid, _ in self.sent], "a process not the run's was signalled"
+        assert self.procs[999][1] == "run"
+        return ended
+
+
+@pytest.fixture
+def world(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(tree, "time", clock)
+    return World(clock)
+
+
+def test_a_process_the_scans_miss_for_a_while_is_stopped_before_the_kill(world):
+    """Missed by six scans in a row (a scan of every process races its
+    forks): the scans go on, ten with nothing new, so it is frozen and
+    killed with the rest, in the one pass given."""
+    world.add(1)
+    world.add(2, unseen=6)
+    ended = world.stop(passes=1)
+    assert ended.done and ended.ended == 2 and world.live() == []
+    assert world.scans > 7, "the late one was there to be missed"
+
+
+def test_the_scans_go_on_for_a_time_as_well_as_a_count(world):
+    """Fast scans: ten pass in 0.1 s. One missed for fifteen is still found,
+    since a quiet must also last `quiet_for`."""
+    world.step = 0.01
+    world.add(1)
+    world.add(2, unseen=15)
+    ended = world.stop(passes=1)
+    assert ended.done and ended.ended == 2 and world.live() == []
+
+
+def test_a_chain_is_frozen_the_moment_a_scan_finds_a_link(world):
+    """Each link forks the next and exits before the scan that saw it ends:
+    frozen only once the scan returns, it would be gone, and its child
+    unseen, every time."""
+    twin = World(Clock())
+    twin.add(1)
+    twin.chain.add(1)
+    for _ in range(5):
+        twin.scan(lambda pid, who: None)
+    print(f"unfrozen, the chain forked {twin.forked} times in 5 scans; live {twin.live()}")
+    assert twin.forked == 5 and twin.live() == [6]
+
+    world.add(1)
+    world.chain.add(1)
+    ended = world.stop(budget=5.0)
+    assert ended.done and ended.ended == 1 and world.forked == 0 and world.live() == []
+
+
+def test_what_a_kill_starts_is_found_by_scanning_after_it(world):
+    """A fork in flight lands as its parent is killed, and the first two
+    scans after miss it: scanning goes on for `settle`, finds it, and a
+    second pass ends it."""
+    world.add(1)
+    world.on_kill[1] = (2, 2)
+    ended = world.stop()
+    assert ended.done and ended.passes == 2 and ended.ended == 2 and world.live() == []
+    assert world.procs[2][3] == 0 and world.scans > 2, "the child was there, and missed at first"
+
+
+def test_a_process_that_wont_die_is_named_and_the_stop_ends_in_time(world):
+    """Stuck in the kernel, a SIGKILL doesn't end it: past `budget` hlyn
+    names it and stops trying, rather than holding the run forever."""
+    world.add(1)
+    world.stuck.add(1)
+    ended = world.stop(budget=5.0)
+    assert ended.left == ["p (pid 1)"] and not ended.done
+    assert world.clock.now <= 5.0 + 1.0 + 0.2, "within the budget and one settle"
+
+
+def test_a_run_that_never_goes_quiet_still_ends_in_time(world):
+    """Something the scans never see starts a new process on every scan: no
+    scan is ever quiet, and the budget ends it."""
+    world.spawner = True
+    ended = world.stop(budget=5.0)
+    assert ended.left and not ended.done
+    assert world.clock.now <= 5.0 + 1.0 + 0.2, "within the budget and one settle"

@@ -26,7 +26,11 @@ import contextlib
 import ctypes
 import ctypes.util
 import os
-from collections.abc import Iterable, Iterator
+import signal
+import time
+from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any
 
 _PR_SET_CHILD_SUBREAPER = 36
 _PR_GET_CHILD_SUBREAPER = 37
@@ -141,10 +145,127 @@ def members(root: int, helpers: Helpers) -> list[tuple[int, int]]:
         if got is None or (pid, got[2]) in seen:
             continue
         seen.add((pid, got[2]))
-        if got[1] not in ("Z", "X") and not helpers.mine(pid, got[2], parent):
+        if (got[1] not in ("Z", "X") or _threads(pid)) and not helpers.mine(pid, got[2], parent):
             found.append((pid, got[2]))
         todo.extend((kid, (pid, got[2])) for kid in children(pid))
     return found
+
+
+def _threads(pid: int) -> bool:
+    """Whether a process whose first thread has exited (it reads as a zombie)
+    still has threads running: it is alive, and a signal ends all of them."""
+    with contextlib.suppress(OSError):
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            got = stat(int(tid)) if tid != str(pid) else None
+            if got is not None and got[1] not in ("Z", "X"):
+                return True
+    return False
+
+
+def still(pid: int, start: int) -> bool:
+    """Whether `pid` is still the process that started at `start`."""
+    got = stat(pid)
+    return got is not None and got[2] == start
+
+
+def send(pid: int, start: int, number: int) -> bool:
+    """Signal `pid` only while it is the process that started at `start`."""
+    if not still(pid, start):
+        return False
+    try:
+        os.kill(pid, number)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@dataclass
+class Ended:
+    """What the stop procedure did."""
+
+    ended: int = 0  # processes sent SIGKILL
+    passes: int = 0
+    left: list[str] = field(default_factory=list)  # survivors, by name (and why, where known)
+    why: str = ""  # why the run's processes couldn't be told: nothing was ended by the scan
+
+    @property
+    def done(self) -> bool:
+        return not self.why and not self.left
+
+
+# A scan: the run's processes, each with who it is (its start time on Linux,
+# its `canary.Ident` on macOS), or why they can't be told; it may call the
+# function it is given on each as it finds it. A send: signal one only while
+# it is still who it was.
+Scan = Callable[[Callable[[int, Any], object]], "Sequence[tuple[int, Any]] | str"]
+Send = Callable[[int, Any, int], bool]
+
+
+def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 20,
+         settle: float = 1.0, budget: float = 30.0, quiet_for: float = 0.3) -> Ended:
+    """End every process the run has (DESIGN-resource-limits.md §5): freeze
+    each one `scan` finds, the moment it finds it, again and again until no
+    scan finds a new one for `quiet_for` seconds and ten scans (a process can
+    fork between a scan and its stop, and a scan can miss one that lives less
+    than a scan takes), kill the frozen set, then scan in full for `settle`
+    seconds; up to `passes` times. Each is keyed by pid
+    and who it is (a pid comes back in under a second), and signalled only
+    while it is still that one (`signal_`). `scan` says why, as a string,
+    when it can't tell the run's processes: then nothing is ended by it.
+    Never longer than about `budget` seconds: past it, what is frozen is
+    killed and what still runs is listed, so a run can't hold hlyn forever."""
+    out = Ended()
+    left: Sequence[tuple[int, Hashable]] = ()
+    deadline = time.monotonic() + budget
+    frozen: dict[tuple[int, Hashable], None] = {}
+
+    def freeze(pid: int, who: Hashable) -> None:
+        if (pid, who) not in frozen and signal_(pid, who, signal.SIGSTOP):
+            frozen[(pid, who)] = None
+
+    while out.passes < passes:
+        out.passes += 1
+        frozen.clear()
+
+        quiet, since = 0, time.monotonic()
+        while (quiet < 10 or time.monotonic() - since < quiet_for) and time.monotonic() < deadline:
+            before = len(frozen)
+            found = scan(freeze)
+            if isinstance(found, str):
+                out.why = found
+                return out
+            for pid, who in found:
+                freeze(pid, who)
+            if len(frozen) > before or any(item not in frozen for item in found):
+                quiet, since = 0, time.monotonic()
+            else:
+                quiet += 1
+        for pid, who in frozen:
+            if signal_(pid, who, signal.SIGKILL):
+                out.ended += 1
+        end = time.monotonic() + settle
+        left = []
+        while time.monotonic() < end:  # the whole time: one empty scan can miss a chain
+            found = scan(lambda pid, who: None)
+            if isinstance(found, str):
+                out.why = found
+                return out
+            left = list(found)
+            if left:
+                break
+        if not left or time.monotonic() >= deadline:
+            break
+    out.left = [named(pid) for pid, _ in left]
+    return out
+
+
+def named(pid: int) -> str:
+    """A survivor's name, and if it is stuck in the kernel (state D: waiting
+    on a disk, NFS or FUSE, it can't die until that returns), that too."""
+    got = stat(pid)
+    name = names([(pid, 0)])
+    said = f"{name[0] if name else '?'} (pid {pid})"
+    return said + (", stuck in the kernel" if got is not None and got[1] == "D" else "")
 
 
 def names(found: Iterable[tuple[int, int]], most: int = 5) -> list[str]:

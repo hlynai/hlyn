@@ -888,6 +888,18 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         os.set_blocking(left, False)
         if way is not None or minded:
             helpers.add(pid)  # the gate, which stands before the command
+
+        def ending() -> tree.Ended:
+            """Stop every process of the run (`tree.stop`), told apart as `_left` counts them."""
+            if marked is not None:
+                from .core import mac
+
+                profile = mac.profile(grants, ear.tag, jail._port(way) if way is not None else None)
+                return tree.stop(lambda found_one: marked.members(profile, found_one=found_one), marked.send,
+                                 marked.named)
+            if adopting is not None:
+                return tree.Ended(why=adopting)
+            return tree.stop(lambda _found_one: tree.members(os.getpid(), helpers), tree.send, tree.named)
         for fd in told:
             if fd is not None:
                 os.close(fd)
@@ -944,12 +956,18 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 for helper, seconds in book.waits.items():
                     full.hear(helper, seconds)
                 book.waits.clear()
-                full.tick(*log.stuck(), pid, command)
+                full.tick(*log.stuck(), pid, command, end=ending)
             if ticker is not None:
                 ticker.tick()
             if adopting is None:
                 tree.reap(pid)
             done, found, used = os.wait4(pid, os.WNOHANG | os.WUNTRACED)
+            if done and os.WIFSTOPPED(found) and full is not None and full.killed:
+                # hlyn is ending the run, and froze the command: its gate
+                # stopped with it. Not the user's stop: wake the gate, which
+                # then sees the command end, and don't stop too (T39).
+                os.kill(pid, signal.SIGCONT)
+                done = 0
             while done and os.WIFSTOPPED(found):
                 # The command was stopped (Ctrl-Z) and its gate with it: stop
                 # too, so the shell sees the job stop.
@@ -982,6 +1000,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if heard >= 0:
             _proxied(heard, proxied, book, helpers)
         _starting(way, final=True)
+        if full is not None:
+            full.finish(ending)  # hlyn stopped the run: what the command left goes too
         if adopting is None:
             tree.reap(pid)
         if spent is not None:

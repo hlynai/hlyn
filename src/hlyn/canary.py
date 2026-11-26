@@ -33,7 +33,7 @@ import struct
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
 _CHECK_NONE, _CHECK_PATH, _NO_REPORT = 0, 1, 0x40000000
@@ -135,23 +135,50 @@ class Canary:
         self.twin = os.path.join(folder, "twin")
         self.inodes: tuple[int, int] = (0, 0)
         self.tested: list[str | None] = []  # the self-test's answer, once asked
+        self.told: dict[tuple[int, int], Ident | None] = {}  # (pid, unique id): who, if the run's
 
-    def members(self, profile: str, api: ctypes.CDLL | None = None) -> list[tuple[int, Ident]] | str:
+    @staticmethod
+    def send(pid: int, was: object, number: int) -> bool:
+        """`send`, for `tree.stop`."""
+        return isinstance(was, Ident) and send(pid, was, number)
+
+    @staticmethod
+    def named(pid: int) -> str:
+        who = ident(pid)
+        return f"{who.name if who else '?'} (pid {pid})"
+
+    def members(self, profile: str, api: ctypes.CDLL | None = None,
+                found_one: Callable[[int, Ident], object] | None = None) -> list[tuple[int, Ident]] | str:
         """The run's live processes (this user's, confined, told by the
         canary), each with who it is; or why they can't be told. The
         self-test runs before the first scan; the files are checked after
         each (a file made again has another inode, so a change before the
-        scan is still seen after it)."""
+        scan is still seen after it). `found_one` is called on each the moment
+        it is told: a link of a fork-and-exit chain lives a few hundred
+        microseconds, less than a scan of every process takes."""
         lib = api or _api()
         if not self.tested:
             self.tested.append(self.selftest(profile, lib))
         if self.tested[0] is not None:
             return f"can't tell the run's processes: {self.tested[0]}"
         found = []
+        unique = ctypes.create_string_buffer(_UNIQUE_SIZE)
         for pid in pids(lib):
-            who = ident(pid, lib) if pid != os.getpid() else None
-            if who is not None and who.uid == os.getuid() and self.member(pid, lib):
-                found.append((pid, who))
+            # Each process is asked about once: by pid and unique id, which no
+            # other process has while the machine is up. A scan must be fast to
+            # catch a chain whose every link lives under a millisecond.
+            if pid == os.getpid() or lib.proc_pidinfo(pid, _UNIQUE, 0, unique, _UNIQUE_SIZE) != _UNIQUE_SIZE:
+                continue
+            key = (pid, struct.unpack_from("<Q", unique.raw, 16)[0])
+            if key not in self.told:
+                who = ident(pid, lib)
+                mine = who is not None and who.uid == os.getuid() and self.member(pid, lib)
+                self.told[key] = who if mine else None
+            told = self.told[key]
+            if told is not None:
+                found.append((pid, told))
+                if found_one is not None:
+                    found_one(pid, told)
         if not self.intact():
             return "can't tell the run's processes: its canary files were changed or removed"
         return found
