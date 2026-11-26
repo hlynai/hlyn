@@ -636,9 +636,11 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     book = None
     full = spent = None
     if isinstance(plan.log, str):
-        full, spent = Full(plan.log, chosen.unrecorded), usage.Run()
+        full, spent = Full(plan.log, chosen.unrecorded, deadline=chosen.time), usage.Run()
         _log(plan)
         usage.limits(chosen.rows())
+    elif chosen.time is not None:
+        full = Full(None, deadline=chosen.time)  # --time without a record
     held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
     began = time.time()  # a lock file newer than this, left by a stop, is named (T8)
     failed, status, finished = True, 0, False
@@ -677,7 +679,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         return 1
     code = os.waitstatus_to_exitcode(status)
     book.why = ear.why or _deaf(ear, cmd)
-    book.stopped = "its record could not be written" if stopped else ""
+    book.stopped = full.reason if stopped and full is not None else ""
     book.unwritten, book.sealed = lost, sealed
     if as_json:
         sys.stderr.write(json.dumps(book.json(code)) + "\n")
@@ -987,7 +989,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 for helper, seconds in book.waits.items():
                     full.hear(helper, seconds)
                 book.waits.clear()
-                full.tick(*log.stuck(), pid, command, end=ending)
+                full.tick(*log.stuck(), pid, command, end=ending, ask=lambda: ending(tree.ask))
             if ticker is not None:
                 ticker.tick()
             if adopting is None:
@@ -1040,7 +1042,15 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             _proxied(heard, proxied, book, helpers)
         _starting(way, final=True)
         if full is not None:
-            full.finish(ending)  # hlyn stopped the run: what the command left goes too
+            # hlyn stopped the run: what the command left goes too, after the
+            # rest of the grace they were all given (a child may be saving).
+            def rest(scan: Any, send: Any, named: Any) -> tree.Ended:
+                done = tree.end(scan, send, named, grace=full.left())
+                # One scan can miss a fork-and-exit chain between its links:
+                # finding none is not enough after a stop, the procedure is.
+                return done if done.ended or done.why else tree.stop(scan, send, named)
+
+            full.finish(lambda: ending(rest))
         if adopting is None:
             tree.reap(pid)
         if spent is not None:

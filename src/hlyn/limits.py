@@ -142,6 +142,7 @@ class Limits:
     file_size: int | None = None  # bytes: no file the command writes grows past it (RLIMIT_FSIZE)
     files: int | None = None  # descriptors each process may hold open at once (RLIMIT_NOFILE)
     core_dumps: bool = False  # let a crash write a core file of the command's memory (T30)
+    time: int | None = None  # seconds the run may last (--time), then it is stopped
 
     @property
     def unrecorded(self) -> bool:
@@ -159,6 +160,8 @@ class Limits:
             rows.append({"limit": "file-size", "value": said(self.file_size), "by": "kernel (RLIMIT_FSIZE)"})
         if self.files is not None:
             rows.append({"limit": "files", "value": str(self.files), "by": "kernel (RLIMIT_NOFILE)"})
+        if self.time is not None:
+            rows.append({"limit": "time", "value": said_time(self.time), "by": "watched by hlyn"})
         if sys.platform == "linux":
             rows.append({"limit": "out-of-memory", "value": "the agent goes first",
                          "by": "kernel (oom_score_adj 1000 on the command)"})
@@ -217,6 +220,9 @@ def flags(p: argparse.ArgumentParser) -> None:
                         "command (the default), or continue without those records, counting them")
     p.add_argument("--file-size", metavar="SIZE",
                    help="no file the command writes may grow past SIZE (64MB): a write past it fails")
+    p.add_argument("--time", metavar="TIME",
+                   help="stop the command once it has run this long (30s, 5m, 2h): asked first, "
+                        "then ended 10 s later")
     p.add_argument("--files", metavar="N",
                    help="each of the command's processes may hold at most N files and sockets open at once")
     p.add_argument("--core-dumps", action="store_true",
@@ -234,10 +240,11 @@ def read(args: argparse.Namespace) -> Limits:
     try:
         file_size = None if args.file_size is None else size("--file-size", args.file_size)
         files = None if args.files is None else count("--files", args.files, _most_files())
+        limit = None if args.time is None else seconds("--time", args.time)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
     return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
-                  core_dumps=args.core_dumps)
+                  core_dumps=args.core_dumps, time=limit)
 
 
 def _most_files() -> int:
@@ -256,6 +263,14 @@ def _most_files() -> int:
         if libc.sysctlbyname(b"kern.maxfilesperproc", ctypes.byref(cap), ctypes.byref(room), None, 0) == 0:
             most = min(most, cap.value)
     return most
+
+
+def said_time(value: int) -> str:
+    """A number of seconds as people write it: the largest unit it is whole in."""
+    for unit, size in (("h", 3600), ("m", 60)):
+        if value % size == 0:
+            return f"{value // size}{unit}"
+    return f"{value}s"
 
 
 def said(value: int) -> str:

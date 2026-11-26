@@ -272,6 +272,16 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
 GRACE = 2.0  # seconds a leftover has to save its work after SIGTERM (T40)
 
 
+def ask(scan: Scan, signal_: Send, named: Callable[[int], str]) -> Ended:
+    """Ask every process of the run to go (SIGTERM), each once, as a stop
+    begins (T8): the command's children too, which may not hear it from
+    the command. `Ended.ended` counts those sent it."""
+    found = scan(lambda pid, who: None)
+    if isinstance(found, str):
+        return Ended(why=found)
+    return Ended(ended=sum(1 for pid, who in found if signal_(pid, who, signal.SIGTERM)))
+
+
 def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = GRACE) -> Ended:
     """End what the command left running when it ended (T36): SIGTERM to
     each, `grace` seconds to exit by itself (a daemon saving its work), then

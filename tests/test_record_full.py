@@ -517,7 +517,10 @@ DETACHES = ("import os, signal, sys, time\n"
 def test_a_stopped_run_ends_what_the_command_left_running(tmp_path, flags, deaf):
     """The program the command detached (setsid, a double fork, SIGTERM
     ignored) goes with it: when the command ends on being asked, and when it
-    is killed after the grace period."""
+    is killed after the grace period. Either way the detached program, which
+    ignores SIGTERM, is ended only once the grace every process of the run was
+    given has passed (HL-17.21: it may be saving, as systemd waits for a
+    whole control group)."""
     with disk(str(tmp_path)) as small:
         log = small.record(ROOM)
         status, out, err, took = hlyn("run", "--log", log, *flags, "--", sys.executable, "-c",
@@ -528,7 +531,7 @@ def test_a_stopped_run_ends_what_the_command_left_running(tmp_path, flags, deaf)
         if not ended:
             os.kill(left, 9)
         assert status == STOPPED and ended
-        assert (14 < took < 20) if deaf else (took < 10)
+        assert 14 < took < 20
         assert "may still run" not in err and "could not be ended" not in err
 
 

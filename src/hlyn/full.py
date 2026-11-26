@@ -29,20 +29,33 @@ STOPPED = 124  # hlyn's exit code for a run it stopped, as `timeout` has it
 
 
 class Full:
-    """Watches how long records have waited, here and in the helpers, and
-    stops the run. `keep` (--log-full continue) only watches."""
+    """Stops the run when a limit hlyn watches is passed: its record can't be
+    written (`path`, here and in the helpers; `keep`, --log-full continue,
+    only watches), or it ran past `deadline` seconds (--time). Either way the
+    command and every process of the run are asked to go (SIGTERM), and after
+    GRACE seconds ended by the stop procedure (T8)."""
 
-    def __init__(self, path: str, keep: bool = False, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, path: str | None, keep: bool = False, clock: Callable[[], float] = time.monotonic,
+                 deadline: int | None = None) -> None:
         self.path = path
         self.keep = keep
         self.clock = clock
+        self.deadline = deadline
+        self.began = clock()
         self.told: dict[str, float] = {}  # helper -> when the oldest of its records began to wait
         self.stopped: float | None = None
         self.killed = False
+        self.reason = ""  # why it stopped the run, for the report
+
+    def left(self) -> float:
+        """Seconds left of the grace every process of the run was given when
+        the stop began (none before it began)."""
+        return 0.0 if self.stopped is None else max(0.0, GRACE - (self.clock() - self.stopped))
 
     def finish(self, end: Callable[[], Any]) -> None:
         """The command has ended after hlyn stopped the run: end what it left
-        running too (`tree.stop`), unless the kill already did."""
+        running too, unless the kill already did. `end` gives them what is
+        left of the grace first: they were asked when the command was."""
         if self.stopped is None or self.killed:
             return
         self.killed = True
@@ -53,6 +66,19 @@ class Full:
             print(f"hlyn: programs the command left in the background may still run, confined: "
                   f"{ended.why}.", file=sys.stderr)
 
+    def _begin(self, now: float, pid: int, ask: Callable[[], Any] | None, reason: str, said: str,
+               row: tuple[str, str, float, str]) -> None:
+        """Start stopping the run: say why, ask the command and every process
+        of the run to go (SIGTERM), and record the `stopped` row."""
+        self.stopped, self.reason = now, reason
+        print(said, file=sys.stderr)
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+        if ask is not None:
+            with contextlib.suppress(Exception):  # the command was asked; the grace still ends the rest
+                ask()
+        usage.stopped(*row)
+
     def hear(self, helper: str, seconds: float) -> None:
         """A helper says its oldest record has waited `seconds` (0: none waits)."""
         if seconds <= 0:
@@ -61,24 +87,31 @@ class Full:
             self.told[helper] = self.clock() - seconds
 
     def tick(self, since: float | None, why: str, pid: int, command: int | None,
-             end: Callable[[], Any] | None = None) -> None:
+             end: Callable[[], Any] | None = None, ask: Callable[[], Any] | None = None) -> None:
         """Called each time the launcher's wait loop wakes. `since` is when
         this process's own oldest record began to wait; `pid` its child;
         `command` the command's process where a gate stands between; `end`
-        stops every process of the run (`tree.stop`), when it can."""
+        stops every process of the run (`tree.stop`), when it can; `ask`
+        sends each of them SIGTERM."""
         now = self.clock()
         if self.stopped is None:
-            oldest = min([*self.told.values(), *([since] if since is not None else [])], default=None)
-            if self.keep or oldest is None or now - oldest < LIMIT:
+            if self.deadline is not None and now - self.began >= self.deadline:
+                from .limits import said_time
+
+                limit = said_time(self.deadline)
+                self._begin(now, pid, ask, f"it ran past --time {limit}",
+                            f"hlyn: ✗ stopping the command: it ran for --time {limit}.\n"
+                            f"      Give it longer with --time, e.g. --time {said_time(self.deadline * 2)}",
+                            ("time", limit, round(now - self.began, 3), "watched by hlyn"))
                 return
-            self.stopped = now
-            print(f"hlyn: ✗ stopping the command: for {LIMIT:.0f} s its record could not be written to\n"
-                  f"      {self.path}{f': {why}' if why else ''}.\n"
-                  f"      Make room there, or run it unrecorded while the disk is full: --log-full continue",
-                  file=sys.stderr)
-            with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGTERM)
-            usage.stopped("log-full", f"{LIMIT:.0f}s", round(now - oldest, 3), "watched by hlyn")
+            oldest = min([*self.told.values(), *([since] if since is not None else [])], default=None)
+            if self.path is None or self.keep or oldest is None or now - oldest < LIMIT:
+                return
+            room = "      Make room there, or run it unrecorded while the disk is full: --log-full continue"
+            said = (f"hlyn: ✗ stopping the command: for {LIMIT:.0f} s its record could not be written to\n"
+                    f"      {self.path}{f': {why}' if why else ''}.\n{room}")
+            self._begin(now, pid, ask, "its record could not be written", said,
+                        ("log-full", f"{LIMIT:.0f}s", round(now - oldest, 3), "watched by hlyn"))
         elif not self.killed and now - self.stopped >= GRACE:
             self.killed = True
             ended = end() if end is not None else None
