@@ -1213,10 +1213,13 @@ def _spawn(
     found: list[str] | None = None,
     proxy: tuple[int, int] | None = None,
     keep: Sequence[int] = (),
+    last: Callable[[], object] | None = None,
 ) -> None:
     """`spawn`, with the same additions as `_seal`. In host mode (`proxy`
     given) the caller has already arranged the gate; this is the child.
-    `keep` lists descriptors to pass on (fds.py); the caller adds its own."""
+    `keep` lists descriptors to pass on (fds.py); the caller adds its own.
+    `last` runs after the seal, just before exec: the run's rlimits, which
+    sealing itself must not be held to (it opens files)."""
     from . import fds
 
     run, argv, plan = _prepare(cmd, plan)
@@ -1226,6 +1229,8 @@ def _spawn(
     _flush()
     if isinstance(plan.log, str):
         log.leave(plan.log)
+    if last is not None:
+        last()
     # No shell, deliberately: the command is executed as given, so nothing in
     # it is ever interpreted as shell syntax.
     os.execv(run, argv)  # noqa: S606

@@ -881,13 +881,13 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                     if own and sys.platform == "linux":
                         procns.contain()  # the command's own /proc, or its own pid's (`_own`)
                     mine = _own(grants) if own else grants
-                    chosen.apply()  # in the command's process, after the namespace's pid 1 is made
                     if way is None:
-                        jail._spawn(cmd, mine, where, ear.tag, keep=keep)
+                        jail._spawn(cmd, mine, where, ear.tag, keep=keep, last=chosen.apply)
                     else:
                         port = jail._port(way)
                         jail._spawn(cmd, mine, jail._both(where, jail._proxied(port)), ear.tag,
-                                    proxy=(port, way.pid), keep=(*keep, way.life))  # the lifetime pipe
+                                    proxy=(port, way.pid), keep=(*keep, way.life),  # the lifetime pipe
+                                    last=chosen.apply)
                 except Error as exc:
                     print(f"hlyn: {exc}", file=sys.stderr)
                 except OSError as exc:

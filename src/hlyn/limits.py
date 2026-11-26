@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +27,7 @@ TIMES = {"s": 1, "m": 60, "h": 3600}
 # The largest of each that is read. More is surely a slip of the keyboard,
 # and every one of these still fits the kernel's 64-bit limits.
 SIZE_MOST = 1 << 50  # 1048576GB
+FILES_MOST = 1 << 20  # Linux's default nr_open: no process can hold more
 TIME_MOST = 366 * 24 * 3600  # 8784h, a year
 
 # Sizes in other tools' spellings (Docker's 512m and 4g, ls's 4K) and in
@@ -138,6 +140,7 @@ class Limits:
     log_full: str = "stop"  # or "continue": go on while the record can't be written
     keep_running: bool = False  # leave what the command started running when it ends (T36)
     file_size: int | None = None  # bytes: no file the command writes grows past it (RLIMIT_FSIZE)
+    files: int | None = None  # descriptors each process may hold open at once (RLIMIT_NOFILE)
 
     @property
     def unrecorded(self) -> bool:
@@ -153,6 +156,8 @@ class Limits:
                 {"limit": "leftovers", "value": left, "by": "hlyn"}]
         if self.file_size is not None:
             rows.append({"limit": "file-size", "value": said(self.file_size), "by": "kernel (RLIMIT_FSIZE)"})
+        if self.files is not None:
+            rows.append({"limit": "files", "value": str(self.files), "by": "kernel (RLIMIT_NOFILE)"})
         return rows
 
     def apply(self) -> None:
@@ -166,6 +171,8 @@ class Limits:
         if self.file_size is not None:
             resource.setrlimit(resource.RLIMIT_FSIZE, (self.file_size, self.file_size))
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        if self.files is not None:  # soft = hard: the command can't raise it back
+            resource.setrlimit(resource.RLIMIT_NOFILE, (self.files, self.files))
 
 
 DEFAULT = Limits()  # what a run gets with no limit flag
@@ -178,6 +185,8 @@ def flags(p: argparse.ArgumentParser) -> None:
                         "command (the default), or continue without those records, counting them")
     p.add_argument("--file-size", metavar="SIZE",
                    help="no file the command writes may grow past SIZE (64MB): a write past it fails")
+    p.add_argument("--files", metavar="N",
+                   help="each of the command's processes may hold at most N files and sockets open at once")
     p.add_argument("--keep-running", action="store_true",
                    help="leave running what the command started and left behind (they stay confined); "
                         "by default hlyn ends them when the command ends")
@@ -189,9 +198,28 @@ def read(args: argparse.Namespace) -> Limits:
 
     try:
         file_size = None if args.file_size is None else size("--file-size", args.file_size)
+        files = None if args.files is None else count("--files", args.files, _most_files())
     except ValueError as exc:
         raise Invalid(str(exc)) from None
-    return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size)
+    return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files)
+
+
+def _most_files() -> int:
+    """The most --files can be: what this process may raise its own limit to
+    (the hard limit, capped by the kernel's own: macOS's RLIM_INFINITY is not
+    a number setrlimit takes for open files)."""
+    import resource
+
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    most = min(hard if hard != resource.RLIM_INFINITY else FILES_MOST, FILES_MOST)
+    if sys.platform == "darwin":  # setrlimit refuses more than the kernel's own per-process cap
+        import ctypes
+
+        cap, room = ctypes.c_int(0), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        if libc.sysctlbyname(b"kern.maxfilesperproc", ctypes.byref(cap), ctypes.byref(room), None, 0) == 0:
+            most = min(most, cap.value)
+    return most
 
 
 def said(value: int) -> str:
