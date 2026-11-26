@@ -750,7 +750,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     import select
     import signal
 
-    from . import log, procns  # imported now: nothing may be after the fork
+    from . import log, procns, tree  # imported now: nothing may be after the fork
 
     # SIGCHLD wakes the wait below the moment the command exits, instead of
     # on the next poll. Set up before the fork so an instant exit is not missed.
@@ -821,6 +821,10 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         alone = len(crowd()) <= 1
         if alone:
             gate.prepare()
+    # The run's processes, hlyn's own among them told apart (`tree`): orphans
+    # come to this process, not pid 1, once the proxy has detached (above).
+    helpers = tree.Helpers()
+    adopting = tree.subreaper() if sys.platform == "linux" else "not counted on macOS yet"
     try:
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
         left, leave = os.pipe()  # the same
@@ -867,6 +871,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         os.close(w)
         os.close(leave)
         os.set_blocking(left, False)
+        if way is not None or minded:
+            helpers.add(pid)  # the gate, which stands before the command
         for fd in told:
             if fd is not None:
                 os.close(fd)
@@ -900,7 +906,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 watch.append(listening)
             ready, _, _ = select.select(watch, [], [], 0.5)
             if heard >= 0 and heard in ready:
-                proxied = _proxied(heard, proxied, book)
+                proxied = _proxied(heard, proxied, book, helpers)
             if wake_r in ready:
                 with contextlib.suppress(OSError):
                     os.read(wake_r, 512)
@@ -911,6 +917,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if left >= 0 and left in ready:
                 estate, more, named = log.inherit(left, estate)
                 command = named or command
+                if own and named is not None:
+                    helpers.add(named, outer=True)  # outside the command's namespace (`procns`)
                 if not more:
                     os.close(left)
                     left = -1
@@ -924,6 +932,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 full.tick(*log.stuck(), pid, command)
             if ticker is not None:
                 ticker.tick()
+            if adopting is None:
+                tree.reap(pid)
             done, found, used = os.wait4(pid, os.WNOHANG | os.WUNTRACED)
             if done and os.WIFSTOPPED(found):
                 # The command was stopped (Ctrl-Z) and its gate with it: stop
@@ -947,10 +957,13 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             _file(book, denial)
         _settled(way)
         if heard >= 0:
-            _proxied(heard, proxied, book)
+            _proxied(heard, proxied, book, helpers)
         _starting(way, final=True)
+        if adopting is None:
+            tree.reap(pid)
         if spent is not None:
             spent.failed = failed
+            spent.left = _left(adopting, helpers)
         return failed, status
     finally:
         for fd in (r, left):
@@ -958,12 +971,26 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 os.close(fd)
         if heard >= 0:
             os.close(heard)
+        if adopting is None:
+            tree.subreaper(False)  # this process may go on to other work (a test, the library)
         signal.set_wakeup_fd(old_wake)
         signal.signal(signal.SIGCHLD, old_chld)
         for sig, handler in restore.items():
             signal.signal(sig, handler)
         for fd in (wake_r, wake_w):
             os.close(fd)
+
+
+def _left(adopting: str | None, helpers: Any) -> dict[str, Any]:
+    """What the command left running when it ended, for the `usage` row: the
+    run's processes still alive (`tree.members`), or why they can't be told."""
+    if adopting is not None:
+        return {"off": adopting}
+    from . import tree
+
+    found = tree.members(os.getpid(), helpers)
+    return {"value": len(found), "names": tree.names(found),
+            "method": "hlyn's descendants, its own processes left out, found in /proc (a subreaper)"}
 
 
 def _settled(way: Any, limit: float = 0.5) -> None:
@@ -1313,7 +1340,7 @@ def _deaf(ear: Any, cmd: list[str]) -> str | None:
     return None
 
 
-def _proxied(fd: int, rest: bytes, book: Any) -> bytes:
+def _proxied(fd: int, rest: bytes, book: Any, helpers: Any = None) -> bytes:
     """Add the helpers' denials waiting on `fd` to the report; return any
     partial line. Not logged again here: the proxy and the gate log each one
     themselves. Lines that aren't their JSON are dropped.
@@ -1340,6 +1367,10 @@ def _proxied(fd: int, rest: bytes, book: Any) -> bytes:
                 continue
             if event.get("kind") == "full":
                 book.waits[str(event.get("by"))] = float(event.get("seconds") or 0)
+                continue
+            if event.get("kind") == "successor":
+                if helpers is not None:
+                    helpers.hear(event)  # the gate's, for programs that outlive the command
                 continue
             source = "gate" if event.get("source") == "gate" else "proxy"
             denial = Denial("net", str(event["target"]), op=str(event["why"]), source=source,

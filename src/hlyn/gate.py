@@ -552,7 +552,9 @@ def _serve(child: int, forward: bool, guard: Guard) -> int | None:
         return got
     if _hung(guard.fd):
         guard.finish()  # the command was the last program using the filter
-    elif os.fork() == 0:
+        return status[0]
+    successor = os.fork()
+    if successor == 0:
         # The successor: the command has exited, programs it started have
         # not. Keep answering them; exit when they have all gone. It holds
         # nothing of its caller's: not its terminal, pipes or files.
@@ -567,6 +569,9 @@ def _serve(child: int, forward: bool, guard: Guard) -> int | None:
         _only({guard.fd, *guard.waits, *guard.dialing, *(fd for fd in told if isinstance(fd, int))})
         guard.serve()
         os._exit(0)
+    announce = getattr(guard.tell, "successor", None)  # a Reporter's, already loaded: nothing imported now
+    if announce is not None:
+        announce(successor)  # before this gate exits, so `hlyn run` reads it before its status
     return status[0]
 
 

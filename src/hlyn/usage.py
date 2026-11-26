@@ -53,6 +53,7 @@ class Run:
         self.spent: resource.struct_rusage | None = None
         self.stopped = False
         self.failed = False  # the command never started
+        self.left: dict[str, Any] | None = None  # what the command left running (`cli._left`)
 
     def ended(self, status: int, spent: resource.struct_rusage) -> None:
         self.status, self.spent = status, spent
@@ -70,6 +71,8 @@ class Run:
             peak = self.spent.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
             row["cpu"] = {"value": round(self.spent.ru_utime + self.spent.ru_stime, 3), "method": method}
             row["memory_peak"] = {"value": peak, "method": "the largest single process of them"}
+        if self.left is not None:
+            row["left_running"] = self.left
         row["refusals"], row["unwritten"] = refusals, unwritten
         return row
 

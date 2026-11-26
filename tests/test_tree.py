@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The processes of a run, on Linux (`tree.py`, HL-17.8).
+
+A program the command starts can detach (`setsid` and a double fork); its
+parent is then pid 1, and it outlives `hlyn run` unseen. hlyn's launcher is a
+child subreaper, so such orphans come to it instead; it waits for them as they
+exit; and the record's `usage` row says how many the command left running,
+hlyn's own processes (the gate, its successor, the namespace's pid 1) never
+among them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+from conftest import SRC, enforces
+
+from hlyn import tree
+
+LINUX = pytest.mark.skipif(sys.platform != "linux", reason="the subreaper and /proc are Linux's")
+pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
+
+# hlyn's launch as `hlyn run` makes it, with a log; the token marks the
+# launcher's command line, which the gate and its successor inherit.
+LAUNCH = """
+import os, sys  # hlyn-tree-launch-7c1e
+from hlyn import cli
+from hlyn.policy import Policy
+net = tuple(sys.argv[3].split(",")) if sys.argv[3] else ()
+sys.exit(cli._launch([sys.executable, "-c", sys.argv[1]],
+                     Policy(write=(sys.argv[2],), net=net, log=sys.argv[2] + ".r.jsonl"),
+                     own=sys.argv[4] == "1", quiet=True))
+"""
+TOKEN = b"hlyn-tree-launch-7c1e"
+
+# The command: leaves a program of its own (detached: setsid and a double
+# fork), which says its pid and, a moment later, its parent; then exits.
+LEAVES = """
+import os, sys, time
+out = sys.argv[1]
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        open(out + "/pid", "w").write(str(os.getpid()))
+        time.sleep(0.8)
+        open(out + "/ppid", "w").write(str(os.getppid()))
+        time.sleep(float(sys.argv[2]))
+        os._exit(0)
+    os._exit(0)
+os.wait()
+time.sleep(1.5)
+sys.exit(int(sys.argv[3]))
+"""
+
+
+def launch(tmp_path, code, *args, net="", own=False, env=None, patch=""):
+    """Run `code` (with `args`) under hlyn, the launcher first running
+    `patch`; its exit code, the launcher's pid, the `usage` row, stderr, and
+    the command's folder."""
+    work = tmp_path / "work"
+    work.mkdir()
+    command = f"import sys; sys.argv[1:] = {[str(work), *args]!r}\n" + code
+    err = open(tmp_path / "err", "w+")  # noqa: SIM115 - read after: a leftover can't hold a pipe open
+    starts = LAUNCH.replace("from hlyn import cli\n", "from hlyn import cli\n" + patch)
+    run = subprocess.Popen([sys.executable, "-c", starts, command, str(work), net, "1" if own else "0"],
+                           env={**os.environ, "PYTHONPATH": SRC, **(env or {})},
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+    code = run.wait(60)
+    with open(f"{work}.r.jsonl") as fh:
+        rows = [json.loads(line) for line in fh if '"kind": "usage"' in line]
+    return code, run.pid, rows[0] if rows else None, (tmp_path / "err").read_text(), work
+
+
+def gone(pid, within=5.0):
+    """Wait for a process to exit; kill it if it doesn't."""
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if tree.stat(pid) is None or tree.stat(pid)[1] == "Z":
+            return True
+        time.sleep(0.05)
+    os.kill(pid, signal.SIGKILL)
+    return False
+
+
+def read(path, within=5.0):
+    end = time.monotonic() + within
+    while not path.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    return int(path.read_text())
+
+
+METHOD = "hlyn's descendants, its own processes left out, found in /proc (a subreaper)"
+
+
+@LINUX
+@pytest.mark.parametrize("net", ["", "example.com"], ids=["plain", "hosts"])
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_a_detached_program_comes_to_hlyn_and_is_counted_as_left_running(tmp_path, net, exit_code):
+    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", str(exit_code), net=net)
+    left, parent = read(work / "pid"), read(work / "ppid")
+    print(f"exit {code}, launcher {launcher}, the program {left} had parent {parent}; usage {usage}")
+    try:
+        assert code == exit_code, err
+        assert parent == launcher
+        assert usage["left_running"] == {"value": 1, "names": ["python3"], "method": METHOD}
+    finally:
+        os.kill(left, signal.SIGKILL)
+
+
+def test_without_hlyn_a_detached_program_goes_elsewhere(tmp_path):
+    """The twin: the same command, not under hlyn. Its program's parent is not
+    the process that ran it (pid 1, or the machine's own subreaper)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    run = subprocess.Popen([sys.executable, "-c", LEAVES, str(work), "30", "0"], stdin=subprocess.DEVNULL)
+    run.wait(30)
+    left, parent = read(work / "pid"), read(work / "ppid")
+    print(f"ran by {run.pid}; the program {left} had parent {parent}")
+    os.kill(left, signal.SIGKILL)
+    assert parent != run.pid and parent != os.getpid()
+
+
+@LINUX
+def test_a_command_that_leaves_nothing_running_is_counted_so(tmp_path):
+    waits = "import os\nif os.fork() == 0:\n    os._exit(0)\nos.wait()\n"
+    code, _, usage, err, _ = launch(tmp_path, waits)
+    print(f"exit {code}; usage {usage}")
+    assert code == 0, err
+    assert usage["left_running"] == {"value": 0, "names": [], "method": METHOD}
+
+
+@LINUX
+def test_a_process_that_has_exited_is_not_counted_as_running(tmp_path):
+    """The program left running has a child that exited and was never waited
+    for (a zombie): one program is running, not two."""
+    zombie = '        if os.fork() == 0:\n            os._exit(0)\n'
+    keeps = LEAVES.replace('        open(out + "/pid", "w")', zombie + '        open(out + "/pid", "w")')
+    code, _, usage, err, work = launch(tmp_path, keeps, "30", "0")
+    left = read(work / "pid")
+    zombies = [kid for kid in tree.children(left) if (tree.stat(kid) or (0, ""))[1] == "Z"]
+    print(f"exit {code}; the program {left} has zombie children {zombies}; usage {usage}")
+    os.kill(left, signal.SIGKILL)
+    assert code == 0, err
+    assert len(zombies) == 1
+    assert usage["left_running"]["value"] == 1
+
+
+@LINUX
+def test_the_gates_successor_is_not_counted(tmp_path):
+    """With hosts, the gate leaves a successor to answer the program the command
+    left: it is hlyn's (its command line is the launcher's), not counted."""
+    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", "0", net="example.com")
+    left = read(work / "pid")
+    try:
+        heirs = []
+        for name in os.listdir("/proc"):
+            if name.isdigit() and int(name) != launcher:
+                try:
+                    with open(f"/proc/{name}/cmdline", "rb") as fh:
+                        if TOKEN in fh.read():
+                            heirs.append(int(name))
+                except OSError:
+                    pass
+        print(f"exit {code}; successor {heirs}; the program {left}; usage {usage}")
+        assert code == 0, err
+        assert len(heirs) == 1, "the gate left one successor"
+        assert usage["left_running"]["value"] == 1
+    finally:
+        os.kill(left, signal.SIGKILL)
+    assert gone(heirs[0]), "the successor ends once the program it served has"
+
+
+@LINUX
+def test_an_adopted_program_that_exits_is_waited_for(tmp_path):
+    """No zombie: the launcher waits for the orphans it takes in, while the
+    command still runs."""
+    code_, holds = LEAVES.replace("time.sleep(1.5)", "time.sleep(3)"), "0.1"
+    work = tmp_path / "work"
+    work.mkdir()
+    command = f"import sys; sys.argv[1:] = {[str(work), holds, '0']!r}\n" + code_
+    run = subprocess.Popen([sys.executable, "-c", LAUNCH, command, str(work), "", "0"],
+                           env={**os.environ, "PYTHONPATH": SRC}, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    left, parent = read(work / "pid"), read(work / "ppid")
+    time.sleep(1.0)  # it has exited, the command has not
+    kids = [(kid, tree.stat(kid)) for kid in tree.children(run.pid)]
+    state = tree.stat(left)
+    print(f"launcher {run.pid}; the program {left} (parent {parent}) now {state}; launcher's children {kids}")
+    run.wait(30)
+    assert parent == run.pid
+    assert state is None, "waited for, so gone from /proc"
+    assert all(got is None or got[1] != "Z" for _, got in kids)
+
+
+@LINUX
+def test_a_refused_subreaper_is_said_not_counted_as_none(tmp_path):
+    patch = "from hlyn import tree\ntree.subreaper = lambda on=True: 'refused for this test'\n"
+    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", "0", patch=patch)
+    left, parent = read(work / "pid"), read(work / "ppid")
+    print(f"exit {code}; the program's parent {parent} (launcher {launcher}); usage {usage}")
+    os.kill(left, signal.SIGKILL)
+    assert code == 0, err
+    assert parent != launcher
+    assert usage["left_running"] == {"off": "refused for this test"}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS's answer")
+def test_on_macos_what_was_left_running_is_said_not_counted(tmp_path):
+    code, _, usage, err, work = launch(tmp_path, LEAVES, "30", "0")
+    print(f"exit {code}; usage {usage}")
+    os.kill(read(work / "pid"), signal.SIGKILL)
+    assert code == 0, err
+    assert usage["left_running"] == {"off": "not counted on macOS yet"}
+
+
+# hlyn's own namespace processes (`procns`): the outer one and pid 1 inside
+# are helpers; the command inside is a member. A real tree, made here.
+NAMESPACED = """
+import json, os, sys, time
+from hlyn import procns, tree
+if sys.argv[1] == "ppid":
+    tree._listed = False
+assert tree.subreaper() is None
+helpers = tree.Helpers()
+c = os.fork()
+if c == 0:
+    if procns.contain():
+        time.sleep(4)
+        os._exit(0)
+    os._exit(9)
+helpers.add(c, outer=True)
+time.sleep(1.0)
+found = tree.members(os.getpid(), helpers)
+everyone = tree.members(os.getpid(), tree.Helpers())
+print(json.dumps({"outer": c, "members": [[pid, tree._inner(pid)] for pid, _ in found],
+                  "everyone": [[pid, tree._inner(pid)] for pid, _ in everyone]}))
+os.kill(c, 9)
+"""
+
+
+@LINUX
+@pytest.mark.parametrize("way", ["children", "ppid"])
+def test_hlyns_namespace_processes_are_not_members_but_the_command_is(way):
+    from hlyn import procns
+
+    if not procns.possible():
+        pytest.skip("pid and user namespaces can't be made here")
+    done = subprocess.run([sys.executable, "-c", NAMESPACED, way], env={**os.environ, "PYTHONPATH": SRC},
+                          capture_output=True, text=True, timeout=60, check=False)
+    print(done.stdout, done.stderr[-500:])
+    got = json.loads(done.stdout)
+    assert [inner[1:] for _, inner in got["members"]] == [["2"]], "only the command, pid 2 inside"
+    assert sorted(len(inner) for _, inner in got["everyone"]) == [1, 2, 2], "outer, pid 1, the command"
+    assert got["outer"] not in [pid for pid, _ in got["members"]]
+
+
+def test_a_helpers_pid_alone_does_not_make_a_process_hlyns():
+    """A helper is known by pid and start time: a reused pid is not it."""
+    helpers = tree.Helpers()
+    helpers.hear({"kind": "successor", "pid": os.getpid(), "start": 1})
+    mine = tree.stat(os.getpid())
+    print(mine, helpers.known)
+    if mine is None:
+        pytest.skip("no /proc here")
+    assert not helpers.mine(os.getpid(), mine[2], None)
+    helpers.hear({"kind": "successor", "pid": os.getpid(), "start": mine[2]})
+    assert helpers.mine(os.getpid(), mine[2], None)
+
+
+def test_the_module_reads_its_own_process():
+    if sys.platform != "linux":
+        pytest.skip("no /proc here")
+    me = tree.stat(os.getpid())
+    print(me, textwrap.shorten(str(tree.children(os.getppid())), 80))
+    assert me is not None and me[0] == os.getppid() and me[1] in ("R", "S")
+    assert os.getpid() in tree.children(os.getppid())
+
+
+@LINUX
+def test_hlyn_is_a_subreaper_only_while_a_run_lasts(tmp_path):
+    """The launcher may be a longer-lived process (a test, a program calling
+    `cli._launch`): after the run it takes in no one's orphans."""
+    asks = textwrap.dedent("""
+        import ctypes, sys
+        from hlyn import cli
+        from hlyn.policy import Policy
+        libc = ctypes.CDLL(None)
+        def state():
+            got = ctypes.c_int(-1)
+            libc.prctl(37, ctypes.byref(got), 0, 0, 0)
+            return got.value
+        before = state()
+        code = cli._launch(["/bin/true"], Policy(log=sys.argv[1]), quiet=True)
+        print(before, code, state())
+    """)
+    done = subprocess.run([sys.executable, "-c", asks, str(tmp_path / "r.jsonl")],
+                          env={**os.environ, "PYTHONPATH": SRC}, capture_output=True, text=True, timeout=60,
+                          check=False)
+    print(done.stdout, done.stderr[-300:])
+    assert done.stdout.split() == ["0", "0", "0"]

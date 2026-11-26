@@ -1592,6 +1592,18 @@ class Reporter:
             self.since = None
             self._send({"kind": "full", "by": "gate", "seconds": 0})
 
+    def successor(self, pid: int) -> None:
+        """Tell `hlyn run` the gate left a successor, by pid and start time:
+        not one of the run's own processes (`tree.Helpers.hear`). Waits up to
+        a second for room: lost, the successor would be counted as a program
+        the command left running."""
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                start = int(fh.read().rpartition(b")")[2].split()[19])
+        except (OSError, ValueError, IndexError):
+            return  # gone already
+        self._send({"kind": "successor", "pid": pid, "start": start}, wait=1.0)
+
     def _send(self, event: dict[str, object], wait: float = 0.0) -> None:
         """One line to the report, a single atomic write. A full pipe drops it,
         and the refusals it carried are counted (`dropped`): the gate never
@@ -1606,7 +1618,7 @@ class Reporter:
         try:
             os.write(self.events, line)
         except BlockingIOError:
-            if event.get("kind") not in ("more", "full"):
+            if event.get("kind") not in ("more", "full", "successor"):
                 count = event.get("count", 1)
                 self.dropped += count if isinstance(count, int) and count > 0 else 1
         except OSError:

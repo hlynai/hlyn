@@ -695,7 +695,7 @@ hlyn writes one JSON object per line, to stderr by default (or `--log FILE` / `l
 | Record | Written when |
 |---|---|
 | `limits` | First, under `hlyn run --log FILE`: each limit, its value and how it is enforced |
-| `usage` | Last, before the final seal: how the run ended (`status`: `exited`, `stopped`, `hlyn-error`; `exit` or `signal`) and what it used (`wall` seconds, `cpu`, `memory_peak`, each with how it was measured), `refusals`, and `unwritten` records |
+| `usage` | Last, before the final seal: how the run ended (`status`: `exited`, `stopped`, `hlyn-error`; `exit` or `signal`) and what it used (`wall` seconds, `cpu`, `memory_peak`, each with how it was measured), `left_running` (on Linux, how many programs the command started were still running when it ended, with their names, hlyn's own processes left out; on macOS `off` with why), `refusals`, and `unwritten` records |
 | `stopped` | hlyn stopped the command: which limit, its value and what was seen |
 | `near` | A limit passed 80% of its value |
 | `seal` | The boundary was applied. `read`, `write`… are what you asked for; `effective` is every path the kernel was told to allow, hlyn's own additions included |
