@@ -52,6 +52,8 @@ class Unrecorded(UserWarning):
 
 
 _lost = 0  # records given up on, besides those the sink counts itself (`finish`)
+_path: str | None = None  # the log file records go to now, to name it when it lost some
+_said = 0  # of this log's losses, how many `missing` has said
 
 # How many times each distinct record has been seen. See `_often` for why the
 # same refusal repeated four hundred times is not four hundred lines.
@@ -71,12 +73,16 @@ def sink(target: bool | str | TextIO = True, writable: Iterable[str] | bool = ()
     A path is opened through `record`, which refuses a link, a file with a
     second name, and a file inside `writable` (the agent's write grants).
     """
-    global _where, _on, _lost
+    global _where, _on, _lost, _path, _said
     if isinstance(_where, Lines):
         _lost += _where.finish()
         with contextlib.suppress(OSError):
             os.close(_where.fd)
-        _where = None
+    # What this log lost stays its own: said now, by its name, if `missing`
+    # hasn't, and never counted as the next one's.
+    if _path is not None and _lost > _said:
+        _tell(_path, _lost - _said, None, hint=False)
+    _where, _lost, _path, _said = None, 0, None, 0
     if target is False:
         _on = False
         return
@@ -89,6 +95,7 @@ def sink(target: bool | str | TextIO = True, writable: Iterable[str] | bool = ()
         # between agents sharing a file. A copy of `record`'s descriptor, so
         # every writer in this process writes through the one file checked.
         _where = Lines(os.dup(record(target, writable)))
+        _path = target
     else:
         _where = target
 
@@ -234,14 +241,21 @@ def missing(path: str, others: int = 0, hint: bool = True) -> int:
     """Say on stderr how many records never reached the log at `path`, if any,
     and return that: this process's, and `others` its helpers counted. `hint`
     off when what to do has been said."""
+    global _said
     count, why = finish()
+    if path == _path:
+        count, _said = count - _said, count
     count += others
     if count:
-        print(f"hlyn: {count} record{'s were' if count > 1 else ' was'} not written to the log {path}"
-              f"{f': {why.strerror}' if why is not None and why.strerror else ''}."
-              + ("\n      Make room there, or log to another disk with --log PATH." if hint else ""),
-              file=sys.stderr)
+        _tell(path, count, why, hint)
     return count
+
+
+def _tell(path: str, count: int, why: OSError | None, hint: bool) -> None:
+    print(f"hlyn: {count} record{'s were' if count > 1 else ' was'} not written to the log {path}"
+          f"{f': {why.strerror}' if why is not None and why.strerror else ''}."
+          + ("\n      Make room there, or log to another disk with --log PATH." if hint else ""),
+          file=sys.stderr)
 
 
 def off() -> None:
@@ -343,8 +357,8 @@ def unwritten() -> int:
 
 def fresh() -> None:
     """In a process just forked: what waits is the parent's to write, not this one's."""
-    global _where, _lost
-    _where, _lost = None, 0
+    global _where, _lost, _path, _said
+    _where, _lost, _path, _said = None, 0, None, 0
 
 
 def flush() -> None:

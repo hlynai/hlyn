@@ -21,6 +21,18 @@ import pytest
 
 BLOCK = 4096  # both file systems hand out space in these
 
+# Each command takes a second or two. One once sat for 7 h 38 min in a full
+# run overnight, then went on and passed (cause not found: FINDINGS); a stuck
+# one fails in this time, named, instead of holding the suite.
+WAIT = 60
+
+
+def _run(command: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(command, check=check, capture_output=True, text=True, timeout=WAIT)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"{' '.join(command[:2])} did not finish in {WAIT} s")
+
 
 class Disk:
     def __init__(self, path: str) -> None:
@@ -71,20 +83,19 @@ def disk(folder: str) -> Iterator[Disk]:
     os.mkdir(at)
     if sys.platform == "darwin":
         image = os.path.join(folder, "disk.dmg")
-        subprocess.run(["hdiutil", "create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "hlyn-test",
-                        "-o", image], check=True, capture_output=True)
-        got = subprocess.run(["hdiutil", "attach", "-nobrowse", "-noautoopen", "-owners", "on",
-                              "-mountpoint", at, image], check=True, capture_output=True, text=True)
+        _run(["hdiutil", "create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "hlyn-test",
+              "-o", image])
+        got = _run(["hdiutil", "attach", "-nobrowse", "-noautoopen", "-owners", "on",
+                    "-mountpoint", at, image])
         device = got.stdout.split()[0]
         # The device, not the mount point: that leaves the disk attached (FINDINGS, sparse image).
         end = ["hdiutil", "detach", "-quiet", "-force", device]
     else:
-        got = subprocess.run(["mount", "-t", "tmpfs", "-o", "size=256k", "tmpfs", at],
-                             check=False, capture_output=True, text=True)
+        got = _run(["mount", "-t", "tmpfs", "-o", "size=256k", "tmpfs", at], check=False)
         if got.returncode:
             pytest.skip(f"can't mount a small disk here: {got.stderr.strip()}")
         end = ["umount", "-l", at]
     try:
         yield Disk(at)
     finally:
-        subprocess.run(end, check=True, capture_output=True)
+        _run(end)

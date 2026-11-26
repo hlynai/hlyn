@@ -220,6 +220,62 @@ def test_the_rows_of_a_process_just_forked_are_its_own(tmp_path, monkeypatch):
         log.sink(True)
 
 
+def test_losses_are_said_under_the_log_that_lost_them(tmp_path, monkeypatch, capsys):
+    """A record one log lost is said, by its name, when records go elsewhere,
+    and never counted as the next log's."""
+    first, second = str(tmp_path / "a.jsonl"), str(tmp_path / "b.jsonl")
+    log.sink(first)
+    try:
+        monkeypatch.setattr(log.Lines, "flush", lambda self: None)  # nothing gets out
+        log.emit("lost")
+        log.sink(second)
+        monkeypatch.undo()
+        said = capsys.readouterr().err
+        print(repr(said), log.unwritten())
+        assert said == f"hlyn: 1 record was not written to the log {first}.\n"
+        assert log.unwritten() == 0
+        log.emit("kept")
+        assert log.missing(second) == 0
+    finally:
+        log.sink(True)
+    print(rows(first), rows(second))
+    assert rows(first) == [] and [row["kind"] for row in rows(second)] == ["kept"]
+    assert capsys.readouterr().err == ""
+
+
+def test_a_log_that_lost_nothing_is_left_without_a_word(tmp_path, capsys):
+    first, second = str(tmp_path / "a.jsonl"), str(tmp_path / "b.jsonl")
+    log.sink(first)
+    try:
+        log.emit("kept")
+        log.sink(second)
+        print(log.unwritten())
+        assert log.unwritten() == 0
+    finally:
+        log.sink(True)
+    assert capsys.readouterr().err == ""
+    assert [row["kind"] for row in rows(first)] == ["kept"]
+
+
+def test_a_loss_already_said_is_not_said_again(tmp_path, monkeypatch, capsys):
+    path = str(tmp_path / "a.jsonl")
+    log.sink(path)
+    try:
+        monkeypatch.setattr(log.Lines, "flush", lambda self: None)
+        log.emit("one")
+        log.emit("two")
+        assert log.missing(path, hint=False) == 2
+        log.emit("three")  # lost too, and not yet said
+        assert log.missing(path, hint=False) == 1
+    finally:
+        log.sink(True)
+        monkeypatch.undo()
+    said = capsys.readouterr().err
+    print(repr(said))
+    assert said == (f"hlyn: 2 records were not written to the log {path}.\n"
+                    f"hlyn: 1 record was not written to the log {path}.\n")
+
+
 def test_near_and_stopped_rows(tmp_path):
     path = str(tmp_path / "r.jsonl")
     log.sink(path)

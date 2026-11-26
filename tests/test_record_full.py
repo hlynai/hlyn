@@ -20,6 +20,7 @@ import textwrap
 import time
 
 import pytest
+import smalldisk
 from conftest import SRC, enforces
 from smalldisk import disk
 
@@ -462,6 +463,19 @@ def test_a_command_that_failed_keeps_its_own_exit_code_when_the_record_is_not_wh
         log = small.record(ROOM)
         status, err, _ = run(log, FILES + "raise SystemExit(7)", [])
         assert status == 7 and lost(err) > 0
+
+
+def test_a_disk_command_that_hangs_fails_named_and_in_time(monkeypatch):
+    """A stuck command fails the test it is in, with its name, in WAIT seconds;
+    one that finishes is let through."""
+    monkeypatch.setattr(smalldisk, "WAIT", 1)
+    began = time.monotonic()
+    with pytest.raises(pytest.fail.Exception) as stuck:
+        smalldisk._run(["sleep", "30"])
+    took = time.monotonic() - began
+    print(f"{stuck.value} after {took:.1f}s;", smalldisk._run(["echo", "fine"]).stdout.strip())
+    assert str(stuck.value) == "sleep 30 did not finish in 1 s" and took < 5
+    assert smalldisk._run(["echo", "fine"]).stdout == "fine\n"
 
 
 @pytest.mark.parametrize("room", [0, 1, 100, 4095, 4096, 4097, 9000])
