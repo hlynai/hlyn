@@ -137,3 +137,19 @@ def test_no_report_still_logs_every_refusal(tmp_path, quiet):
         if any(target.endswith("secret.txt") for target in denied):
             break
     assert any(target.endswith("secret.txt") for target in denied)
+
+
+def test_output_the_caller_had_not_flushed_is_written_once(tmp_path):
+    """`hlyn run` called from a longer-lived process (`cli.main`): what that
+    process printed and Python still held is written once, not again by the
+    forked child before its exec."""
+    if not enforces():
+        pytest.skip("this machine can't enforce")
+    caller = ("import sys\nfrom hlyn import cli\nprint('before the run')\n"
+              "code = cli.main(['run', '--no-log', '--no-report', '--', '/bin/echo', 'the command'])\n"
+              "print('after the run', code)\n")
+    done = subprocess.run([sys.executable, "-c", caller], env={**os.environ, "PYTHONPATH": SRC},
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    print(repr(done.stdout))
+    assert done.stdout.count("before the run") == 1
+    assert "the command" in done.stdout and done.stdout.count("after the run 0") == 1

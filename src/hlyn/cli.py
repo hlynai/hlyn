@@ -824,10 +824,25 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     # The run's processes, hlyn's own among them told apart (`tree`): orphans
     # come to this process, not pid 1, once the proxy has detached (above).
     helpers = tree.Helpers()
-    adopting = tree.subreaper() if sys.platform == "linux" else "not counted on macOS yet"
+    marked = None  # macOS: the run's canary (`canary.py`), where its processes are counted
+    if sys.platform == "linux":
+        adopting = tree.subreaper()
+    else:
+        adopting = "not counted on macOS yet"
+        if spent is not None:
+            from . import canary
+
+            made = canary.Canary.make(grants.reads(), grants.writes())
+            if isinstance(made, str):
+                adopting = made
+            else:
+                marked = made
+                read = grants.read if isinstance(grants.read, tuple) else ()  # True: no canary was made
+                grants = grants.with_(read=(*read, made.path))
     try:
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
         left, leave = os.pipe()  # the same
+        jail._flush()  # else the child writes what this process holds a second time
         pid = os.fork()
         if pid == 0:
             signal.set_wakeup_fd(-1)
@@ -973,6 +988,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             os.close(heard)
         if adopting is None:
             tree.subreaper(False)  # this process may go on to other work (a test, the library)
+        if marked is not None:
+            marked.remove()
         signal.set_wakeup_fd(old_wake)
         signal.signal(signal.SIGCHLD, old_chld)
         for sig, handler in restore.items():
