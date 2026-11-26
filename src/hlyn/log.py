@@ -242,8 +242,9 @@ def missing(path: str, others: int = 0, hint: bool = True) -> int:
     and return that: this process's, and `others` its helpers counted. `hint`
     off when what to do has been said."""
     global _said
-    count, why = finish()
-    if path == _path:
+    count, why = 0, None
+    if path == _path:  # a log left behind said its own when it was left (`sink`)
+        count, why = finish()
         count, _said = count - _said, count
     count += others
     if count:

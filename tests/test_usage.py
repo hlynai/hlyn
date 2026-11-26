@@ -276,6 +276,25 @@ def test_a_loss_already_said_is_not_said_again(tmp_path, monkeypatch, capsys):
                     f"hlyn: 1 record was not written to the log {path}.\n")
 
 
+def test_a_log_left_is_not_blamed_for_the_next_ones_losses(tmp_path, monkeypatch, capsys):
+    """`missing` for a log no longer in use (`seal_at_exit`'s, after a switch)
+    says nothing of what the log in use lost."""
+    first, second = str(tmp_path / "a.jsonl"), str(tmp_path / "b.jsonl")
+    log.sink(first)
+    log.sink(second)
+    try:
+        monkeypatch.setattr(log.Lines, "flush", lambda self: None)
+        log.emit("lost")
+        left, now = log.missing(first), log.missing(second, hint=False)
+    finally:
+        log.sink(True)
+        monkeypatch.undo()
+    said = capsys.readouterr().err
+    print(left, now, repr(said))
+    assert (left, now) == (0, 1)
+    assert said == f"hlyn: 1 record was not written to the log {second}.\n"
+
+
 def test_near_and_stopped_rows(tmp_path):
     path = str(tmp_path / "r.jsonl")
     log.sink(path)
