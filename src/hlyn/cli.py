@@ -640,6 +640,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         _log(plan)
         usage.limits(chosen.rows())
     held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
+    began = time.time()  # a lock file newer than this, left by a stop, is named (T8)
     failed, status, finished = True, 0, False
     try:
         ear.start()
@@ -663,6 +664,10 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         if blocked is not None:
             blocked.close()
         stopped = full is not None and full.stopped is not None
+        if stopped and book is not None:
+            from . import locks
+
+            book.locks = locks.left(plan.write if isinstance(plan.write, tuple) else (os.getcwd(),), began)
         if spent is not None:
             spent.stopped = stopped
             spent.write(*((book.refusals(), book.unlogged) if book is not None else (0, 0)))

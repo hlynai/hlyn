@@ -533,6 +533,7 @@ class Report:
         self.stopped = ""  # why hlyn stopped the command, if it did
         self.terminal: list[str] = []  # what was done to put the terminal back after (terminal.put_back)
         self.leftovers: dict[str, Any] | None = None  # what the command left running, and what became of it
+        self.locks: list[str] = []  # git lock files a stop left (locks.left)
         self.unwritten = 0  # records of every writer that never reached the log file
         self.sealed: bool | None = None  # whether the log file was sealed at the end; None: no file
         self.waits: dict[str, float] = {}  # helper -> seconds its oldest log line has waited (`full.py`)
@@ -1014,6 +1015,7 @@ class Report:
             "stopped": self.stopped or None,
             "terminal": self.terminal or None,
             "leftovers": self.leftovers,
+            "locks": self.locks or None,
             "record": None if self.sealed is None else {"unwritten": self.unwritten, "sealed": self.sealed},
             "system": self.system,
             "removed_env": self.env,
@@ -1088,7 +1090,9 @@ class Report:
         got = {} if self.silent else self.leftovers or {}
         count, names = got.get("value") or 0, ", ".join(got.get("names") or [])
         programs = f"{count} program{'s' if count != 1 else ''}"
-        rows = []
+        from .locks import rows as lock_rows
+
+        rows = [] if self.silent else lock_rows(self.locks)
         if got.get("kept") and count:
             shown = got.get("pids") or []
             pids = " ".join(str(pid) for pid in shown)
