@@ -141,6 +141,7 @@ class Limits:
     keep_running: bool = False  # leave what the command started running when it ends (T36)
     file_size: int | None = None  # bytes: no file the command writes grows past it (RLIMIT_FSIZE)
     files: int | None = None  # descriptors each process may hold open at once (RLIMIT_NOFILE)
+    core_dumps: bool = False  # let a crash write a core file of the command's memory (T30)
 
     @property
     def unrecorded(self) -> bool:
@@ -158,6 +159,9 @@ class Limits:
             rows.append({"limit": "file-size", "value": said(self.file_size), "by": "kernel (RLIMIT_FSIZE)"})
         if self.files is not None:
             rows.append({"limit": "files", "value": str(self.files), "by": "kernel (RLIMIT_NOFILE)"})
+        mac = "; macOS's own crash reports are not covered" if sys.platform == "darwin" else ""
+        by = f"kernel (RLIMIT_CORE){mac}"
+        rows.append({"limit": "crash-dumps", "value": "allowed" if self.core_dumps else "off", "by": by})
         return rows
 
     def apply(self) -> None:
@@ -173,6 +177,15 @@ class Limits:
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         if self.files is not None:  # soft = hard: the command can't raise it back
             resource.setrlimit(resource.RLIMIT_NOFILE, (self.files, self.files))
+        if not self.core_dumps:
+            # 1, not 0: a core file needs a page, so 1 writes none, and the
+            # kernel skips a piped core (core_pattern "|...") only at exactly
+            # 1. Hard too, so the command can't raise it. A hard limit already
+            # 0 can't be raised to 1: then 0 (no core file; a piped one may
+            # still be made, HL-83).
+            _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+            least = 1 if hard == resource.RLIM_INFINITY or hard >= 1 else 0
+            resource.setrlimit(resource.RLIMIT_CORE, (least, least))
 
 
 DEFAULT = Limits()  # what a run gets with no limit flag
@@ -187,6 +200,9 @@ def flags(p: argparse.ArgumentParser) -> None:
                    help="no file the command writes may grow past SIZE (64MB): a write past it fails")
     p.add_argument("--files", metavar="N",
                    help="each of the command's processes may hold at most N files and sockets open at once")
+    p.add_argument("--core-dumps", action="store_true",
+                   help="let a crash of the command write a core file (a copy of its memory, secrets in it "
+                        "included); off by default")
     p.add_argument("--keep-running", action="store_true",
                    help="leave running what the command started and left behind (they stay confined); "
                         "by default hlyn ends them when the command ends")
@@ -201,7 +217,8 @@ def read(args: argparse.Namespace) -> Limits:
         files = None if args.files is None else count("--files", args.files, _most_files())
     except ValueError as exc:
         raise Invalid(str(exc)) from None
-    return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files)
+    return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
+                  core_dumps=args.core_dumps)
 
 
 def _most_files() -> int:
