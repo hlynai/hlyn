@@ -159,10 +159,29 @@ class Limits:
             rows.append({"limit": "file-size", "value": said(self.file_size), "by": "kernel (RLIMIT_FSIZE)"})
         if self.files is not None:
             rows.append({"limit": "files", "value": str(self.files), "by": "kernel (RLIMIT_NOFILE)"})
+        if sys.platform == "linux":
+            rows.append({"limit": "out-of-memory", "value": "the agent goes first",
+                         "by": "kernel (oom_score_adj 1000 on the command)"})
         mac = "; macOS's own crash reports are not covered" if sys.platform == "darwin" else ""
         by = f"kernel (RLIMIT_CORE){mac}"
         rows.append({"limit": "crash-dumps", "value": "allowed" if self.core_dumps else "off", "by": by})
         return rows
+
+    @staticmethod
+    def first() -> None:
+        """Linux, in the command's own process before the seal (after it,
+        /proc is not the command's to write): when memory runs out, the
+        kernel ends the agent before anything else of the user's, the editor
+        or the shell it was started from (hlyn and its gate stay at 0). Its
+        children inherit it; Landlock keeps it from writing a lower one."""
+        if sys.platform != "linux":
+            return
+        try:
+            with open("/proc/self/oom_score_adj", "w") as fh:
+                fh.write("1000")
+        except OSError as exc:
+            print(f"hlyn: couldn't make the agent the first to go when memory runs out: {exc.strerror}",
+                  file=sys.stderr)
 
     def apply(self) -> None:
         """In the command's own process, before exec: the limits the kernel

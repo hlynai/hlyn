@@ -881,6 +881,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                     if own and sys.platform == "linux":
                         procns.contain()  # the command's own /proc, or its own pid's (`_own`)
                     mine = _own(grants) if own else grants
+                    chosen.first()  # out of memory, the agent goes first (not procns's pid 1)
                     if way is None:
                         jail._spawn(cmd, mine, where, ear.tag, keep=keep, last=chosen.apply)
                     else:

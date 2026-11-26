@@ -698,7 +698,7 @@ hlyn writes one JSON object per line, to stderr by default (or `--log FILE` / `l
 
 | Record | Written when |
 |---|---|
-| `limits` | First, under `hlyn run --log FILE`: each limit, its value and how it is enforced |
+| `limits` | First, under `hlyn run --log FILE`: each limit, its value and how it is enforced. Some are always there: what is left running is ended (`leftovers`), crash dumps are off (`crash-dumps`), and on Linux, when memory runs out, the kernel ends the agent first (`out-of-memory`: the command and what it starts get `oom_score_adj` 1000, hlyn stays at 0, and the agent can't lower it) |
 | `usage` | Last, before the final seal: how the run ended (`status`: `exited`, `stopped`, `hlyn-error`; `exit` or `signal`) and what it used (`wall` seconds, `cpu`, `memory_peak`, each with how it was measured), `left_running` (how many programs the command started were still running when it ended, with their names and pids, hlyn's own processes left out: on Linux found as hlyn's descendants, on macOS by a file only the run may read; `off` with why where they can't be told; then `ended`, how many hlyn ended, with any `survivors`, or `kept` with `--keep-running`), `refusals`, and `unwritten` records |
 | `stopped` | hlyn stopped the command: which limit, its value and what was seen |
 | `near` | A limit passed 80% of its value |

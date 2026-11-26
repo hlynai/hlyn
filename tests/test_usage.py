@@ -44,6 +44,8 @@ def run(work, code: str, *flags: str) -> tuple[int, list[dict], dict]:
     return done.returncode, got, last
 
 
+OOM = [{"limit": "out-of-memory", "value": "the agent goes first",
+        "by": "kernel (oom_score_adj 1000 on the command)"}] if sys.platform == "linux" else []
 CORE_BY = "kernel (RLIMIT_CORE)" + (
     "; macOS's own crash reports are not covered" if sys.platform == "darwin" else "")
 
@@ -60,7 +62,7 @@ def test_limits_come_first_and_usage_last_before_the_final_seal(work, net):
     assert got[0]["v"] == usage.VERSION
     assert got[0]["limits"] == [{"limit": "log-full", "value": "stop after 5s", "by": "watched by hlyn"},
                                 {"limit": "leftovers", "value": "ended when the command ends", "by": "hlyn"},
-                                {"limit": "crash-dumps", "value": "off", "by": CORE_BY}]
+                                *OOM, {"limit": "crash-dumps", "value": "off", "by": CORE_BY}]
     assert got[0]["pid"] == got[-2]["pid"], "the launcher writes both, not the command"
 
 
