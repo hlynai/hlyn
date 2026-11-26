@@ -67,7 +67,7 @@ hlyn = "hlyn.cli:main"
 hook-dirs = "hlyn.__pyinstaller:get_hook_dirs"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "hypothesis>=6", "mutmut>=3"]
+dev = ["pytest>=8", "pytest-timeout>=2", "hypothesis>=6", "mutmut>=3"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hlyn"]
@@ -156,6 +156,14 @@ testpaths = ["tests"]
 # silently import the unmutated original instead.
 pythonpath = ["src"]
 addopts = "-q --strict-markers"
+# Every test has a hard deadline (pytest-timeout): a test that hangs, or a
+# stop that never ends while chains fork, fails named instead of holding the
+# machine (three overloads, the last 2026-11-26). Set from the slowest test
+# measured; a test that needs longer says so with @pytest.mark.timeout(n).
+# "signal" interrupts the test itself, so its own cleanup (killpg of its
+# process group) still runs.
+timeout = 600
+timeout_method = "signal"
 # The outside black-box probe keeps its own name: tests/ironclad.py, ironclad().
 python_files = ["test_*.py", "ironclad.py"]
 python_functions = ["test_*", "ironclad"]
