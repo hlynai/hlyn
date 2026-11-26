@@ -531,6 +531,7 @@ class Report:
         self.system = 0  # refusals of OS plumbing no flag allows: see `judge`
         self.more = 0  # refusals not kept: every one past LIMIT distinct kinds, and the gate's dropped lines
         self.stopped = ""  # why hlyn stopped the command, if it did
+        self.terminal: list[str] = []  # what was done to put the terminal back after (terminal.put_back)
         self.unwritten = 0  # records of every writer that never reached the log file
         self.sealed: bool | None = None  # whether the log file was sealed at the end; None: no file
         self.waits: dict[str, float] = {}  # helper -> seconds its oldest log line has waited (`full.py`)
@@ -1010,6 +1011,7 @@ class Report:
             "more": self.more,
             "unlogged": self.unlogged,
             "stopped": self.stopped or None,
+            "terminal": self.terminal or None,
             "record": None if self.sealed is None else {"unwritten": self.unwritten, "sealed": self.sealed},
             "system": self.system,
             "removed_env": self.env,
@@ -1075,7 +1077,16 @@ class Report:
             out.append(self._removed())
         if items and self.why:
             out.append(f"hlyn: this list may be incomplete: {self.why}.")
+        out.extend(self._screen())
         return "\n".join(out) + "\n" if out else ""
+
+    def _screen(self) -> list[str]:
+        """A row when hlyn couldn't be sure the terminal is as it was."""
+        doubts = ("the terminal didn't", "the terminal could")
+        unsure = [said for said in self.terminal if said.startswith(doubts)]
+        if not unsure:
+            return []
+        return [f"hlyn: {unsure[0]}.", "      If the screen looks wrong, run: reset"]
 
     def _listed(self, items: list[Entry], cmd: list[str]) -> list[str]:
         """The refusals as rows, then what allows them all, for `text`."""
@@ -1122,7 +1133,7 @@ class Report:
             items = [e for e in items if not e.quiet]
         killed = code == -signal.SIGSYS
         if not items:
-            return self.text(code, cmd) if killed else ""
+            return self.text(code, cmd) if killed else "".join(row + "\n" for row in self._screen())
         stream = stream or sys.stderr
         paint, cols = Paint(stream), width(stream)
         count = len(items) + self.more
@@ -1175,7 +1186,7 @@ class Report:
             lines.append(paint(f"  every refusal: {tilde(log)}", "dim"))
         if items and self.why:
             lines.append(paint(f"  this list may be incomplete: {self.why}", "dim"))
-        return "\n".join(lines) + "\n"
+        return "\n".join([*lines, *self._screen()]) + "\n"
 
     def _group(self, items: list[Entry]) -> list[Entry]:
         """Entries sharing one suggested flag, folded into a single line.

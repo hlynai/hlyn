@@ -25,7 +25,7 @@ import time
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
-from . import __version__, agents, jail, limits, spec
+from . import __version__, agents, jail, limits, spec, terminal
 from .error import Error, Invalid
 from .policy import Policy, plain, ports, preset, presets
 
@@ -632,13 +632,25 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         full, spent = Full(plan.log, chosen.unrecorded), usage.Run()
         _log(plan)
         usage.limits(chosen.rows())
+    held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
+    failed, status, finished = True, 0, False
     try:
         ear.start()
         book = report.Report(plan)
         book.silent = quiet
         book.blocked = blocked
         failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full, spent)
+        finished = True
     finally:
+        # Before anything is written: a report drawn on the command's screen
+        # vanishes with it. Only when the command couldn't put it back itself.
+        ended = not finished or (not failed and os.WIFSIGNALED(status)) or (
+            full is not None and full.stopped is not None)
+        if held is not None and ended:
+            done = terminal.put_back(held)
+            if book is not None:
+                book.terminal = done
+        terminal.close(held)
         ear.close()
         if blocked is not None:
             blocked.close()

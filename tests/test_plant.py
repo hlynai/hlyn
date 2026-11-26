@@ -99,3 +99,16 @@ def test_a_run_where_every_test_skips_is_broken_not_passing(tree):
     results = plant.run(tree, ["tests"], [])
     print([plant.shown(r) for r in results])
     assert len(results) == 1 and results[0].verdict == "broken" and "0 tests ran" in results[0].why
+
+
+def test_a_named_test_that_does_not_exist_is_an_error_not_a_pass(tree):
+    got = one(tree, "n * 2", "n * 3", ["test_double", "test_tripple"])
+    assert got.verdict == "broken" and "test_tripple" in got.why
+
+
+def test_a_named_test_skipped_here_is_not_expected_to_fail(tree):
+    """As a Linux-only test named in a plant run on macOS."""
+    with open(os.path.join(tree, "tests", "test_tiny.py"), "a") as fh:
+        fh.write("\nimport pytest\n\n@pytest.mark.skip('another system')\ndef test_elsewhere():\n    pass\n")
+    got = one(tree, "n * 2", "n * 3", ["test_double", "test_elsewhere"])
+    assert (got.verdict, got.failed) == ("caught", ["test_double"])

@@ -17,7 +17,8 @@ with a syntax error read as "caught", and a plant that hung the run. So here:
 
 A plants file defines ARGS (pytest arguments: the tests to run) and PLANTS:
 dicts of name, file (relative to the root), old, new, expect (the test
-names that must fail, as JUnit names them: `test_x[case]`) and, for a plant
+names that must fail, as JUnit names them: `test_x[case]`; one skipped on
+this system is not expected to, one that doesn't exist is an error) and, for a plant
 whose tests only one system runs, on ("linux" or "darwin"). Each plant
 runs in a fresh copy of src/, tests/, pyproject.toml and the built native
 libraries. Exit 0 when every plant is caught.
@@ -50,18 +51,21 @@ class Result:
     why: str = ""
 
 
-def outcomes(report: str) -> tuple[list[str], list[str], int]:
-    """The failed tests, the errored ones, and how many ran, from JUnit XML."""
-    failed, errored, ran = [], [], 0
+def outcomes(report: str) -> tuple[list[str], list[str], list[str], list[str]]:
+    """The failed tests, the errored ones, those that ran and those skipped,
+    from pytest's JUnit XML."""
+    failed, errored, ran, skipped = [], [], [], []
     for case in ET.parse(report).iter("testcase"):  # noqa: S314 - written by pytest in this run, not input
-        ran += 1
+        name = case.get("name", "?")
+        if case.find("skipped") is not None:
+            skipped.append(name)
+            continue
+        ran.append(name)
         if case.find("failure") is not None:
-            failed.append(case.get("name", "?"))
+            failed.append(name)
         elif case.find("error") is not None:
-            errored.append(case.get("name", "?"))
-        elif case.find("skipped") is not None:
-            ran -= 1
-    return failed, errored, ran
+            errored.append(name)
+    return failed, errored, ran, skipped
 
 
 def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: float) -> Result:
@@ -100,15 +104,19 @@ def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: 
         if not os.path.exists(report):
             return Result(name, "broken", why=f"pytest wrote no report (exit {done.returncode}): "
                                               + (done.stdout + done.stderr)[-200:])
-        failed, errored, ran = outcomes(report)
+        failed, errored, ran, skipped = outcomes(report)
         if errored:
             return Result(name, "broken", failed, f"tests errored: {errored}")
-        if done.returncode not in (0, 1) or ran == 0:
-            return Result(name, "broken", failed, f"exit {done.returncode}, {ran} tests ran")
+        if done.returncode not in (0, 1) or not ran:
+            return Result(name, "broken", failed, f"exit {done.returncode}, {len(ran)} tests ran")
         if edit is None:
             return Result(name, "passes" if not failed else "broken", failed,
                           "" if not failed else "the run with no plant fails")
-        expect = sorted(edit.get("expect", []))
+        unknown = [test for test in edit.get("expect", []) if test not in ran + skipped]
+        if unknown:
+            return Result(name, "broken", failed, f"named tests that don't exist: {unknown}")
+        # A named test skipped here (another system's) is not expected to fail here.
+        expect = sorted(test for test in edit.get("expect", []) if test in ran)
         if sorted(failed) == expect:
             return Result(name, "caught", failed)
         return Result(name, "missed", failed, f"expected to fail: {expect}")
