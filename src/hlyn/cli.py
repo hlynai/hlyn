@@ -978,7 +978,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             tree.reap(pid)
         if spent is not None:
             spent.failed = failed
-            spent.left = _left(adopting, helpers)
+            spent.left = _left(adopting, helpers, marked, grants, ear.tag, way)
         return failed, status
     finally:
         for fd in (r, left):
@@ -998,9 +998,28 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             os.close(fd)
 
 
-def _left(adopting: str | None, helpers: Any) -> dict[str, Any]:
+def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
+          tag: str | None = None, way: Any = None) -> dict[str, Any]:
     """What the command left running when it ended, for the `usage` row: the
-    run's processes still alive (`tree.members`), or why they can't be told."""
+    run's processes still alive (`tree.members` on Linux, `canary` on macOS),
+    or why they can't be told. Never raises: the count can't change how the
+    run ends."""
+    try:
+        return _count(adopting, helpers, marked, grants, tag, jail._port(way) if way is not None else None)
+    except (Error, OSError, ValueError) as exc:
+        return {"off": f"couldn't count them: {exc}"}
+
+
+def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | None, tag: str | None,
+           port: int | None) -> dict[str, Any]:
+    if marked is not None and grants is not None:
+        from .core import mac
+
+        told = marked.members(mac.profile(grants, tag, port))
+        if isinstance(told, str):
+            return {"off": told}
+        method = "this user's processes that may read the run's canary and not its twin (sandbox_check)"
+        return {"value": len(told), "names": [who.name for _, who in told[:5]], "method": method}
     if adopting is not None:
         return {"off": adopting}
     from . import tree

@@ -29,12 +29,18 @@ import ctypes
 import os
 import secrets
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
 from collections.abc import Iterable
+from typing import NamedTuple
 
 _CHECK_NONE, _CHECK_PATH, _NO_REPORT = 0, 1, 0x40000000
+
+# proc_pidinfo flavours and their structs' sizes (<sys/proc_info.h>).
+_BSDINFO, _BSDINFO_SIZE = 3, 136  # struct proc_bsdinfo
+_UNIQUE, _UNIQUE_SIZE = 17, 56  # struct proc_uniqidentifierinfo
 
 PLACES = ("~/Library/Caches/hlyn/runs", "$TMPDIR/hlyn-runs", "/private/tmp/hlyn-runs-$UID")
 
@@ -43,7 +49,51 @@ def _api() -> ctypes.CDLL:
     lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
     lib.sandbox_check.restype = ctypes.c_int
+    lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
     return lib
+
+
+class Ident(NamedTuple):
+    """Who a process is: its user, when it started (microseconds since the
+    epoch), and its unique id, which the kernel never gives another process
+    while the machine is up (a pid it reuses within a second)."""
+
+    uid: int
+    start: int
+    unique: int
+    name: str
+
+
+def pids(api: ctypes.CDLL | None = None) -> list[int]:
+    """Every process on the machine now."""
+    lib = api or _api()
+    room = lib.proc_listallpids(None, 0) + 64
+    found = (ctypes.c_int * room)()
+    count = lib.proc_listallpids(found, ctypes.sizeof(found))
+    return [pid for pid in found[:max(count, 0)] if pid > 0]
+
+
+def ident(pid: int, api: ctypes.CDLL | None = None) -> Ident | None:
+    """Who `pid` is now, or None if it is gone, has exited (proc_pidinfo
+    answers nothing for a zombie: measured), or is not this user's to ask."""
+    lib = api or _api()
+    bsd = ctypes.create_string_buffer(_BSDINFO_SIZE)
+    unique = ctypes.create_string_buffer(_UNIQUE_SIZE)
+    if (lib.proc_pidinfo(pid, _BSDINFO, 0, bsd, _BSDINFO_SIZE) != _BSDINFO_SIZE
+            or lib.proc_pidinfo(pid, _UNIQUE, 0, unique, _UNIQUE_SIZE) != _UNIQUE_SIZE):
+        return None
+    uid = struct.unpack_from("<I", bsd.raw, 20)[0]
+    seconds, micro = struct.unpack_from("<QQ", bsd.raw, 120)
+    name = bsd.raw[64:96].split(b"\0", 1)[0].decode("utf-8", "backslashreplace")
+    return Ident(uid, seconds * 1_000_000 + micro, struct.unpack_from("<Q", unique.raw, 16)[0], name)
+
+
+def same(pid: int, was: Ident, api: ctypes.CDLL | None = None) -> bool:
+    """Whether `pid` is still the process `was` described: checked before
+    every signal, so a pid the kernel has given to another is never sent one."""
+    now = ident(pid, api)
+    return now is not None and (now.uid, now.start, now.unique) == (was.uid, was.start, was.unique)
 
 
 def _place(name: str) -> str:
@@ -65,6 +115,17 @@ def _covered(folder: str, grants: Iterable[str] | bool) -> str | None:
     return None
 
 
+def send(pid: int, was: Ident, number: int, api: ctypes.CDLL | None = None) -> bool:
+    """Signal `pid` only while it is the process `was` described; whether it was sent."""
+    if not same(pid, was, api):
+        return False
+    try:
+        os.kill(pid, number)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 class Canary:
     """One run's canary and twin, in a folder no grant covers."""
 
@@ -73,6 +134,27 @@ class Canary:
         self.path = os.path.join(folder, "canary")
         self.twin = os.path.join(folder, "twin")
         self.inodes: tuple[int, int] = (0, 0)
+        self.tested: list[str | None] = []  # the self-test's answer, once asked
+
+    def members(self, profile: str, api: ctypes.CDLL | None = None) -> list[tuple[int, Ident]] | str:
+        """The run's live processes (this user's, confined, told by the
+        canary), each with who it is; or why they can't be told. The
+        self-test runs before the first scan; the files are checked after
+        each (a file made again has another inode, so a change before the
+        scan is still seen after it)."""
+        lib = api or _api()
+        if not self.tested:
+            self.tested.append(self.selftest(profile, lib))
+        if self.tested[0] is not None:
+            return f"can't tell the run's processes: {self.tested[0]}"
+        found = []
+        for pid in pids(lib):
+            who = ident(pid, lib) if pid != os.getpid() else None
+            if who is not None and who.uid == os.getuid() and self.member(pid, lib):
+                found.append((pid, who))
+        if not self.intact():
+            return "can't tell the run's processes: its canary files were changed or removed"
+        return found
 
     @classmethod
     def make(cls, reads: Iterable[str] | bool, writes: Iterable[str] | bool) -> Canary | str:

@@ -11,6 +11,7 @@ among them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -90,8 +91,12 @@ def gone(pid, within=5.0):
 
 
 def read(path, within=5.0):
+    """The number a program writes to `path`, once it has: the file is made,
+    then written, so it can be there and still empty."""
     end = time.monotonic() + within
-    while not path.exists() and time.monotonic() < end:
+    while time.monotonic() < end:
+        with contextlib.suppress(OSError, ValueError):
+            return int(path.read_text())
         time.sleep(0.05)
     return int(path.read_text())
 
@@ -212,12 +217,14 @@ def test_a_refused_subreaper_is_said_not_counted_as_none(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS's answer")
-def test_on_macos_what_was_left_running_is_said_not_counted(tmp_path):
+def test_on_macos_what_was_left_running_is_counted_by_the_canary(tmp_path):
+    """The same command as on Linux; macOS counts by the canary (`canary.py`,
+    tests/test_canary.py has the rest)."""
     code, _, usage, err, work = launch(tmp_path, LEAVES, "30", "0")
     print(f"exit {code}; usage {usage}")
     os.kill(read(work / "pid"), signal.SIGKILL)
     assert code == 0, err
-    assert usage["left_running"] == {"off": "not counted on macOS yet"}
+    assert usage["left_running"]["value"] == 1 and usage["left_running"]["names"] == ["Python"]
 
 
 # hlyn's own namespace processes (`procns`): the outer one and pid 1 inside

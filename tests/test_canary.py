@@ -10,6 +10,7 @@ before anything is told by them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -104,17 +105,14 @@ def test_a_run_whose_grants_leave_no_folder_says_so(tmp_path):
                                                    "~/Library/Caches/hlyn/runs (under /)")
 
 
-@MAC
-def test_a_run_with_a_folder_left_is_not_counted_yet(tmp_path):
-    """The twin of the above: the canary is made; counting by it is HL-17.11."""
-    log, run = hlyn(tmp_path, command=("/bin/echo", "ran"))
-    run.wait(30)
-    left = usage(log)["left_running"]
-    print(left)
-    assert left == {"off": "not counted on macOS yet"}
+class Real:
+    """Everything but `sandbox_check` from the real library."""
+
+    def __getattr__(self, name):
+        return getattr(canary._api(), name)
 
 
-class Stub:
+class Stub(Real):
     """`sandbox_check` that answers `allowed` for every path, and says every
     process is confined."""
 
@@ -146,7 +144,7 @@ def test_the_selftest_passes_with_the_runs_own_profile_and_fails_when_macos_answ
         made.remove()
 
 
-class Everyone:
+class Everyone(Real):
     """`sandbox_check` that tells every process as the run's."""
 
     def sandbox_check(self, pid, operation, flags, *path):
@@ -167,7 +165,7 @@ def test_the_selftest_fails_when_every_process_is_told_as_the_runs():
         made.remove()
 
 
-class Late:
+class Late(Real):
     """`sandbox_check` that says the probe is the run's, but only after
     waiting long enough for it to have exited."""
 
@@ -235,3 +233,182 @@ def test_a_place_under_a_grant_is_passed_over():
     assert canary._covered(canary._place(canary.PLACES[0]), [home]) == home
     assert canary._covered(canary._place(canary.PLACES[0]), True) == "everything"
     assert canary._covered(canary._place(canary.PLACES[0]), ["/elsewhere"]) is None
+
+
+# HL-17.11: counting the run's processes by the canary.
+LEAVES = ("import os, sys, time\n"
+          "if os.fork() == 0:\n"
+          "    os.setsid()\n"
+          "    if os.fork() == 0:\n"
+          "        open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+          "        time.sleep(30)\n"
+          "        os._exit(0)\n"
+          "    os._exit(0)\n"
+          "os.wait()\n"
+          "time.sleep(float(sys.argv[2]))\n")
+
+
+def leaves(out, hold):
+    """The command: a detached program of its own (pid in `out`/pid), then `hold` seconds."""
+    return (sys.executable, "-c", LEAVES, str(out / "pid"), hold)
+
+
+def leftover(path, within=5.0):
+    """The pid the program writes to `path`, once it has: made, then written."""
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        with contextlib.suppress(OSError, ValueError):
+            return int(open(path).read())
+        time.sleep(0.02)
+    return int(open(path).read())
+
+
+@MAC
+def test_a_detached_program_is_counted_as_left_running_one_of_all(tmp_path):
+    out = tmp_path / "work"
+    out.mkdir()
+    log, run = hlyn(tmp_path, "--write", str(out), command=leaves(out, "0"))
+    run.wait(30)
+    left = leftover(out / "pid")
+    try:
+        everyone = len(canary.pids())
+        got = usage(log)["left_running"]
+        print(f"the program {left}, alive {canary.ident(left)}; {everyone} processes on the machine; {got}")
+        assert got["value"] == 1 and got["names"] == ["Python"]
+        assert got["method"] == ("this user's processes that may read the run's canary and not its twin "
+                                 "(sandbox_check)")
+    finally:
+        os.kill(left, 9)
+
+
+@MAC
+def test_a_command_that_leaves_nothing_running_is_counted_so(tmp_path):
+    waits = "import os\nif os.fork() == 0:\n    os._exit(0)\nos.wait()\n"
+    log, run = hlyn(tmp_path, command=(sys.executable, "-c", waits))
+    run.wait(30)
+    got = usage(log)["left_running"]
+    print(got)
+    assert got["value"] == 0 and got["names"] == []
+
+
+@MAC
+def test_a_twin_removed_while_the_run_lasts_tells_nothing(tmp_path):
+    """Without its twin every confined process of the user's would read as the
+    run's (39 apps, measured): nothing is counted, and nothing is ended."""
+    out = tmp_path / "work"
+    out.mkdir()
+    before = folders()
+    log, run = hlyn(tmp_path, "--write", str(out), command=leaves(out, "1.5"))
+    new = appears(before)
+    left = leftover(out / "pid")
+    for folder in new:
+        os.unlink(os.path.join(folder, "twin"))
+    run.wait(30)
+    try:
+        got = usage(log)["left_running"]
+        alive = canary.ident(left)
+        print(f"twin removed in {new}; {got}; the program {left} still {alive}")
+        assert got == {"off": "can't tell the run's processes: its canary files were changed or removed"}
+        assert alive is not None
+    finally:
+        os.kill(left, 9)
+
+
+@MAC
+def test_a_signal_goes_only_to_the_process_it_was_meant_for():
+    """A pid the kernel gave to another process is never signalled: who it is
+    (uid, start, unique id) is checked first."""
+    sleeper = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        who = canary.ident(sleeper.pid)
+        other = who._replace(unique=who.unique + 1)
+        later = who._replace(start=who.start + 1)
+        refused = (canary.send(sleeper.pid, other, 15), canary.send(sleeper.pid, later, 15))
+        time.sleep(0.2)
+        alive = sleeper.poll() is None
+        sent = canary.send(sleeper.pid, who, 15)
+        code = sleeper.wait(5)
+        print(f"{who}; another's id: {refused}, alive after {alive}; its own: {sent}, exit {code}")
+        assert refused == (False, False) and alive
+        assert sent is True and code == -15
+        assert canary.send(sleeper.pid, who, 15) is False, "gone now: nothing to send to"
+    finally:
+        if sleeper.poll() is None:
+            sleeper.kill()
+
+
+@MAC
+def test_a_process_that_has_exited_is_not_counted(tmp_path):
+    """The program left running has a child that exited unwaited for (a
+    zombie): one is running, not two."""
+    out = tmp_path / "work"
+    out.mkdir()
+    zombie = "        if os.fork() == 0:\n            os._exit(0)\n"
+    keeps = LEAVES.replace("        open(sys.argv[1]", zombie + "        open(sys.argv[1]")
+    command = (sys.executable, "-c", keeps, str(out / "pid"), "0")
+    log, run = hlyn(tmp_path, "--write", str(out), command=command)
+    run.wait(30)
+    left = leftover(out / "pid")
+    try:
+        got = usage(log)["left_running"]
+        states = subprocess.run(["ps", "-axo", "pid=,ppid=,stat="], capture_output=True, text=True,
+                                check=True).stdout.split("\n")
+        zombies = [int(row.split()[0]) for row in states
+                   if row.strip() and int(row.split()[1]) == left and row.split()[2].startswith("Z")]
+        print(f"the program {left} with zombie children {zombies}; {got}")
+        assert len(zombies) == 1 and got["value"] == 1
+    finally:
+        os.kill(left, 9)
+
+
+@MAC
+def test_each_scan_checks_the_files_and_the_selftest_is_asked_once():
+    from hlyn.core import mac
+
+    given = plan()
+    made = canary.Canary.make(given.reads(), given.writes())
+    try:
+        profile = mac.profile(given.with_(read=(*given.read, made.path)))
+        first = made.members(profile)
+        os.unlink(made.twin)
+        second = made.members(profile)
+        print(first, second, made.tested)
+        assert first == [] and made.tested == [None]
+        assert second == "can't tell the run's processes: its canary files were changed or removed"
+    finally:
+        made.remove()
+
+
+@MAC
+def test_a_failed_selftest_tells_no_process_as_the_runs():
+    from hlyn.core import mac
+
+    given = plan()
+    made = canary.Canary.make(given.reads(), given.writes())
+    try:
+        said = made.members(mac.profile(given.with_(read=(*given.read, made.path))), api=Everyone())
+        print(said)
+        assert said == ("can't tell the run's processes: an unconfined process is told as the run's "
+                        "(sandbox_check changed?)")
+    finally:
+        made.remove()
+
+
+@MAC
+def test_a_run_with_hosts_is_counted_too(tmp_path):
+    """The self-test's profile is the run's, the proxy's port in it."""
+    log, run = hlyn(tmp_path, "--net", "example.com", command=("/bin/echo", "ran"))
+    code = run.wait(30)
+    got = usage(log)["left_running"]
+    print(code, got)
+    assert code == 0 and got["value"] == 0
+
+
+def test_counting_never_changes_how_a_run_ends():
+    class Broken:
+        def members(self, profile):
+            raise OSError(5, "Input/output error")
+
+    got = cli._left("unused", None, Broken(), plan(), None, None)
+    print(got)
+    assert got == {"off": "couldn't count them: [Errno 5] Input/output error"}
