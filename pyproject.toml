@@ -162,7 +162,7 @@ addopts = "-q --strict-markers"
 # measured; a test that needs longer says so with @pytest.mark.timeout(n).
 # "signal" interrupts the test itself, so its own cleanup (killpg of its
 # process group) still runs.
-timeout = 600
+timeout = 180  # the slowest measured: 31.6 s (macOS), 25 s (Linux), 2026-11-27
 timeout_method = "signal"
 # The outside black-box probe keeps its own name: tests/ironclad.py, ironclad().
 python_files = ["test_*.py", "ironclad.py"]
