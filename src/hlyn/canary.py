@@ -166,10 +166,13 @@ def sweep(api: ctypes.CDLL | None = None) -> list[str]:
                     mine = who is not None and who.uid == os.getuid() and pid != os.getpid()
                     if mine and who is not None and left.member(pid, lib):
                         told.append((pid, who))
-            if owner is None and told:
+            if owner is None:
                 with contextlib.suppress(OSError):
                     if time.time() - os.stat(folder).st_mtime < STALE:
-                        continue  # an older hlyn's (no owner file), whose run may still be going
+                        # No owner file yet: a run starting this moment (its folder
+                        # is made before the file is written, HL-99) or an older
+                        # hlyn's whose run may still be going. Left until stale.
+                        continue
             ended = [f"{who.name} (pid {pid})" for pid, who in told if send(pid, who, 9, lib)]
             left.remove()
             runs += 1

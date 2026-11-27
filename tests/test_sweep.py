@@ -114,23 +114,31 @@ def test_a_running_runs_folder_and_programs_are_left_alone():
         made.remove()
 
 
-def test_an_older_hlyns_folder_is_left_while_it_tells_a_program():
-    """No owner file (an older hlyn's): its run may still be going, so while
-    its canary tells a program it waits a day; one telling nothing goes now."""
+def test_a_folder_without_an_owner_file_is_left_until_it_is_a_day_old():
+    """No owner file: an older hlyn's, or a run starting this moment (its
+    folder is made before the file is written). HL-99: one telling no program
+    was removed at once, so two runs starting together could remove each
+    other's canary. Now any folder without an owner file waits a day, telling
+    a program or not; the twin, one a day old telling none, goes."""
     folder, pid = orphan("ownerless")
-    empty, gone = orphan("ownerless")
-    os.kill(gone, signal.SIGKILL)
+    fresh, gone = orphan("ownerless")
+    old, ended = orphan("ownerless")
+    for kid in (gone, ended):
+        os.kill(kid, signal.SIGKILL)
+    day = time.time() - canary.STALE - 60
+    os.utime(old, (day, day))
     time.sleep(0.2)
     try:
         said = canary.sweep()
-        print(f"telling {pid}: folder left {os.path.exists(folder)}, alive {alive(pid)}; "
-              f"telling none: folder left {os.path.exists(empty)}; said {said}")
+        print(f"telling {pid}: left {os.path.exists(folder)}, alive {alive(pid)}; fresh telling none: left "
+              f"{os.path.exists(fresh)}; a day old telling none: left {os.path.exists(old)}; said {said}")
         assert os.path.exists(folder) and alive(pid)
-        assert not os.path.exists(empty)
+        assert os.path.exists(fresh)
+        assert not os.path.exists(old)
     finally:
         cleanup(pid)
-        canary.Canary(folder).remove()
-        canary.Canary(empty).remove()
+        for left in (folder, fresh, old):
+            canary.Canary(left).remove()
 
 
 def test_a_run_says_what_it_swept(tmp_path):
@@ -143,6 +151,10 @@ def test_a_run_says_what_it_swept(tmp_path):
         print(done.returncode, repr(done.stderr))
         rows = [row for row in done.stderr.splitlines() if "cleaned up after" in row]
         assert done.returncode == 0 and not alive(pid) and not os.path.exists(folder)
-        assert len(rows) == 1 and rows[0].startswith("hlyn: cleaned up after 1 run killed outright")
+        # One row, naming this test's frozen program: another run killed outright
+        # (another test's, or the machine's own) may be counted in it too.
+        assert len(rows) == 1 and rows[0].startswith("hlyn: cleaned up after ")
+        assert "run killed outright" in rows[0] or "runs killed outright" in rows[0]
+        assert f"sleep (pid {pid})" in rows[0]
     finally:
         cleanup(pid)

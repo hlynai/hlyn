@@ -363,10 +363,12 @@ def test_two_runs_writing_one_record_at_once_still_verify(tmp_path):
         (tmp_path / str(n)).mkdir()
         folders.append(_files(tmp_path / str(n), 40))
     runs = [_start(log, folder, 40, ["1s"]) for folder in folders]
-    for run in runs:
-        run.communicate(timeout=60)
+    said = [run.communicate(timeout=60)[1] for run in runs]
     result = seal.verify(str(log))
     pids = {json.loads(line)["pid"] for line in log.read_bytes().splitlines() if b'"log-seal"' in line}
     print("exits", [run.returncode for run in runs], "| sealed by", len(pids), "processes |", result)
+    for n, text in enumerate(said):  # HL-99: one exited 2 once, and what it said was lost
+        own = [line for line in text.splitlines() if line.startswith("hlyn:")]
+        print(f"run {n} said, hlyn's own lines: {own}")
     assert all(run.returncode == 0 for run in runs)
     assert len(pids) == 2 and result["ok"] and result["seals"] == result["intact"] >= 4
