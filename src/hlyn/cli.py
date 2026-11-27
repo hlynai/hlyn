@@ -1021,6 +1021,11 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     helpers = tree.Helpers()
     marked = None  # macOS: the run's canary (`canary.py`), where its processes are counted
     if sys.platform == "linux":
+        from . import cgroup
+
+        for row in cgroup.sweep():  # what runs killed outright left in the cgroup tier (T26)
+            if not getattr(book, "silent", False):
+                print(f"hlyn: {row}.", file=sys.stderr)
         adopting = tree.subreaper()
         if adopting is not None and chosen is not None and chosen.memory is not None and group is None:
             raise Error(f"--memory is watched here (no cgroup: {chosen.memory_why}), and the run's "

@@ -35,6 +35,7 @@ import contextlib
 import errno
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -268,8 +269,11 @@ class Group:
 
     def close(self, kept: bool = False) -> str | None:
         """Remove `run/` once the run is over; with programs kept running
-        (--keep-running) it stays, theirs. Why it couldn't be, or None."""
+        (--keep-running) it stays, theirs, and the scope is marked `kept/`
+        so `sweep` leaves it. Why it couldn't be, or None."""
         if kept:
+            with contextlib.suppress(OSError):
+                os.mkdir(os.path.join(self.folder, KEPT))
             return None
         for _ in range(100):
             try:
@@ -282,6 +286,75 @@ class Group:
                     return f"its group {self.run} was left: {exc.strerror}"
                 time.sleep(0.01)
         return f"its group {self.run} was left: processes are still in it"
+
+
+KEPT = "kept"  # an empty group in a scope whose programs --keep-running kept: not swept
+_SCOPE = re.compile(r"hlyn-\d+-[0-9a-f]{8}\.scope")  # `attach`'s names
+GONE = 1.0  # seconds the processes of a swept run may take to go after cgroup.kill
+
+
+def _procs(folder: str) -> list[str] | None:
+    """The processes in one group (not its children), or None if it can't be read."""
+    try:
+        with open(os.path.join(folder, "cgroup.procs"), encoding="ascii") as fh:
+            return fh.read().split()
+    except OSError:
+        return None
+
+
+def sweep(base: str | None = None) -> list[str]:
+    """Before a run: what runs killed outright left in the cgroup tier
+    (HL-17.15, T26). A run's scope holds hlyn in `hlyn/` and the command in
+    `run/`; killed outright, hlyn leaves `run/` with its programs (frozen,
+    if mid-stop) and the scope stays. A scope is a leftover when its `hlyn/`
+    is empty and nothing is in the scope's own group (a run starting now is
+    still there, or has no `hlyn/` yet), and it isn't marked `kept/`. Its
+    `run/` is ended with `cgroup.kill` (frozen processes too) and removed;
+    systemd then ends the scope. What was done, as one row; never raises."""
+    if base is None:
+        uid = os.getuid()
+        base = f"{ROOT}/user.slice/user-{uid}.slice/user@{uid}.service"
+    runs, ended = 0, 0
+    for folder, folders, _ in os.walk(base):
+        if folder[len(base):].count(os.sep) >= 3:  # scopes sit in app.slice or the like: deep enough
+            folders[:] = []
+            continue
+        for name in [n for n in folders if _SCOPE.fullmatch(n)]:
+            scope = os.path.join(folder, name)
+            hlyn, run = os.path.join(scope, "hlyn"), os.path.join(scope, "run")
+            if os.path.isdir(os.path.join(scope, KEPT)) or _procs(scope) != [] or _procs(hlyn) != []:
+                continue  # kept, starting, or its hlyn still there
+            left = _procs(run)
+            if left is None:
+                continue
+            try:
+                if left:
+                    with open(os.path.join(run, "cgroup.kill"), "w", encoding="ascii") as fh:
+                        fh.write("1")
+            except OSError:
+                continue  # tried again before the next run
+            runs += 1
+            ended += len(left)
+            # Removed once its processes are gone: EBUSY while they exit
+            # (measured: the first rmdir after the kill was refused). Left to
+            # systemd, which removes the scope once it is empty, if not.
+            end = time.monotonic() + GONE
+            while time.monotonic() < end:
+                try:
+                    os.rmdir(run)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError as exc:
+                    if exc.errno != errno.EBUSY:
+                        break
+                    time.sleep(0.01)
+    if not runs:
+        return []
+    said = f"cleaned up after {runs} run{'s' if runs != 1 else ''} killed outright"
+    if ended:
+        said += f", ending {ended} program{'s' if ended != 1 else ''} it left behind"
+    return [said]
 
 
 def main() -> None:
