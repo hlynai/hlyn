@@ -842,6 +842,10 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
 
         path = book.blocked.path
         where = jail._both(ear.env, lambda _keep: {BLOCKED_ENV: path})
+    # The run's limits, for the agent's harness to show it (§7, "Telling the
+    # agent"); set after the policy's own, so a parent's can't stand in.
+    limited = chosen.told(time.time())
+    where = jail._both(where, lambda _keep: {limits.ENV: limited})
     if (way is not None or minded) and sys.platform == "linux":
         from .core.landlock import crowd
 

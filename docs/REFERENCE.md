@@ -433,6 +433,7 @@ Some details:
 - **Refusals from child processes are included**, labelled with the process name: `[by git]`.
 - **Environment variables are named, never their values.**
 - The agent can read the list too, while it runs: `$HLYN_BLOCKED` names a short file in its scratch folder with one line per refusal and the flag that would allow it (a credential is marked closed, with no flag). It can't change anything from inside; it tells you the flag. `hlyn claude` points Claude Code at it.
+- The agent can read its limits too: `$HLYN_LIMITS` holds them as JSON, `{"v":1,"deadline":1795739882.049,"limits":{"time":"30m","file-size":"64MB",...}}`. `deadline` is when `--time` stops the run, in seconds since the epoch (`null` without `--time`); `limits` is each limit's value as the record's `limits` row says it. Values only: no path and no other variable. A harness's hook can show it in each tool result, where a budget helps an agent keep to it. hlyn sets it last, so one in your own environment never reaches the command.
 - `--json` prints the same report as JSON on stderr for CI (`stopped` says why hlyn ended the command, `record` whether the log file is whole: `unwritten` records, `sealed`); `--no-report` turns the list off (a command that failed still gets its exit code and the one-line hint).
 - `hlyn probe` tells you whether reporting is available on the machine.
 

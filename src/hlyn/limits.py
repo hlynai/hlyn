@@ -16,6 +16,7 @@ keeps (DESIGN-resource-limits.md §1, §13e). Design: §2 (flags), §8 (the
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -173,6 +174,15 @@ class Limits:
         rows.append({"limit": "crash-dumps", "value": "allowed" if self.core_dumps else "off", "by": by})
         return rows
 
+    def told(self, now: float) -> str:
+        """`HLYN_LIMITS`, for the command and the hooks of its harness: when
+        --time stops it (seconds since the epoch, or null) and each limit's
+        value, as the record's `limits` row says them. Values only: no path,
+        no variable, nothing the run's flags didn't say."""
+        deadline = None if self.time is None else round(now + self.time, 3)
+        values = {row["limit"]: row["value"] for row in self.rows()}
+        return json.dumps({"v": 1, "deadline": deadline, "limits": values}, separators=(",", ":"))
+
     @staticmethod
     def first() -> None:
         """Linux, in the command's own process before the seal (after it,
@@ -214,6 +224,7 @@ class Limits:
 
 
 DEFAULT = Limits()  # what a run gets with no limit flag
+ENV = "HLYN_LIMITS"  # the variable the command finds them in (`Limits.told`)
 
 
 def flags(p: argparse.ArgumentParser) -> None:
