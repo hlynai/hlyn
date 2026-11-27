@@ -15,12 +15,18 @@ TRIED = "test_the_kernels_count_is_tried_not_read_from_its_version"
 ROOT = "test_root_without_a_cgroup_is_refused"
 ADVICE = ["test_a_failed_command_is_told_the_cap_it_may_have_reached[False]",
           "test_a_failed_command_is_told_the_cap_it_may_have_reached[True]"]
+WHY = ("test_where_neither_tier_exists_the_refusal_says_why_and_what_would_allow_it"
+       "[hlyn runs as root, which the kernel holds to no process count-running hlyn as an ordinary user]")
 KEEP = "test_keep_running_with_the_namespace_count_is_refused"
 CHOSEN = ("            return None, replace(chosen, nproc=nproc.cap(chosen.processes), "
           "nproc_why=made), True\n")
 OWN = "test_a_user_namespace_of_the_runs_own_is_told_from_the_machines[0 0 4294967295\\n-False]"
 
 PLANTS = [
+    # HL-17.30: every reason gets what would allow it, not one answer for all.
+    {"name": "one answer for every reason", "file": NPROC,
+     "old": "        return \"running hlyn as an ordinary user\"\n",
+     "new": "        return \"Linux 5.17 or later\"\n", "expect": [WHY, ROOT]},
     {"name": "the record silent on what the namespace count can't say", "file": CLI,
      "old": "        elif chosen.nproc is not None:  # no count",
      "new": "        elif False:  # no count", "expect": [RECORD, *ADVICE], "on": "linux"},

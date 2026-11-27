@@ -190,8 +190,7 @@ def test_the_kernels_count_is_tried_not_read_from_its_version(monkeypatch):
     monkeypatch.setattr(nproc, "_try", lambda: 2)
     new = nproc.possible()
     print({"old": old, "new": new})
-    assert old == ("this kernel doesn't count processes per user namespace (Linux 5.17 does): under a cap "
-                   "of 3 in one, 0 forks worked, not 2")
+    assert old == "the kernel doesn't count per user namespace (3 allowed 0 forks, not 2)"
     assert new is None
 
 
@@ -210,10 +209,13 @@ def test_root_without_a_cgroup_is_refused():
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False, env=env())
     print(done.returncode, repr(done.stdout), repr(done.stderr))
     assert done.returncode == 2 and done.stdout == ""
-    assert done.stderr == ("hlyn: --processes needs a cgroup or a user namespace of the run's own, and this "
-                           "machine can give neither:\n"
-                           f"      cgroup: {cgroup.manager()}\n"
-                           "      namespace: hlyn runs as root, which the kernel holds to no process count\n"
+    assert done.stderr == ("hlyn: --processes needs a cgroup or a user namespace of the run's own; this "
+                           "machine has neither:\n"
+                           f"      cgroup:     {cgroup.manager()}\n"
+                           "                  allowed by: a systemd login for this user (a desktop, or ssh "
+                           "with pam_systemd)\n"
+                           "      namespace:  hlyn runs as root, which the kernel holds to no process count\n"
+                           "                  allowed by: running hlyn as an ordinary user\n"
                            "      Run without --processes (hlyn probe shows what this machine allows)\n")
 
 
@@ -231,3 +233,35 @@ def test_a_user_namespace_of_the_runs_own_is_told_from_the_machines(tmp_path, mo
 
     monkeypatch.setattr("builtins.open", opened)
     assert nproc.own() is own
+
+
+@pytest.mark.parametrize(("why", "allowed"), [
+    ("hlyn runs as root, which the kernel holds to no process count", "running hlyn as an ordinary user"),
+    ("the kernel doesn't count per user namespace (3 allowed 0 forks, not 2)", "Linux 5.17 or later"),
+    ("no user namespace of the run's own here ([Errno 1] Operation not permitted)",
+     "user namespaces for ordinary users\n"
+     "                  (Docker's stock seccomp profile and Ubuntu's AppArmor rule refuse them)"),
+    ("no pid namespace of the run's own here",
+     "user namespaces for ordinary users\n"
+     "                  (Docker's stock seccomp profile and Ubuntu's AppArmor rule refuse them)")])
+def test_where_neither_tier_exists_the_refusal_says_why_and_what_would_allow_it(monkeypatch, why, allowed):
+    """HL-17.30: Docker without systemd, Ubuntu without namespaces, root:
+    each reason, and what would allow it, before anything runs. The twin:
+    where the namespace can be had, the run is counted there (above)."""
+    from hlyn import cgroup, cli, limits, procns
+    from hlyn.error import Error
+
+    monkeypatch.setattr(cgroup.Group, "make", classmethod(lambda cls: "systemd-run is not installed"))
+    monkeypatch.setattr(nproc, "possible", lambda: None if why.startswith("no pid") else why)
+    monkeypatch.setattr(procns, "possible", lambda: not why.startswith("no pid"))
+    args = cli.build().parse_args(["run", "--processes", "10", "--", "true"])
+    with pytest.raises(Error) as said:
+        cli._tier(cli._policy(args), limits.read(args), False)
+    print(str(said.value))
+    assert str(said.value) == (
+        "--processes needs a cgroup or a user namespace of the run's own; this machine has neither:\n"
+        "      cgroup:     systemd-run is not installed\n"
+        "                  allowed by: a systemd login for this user (a desktop, or ssh with pam_systemd)\n"
+        f"      namespace:  {why}\n                  allowed by: {allowed}\n"
+        "      Run without --processes (hlyn probe shows what this machine allows)")
+    assert all(len(line) <= 100 for line in f"hlyn: {said.value}".splitlines())  # as printed

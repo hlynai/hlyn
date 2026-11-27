@@ -58,8 +58,7 @@ def possible() -> str | None:
         return None
     if got.startswith("error "):
         return f"no user namespace of the run's own here ({got[6:]})"
-    return (f"this kernel doesn't count processes per user namespace (Linux 5.17 does): under a cap of "
-            f"{TRIED} in one, {got} forks worked, not {TRIED - 1}")
+    return f"the kernel doesn't count per user namespace ({TRIED} allowed {got} forks, not {TRIED - 1})"
 
 
 def _try() -> int:
@@ -93,6 +92,18 @@ def _try() -> int:
             with contextlib.suppress(OSError):
                 os.kill(kid, 9)
                 os.waitpid(kid, 0)
+
+
+def allowed(why: str) -> str:
+    """What would let the run's processes be counted in a namespace of its
+    own, for each reason `possible` (or the pid namespace's try) gives."""
+    if why.startswith("hlyn runs as root"):
+        return "running hlyn as an ordinary user"
+    if why.startswith("the kernel doesn't count"):
+        return "Linux 5.17 or later"
+    # Two lines, to fit 100 columns under the refusal's indent.
+    return ("user namespaces for ordinary users\n"
+            "                  (Docker's stock seccomp profile and Ubuntu's AppArmor rule refuse them)")
 
 
 HELPERS = 2  # procns's processes in the namespace: the one that made it, and pid 1

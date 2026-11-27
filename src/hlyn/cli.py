@@ -745,11 +745,18 @@ def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.L
 
         from . import nproc, procns
 
-        counted = nproc.possible() if procns.possible() else "no pid namespace of the run's own here"
+        # The user namespace first: its try says why it can't be had (root,
+        # an old kernel, unshare refused), which procns's can't (HL-17.30).
+        counted = nproc.possible()
+        if counted is None and not procns.possible():
+            counted = "no pid namespace of the run's own here"
         if counted is None:
             return None, replace(chosen, nproc=nproc.cap(chosen.processes), nproc_why=made), True
-        raise Invalid("--processes needs a cgroup or a user namespace of the run's own, and this machine "
-                      f"can give neither:\n      cgroup: {made}\n      namespace: {counted}\n"
+        raise Invalid("--processes needs a cgroup or a user namespace of the run's own; this machine has "
+                      f"neither:\n      cgroup:     {made}\n"
+                      "                  allowed by: a systemd login for this user (a desktop, or ssh with "
+                      "pam_systemd)\n"
+                      f"      namespace:  {counted}\n                  allowed by: {nproc.allowed(counted)}\n"
                       "      Run without --processes (hlyn probe shows what this machine allows)")
     try:
         made.limit("pids.max", str(chosen.processes))
