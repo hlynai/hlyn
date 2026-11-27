@@ -636,11 +636,11 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     book = None
     full = spent = None
     if isinstance(plan.log, str):
-        full, spent = Full(plan.log, chosen.unrecorded, deadline=chosen.time), usage.Run()
+        full, spent = Full(plan.log, chosen.unrecorded, deadline=chosen.time, idle=chosen.idle), usage.Run()
         _log(plan)
         usage.limits(chosen.rows())
-    elif chosen.time is not None:
-        full = Full(None, deadline=chosen.time)  # --time without a record
+    elif chosen.time is not None or chosen.idle is not None:
+        full = Full(None, deadline=chosen.time, idle=chosen.idle)  # watched without a record
     held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
     began = time.time()  # a lock file newer than this, left by a stop, is named (T8)
     failed, status, finished = True, 0, False
@@ -933,6 +933,22 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if adopting is not None:
                 return tree.Ended(why=adopting)
             return how(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send, tree.named)
+
+        profiled: list[str] = []
+
+        def members() -> Any:
+            """The run's processes now, each with who it is, as `ending` finds
+            them; or why they can't be told (--idle)."""
+            if marked is not None:
+                from .core import mac
+
+                if not profiled:
+                    port = jail._port(way) if way is not None else None
+                    profiled.append(mac.profile(grants, ear.tag, port))
+                return marked.members(profiled[0])
+            if adopting is not None:
+                return adopting
+            return tree.members(os.getpid(), helpers)
         for fd in told:
             if fd is not None:
                 os.close(fd)
@@ -989,7 +1005,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 for helper, seconds in book.waits.items():
                     full.hear(helper, seconds)
                 book.waits.clear()
-                full.tick(*log.stuck(), pid, command, end=ending, ask=lambda: ending(tree.ask))
+                full.tick(*log.stuck(), pid, command, end=ending, ask=lambda: ending(tree.ask), scan=members)
             if ticker is not None:
                 ticker.tick()
             if adopting is None:

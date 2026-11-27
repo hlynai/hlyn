@@ -143,6 +143,7 @@ class Limits:
     files: int | None = None  # descriptors each process may hold open at once (RLIMIT_NOFILE)
     core_dumps: bool = False  # let a crash write a core file of the command's memory (T30)
     time: int | None = None  # seconds the run may last (--time), then it is stopped
+    idle: int | None = None  # seconds nothing in the run may change (--idle), then it is stopped
 
     @property
     def unrecorded(self) -> bool:
@@ -162,6 +163,8 @@ class Limits:
             rows.append({"limit": "files", "value": str(self.files), "by": "kernel (RLIMIT_NOFILE)"})
         if self.time is not None:
             rows.append({"limit": "time", "value": said_time(self.time), "by": "watched by hlyn"})
+        if self.idle is not None:
+            rows.append({"limit": "idle", "value": said_time(self.idle), "by": "watched by hlyn"})
         if sys.platform == "linux":
             rows.append({"limit": "out-of-memory", "value": "the agent goes first",
                          "by": "kernel (oom_score_adj 1000 on the command)"})
@@ -223,6 +226,9 @@ def flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--time", metavar="TIME",
                    help="stop the command once it has run this long (30s, 5m, 2h): asked first, "
                         "then ended 10 s later")
+    p.add_argument("--idle", metavar="TIME",
+                   help="stop the command once nothing in it has run for this long (5m): no process "
+                        "used the CPU, started or ended; asked first, then ended 10 s later")
     p.add_argument("--files", metavar="N",
                    help="each of the command's processes may hold at most N files and sockets open at once")
     p.add_argument("--core-dumps", action="store_true",
@@ -241,10 +247,11 @@ def read(args: argparse.Namespace) -> Limits:
         file_size = None if args.file_size is None else size("--file-size", args.file_size)
         files = None if args.files is None else count("--files", args.files, _most_files())
         limit = None if args.time is None else seconds("--time", args.time)
+        idle = None if args.idle is None else seconds("--idle", args.idle)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
     return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
-                  core_dumps=args.core_dumps, time=limit)
+                  core_dumps=args.core_dumps, time=limit, idle=idle)
 
 
 def _most_files() -> int:

@@ -22,6 +22,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import usage
+from .idle import Idle
 
 LIMIT = 5.0  # seconds a record may wait to be written
 GRACE = 10.0  # seconds the command has to end itself
@@ -31,16 +32,18 @@ STOPPED = 124  # hlyn's exit code for a run it stopped, as `timeout` has it
 class Full:
     """Stops the run when a limit hlyn watches is passed: its record can't be
     written (`path`, here and in the helpers; `keep`, --log-full continue,
-    only watches), or it ran past `deadline` seconds (--time). Either way the
+    only watches), it ran past `deadline` seconds (--time), or nothing in it
+    changed for `idle` seconds (--idle, `idle.Idle`). Each way the
     command and every process of the run are asked to go (SIGTERM), and after
     GRACE seconds ended by the stop procedure (T8)."""
 
     def __init__(self, path: str | None, keep: bool = False, clock: Callable[[], float] = time.monotonic,
-                 deadline: int | None = None) -> None:
+                 deadline: int | None = None, idle: int | None = None) -> None:
         self.path = path
         self.keep = keep
         self.clock = clock
         self.deadline = deadline
+        self.idle = None if idle is None else Idle(idle, clock)
         self.began = clock()
         self.told: dict[str, float] = {}  # helper -> when the oldest of its records began to wait
         self.stopped: float | None = None
@@ -87,12 +90,13 @@ class Full:
             self.told[helper] = self.clock() - seconds
 
     def tick(self, since: float | None, why: str, pid: int, command: int | None,
-             end: Callable[[], Any] | None = None, ask: Callable[[], Any] | None = None) -> None:
+             end: Callable[[], Any] | None = None, ask: Callable[[], Any] | None = None,
+             scan: Callable[[], Any] | None = None) -> None:
         """Called each time the launcher's wait loop wakes. `since` is when
         this process's own oldest record began to wait; `pid` its child;
         `command` the command's process where a gate stands between; `end`
         stops every process of the run (`tree.stop`), when it can; `ask`
-        sends each of them SIGTERM."""
+        sends each of them SIGTERM; `scan` lists them, for --idle."""
         now = self.clock()
         if self.stopped is None:
             if self.deadline is not None and now - self.began >= self.deadline:
@@ -103,6 +107,16 @@ class Full:
                             f"hlyn: ✗ stopping the command: it ran for --time {limit}.\n"
                             f"      Give it longer with --time, e.g. --time {said_time(self.deadline * 2)}",
                             ("time", limit, round(now - self.began, 3), "watched by hlyn"))
+                return
+            quiet = self.idle.check(scan) if self.idle is not None and scan is not None else None
+            if quiet is not None and self.idle is not None:
+                from .limits import said_time
+
+                limit = said_time(self.idle.limit)
+                self._begin(now, pid, ask, f"nothing in it ran for --idle {limit}",
+                            f"hlyn: ✗ stopping the command: nothing in it ran for --idle {limit}.\n"
+                            f"      Give it longer with --idle, e.g. --idle {said_time(self.idle.limit * 2)}",
+                            ("idle", limit, round(quiet, 3), "watched by hlyn"))
                 return
             oldest = min([*self.told.values(), *([since] if since is not None else [])], default=None)
             if self.path is None or self.keep or oldest is None or now - oldest < LIMIT:

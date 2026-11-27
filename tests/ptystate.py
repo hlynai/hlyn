@@ -161,11 +161,12 @@ class Seen:
                 f"terminal with the job {self.front}")
 
 
-def run(argv: Sequence[str], *, typed: Sequence[tuple[bytes, bytes]] = (),
+def run(argv: Sequence[str], *, typed: Sequence[tuple[bytes, bytes] | tuple[bytes, bytes, float]] = (),
         env: Mapping[str, str] | None = None, cwd: str | None = None, timeout: float = 30) -> Seen:
     """Run `argv` as the foreground job of a new terminal. `typed` is keys to
     send: each (what to wait for in the output, what to type), in order, every
-    wait starting after the last match. A job still there after `timeout`
+    wait starting after the last match; a third item, seconds to wait after
+    the match before typing (a person's pause). A job still there after `timeout`
     seconds, or a wait never met, fails with what the terminal showed."""
     master, slave = pty.openpty()
     said_r, said_w = os.pipe()
@@ -180,7 +181,9 @@ def run(argv: Sequence[str], *, typed: Sequence[tuple[bytes, bytes]] = (),
         raise
     os.close(slave)
     os.close(said_w)
-    waiting, at = list(typed), 0
+    waiting = [(key[0], key[1], key[2] if len(key) > 2 else 0.0) for key in typed]
+    at = 0
+    due: float | None = None  # when the key matched last is typed
     end = time.monotonic() + timeout + 10
     try:
         # Read to the end: macOS drains a terminal's output when its last
@@ -197,9 +200,16 @@ def run(argv: Sequence[str], *, typed: Sequence[tuple[bytes, bytes]] = (),
                 out += data
             elif leader.poll() is not None:
                 break  # something it left may hold the terminal open: the answer is in
-            while waiting and (found := out.find(waiting[0][0], at)) >= 0:
-                at = found + len(waiting[0][0])
+            while waiting:
+                if due is None:
+                    if (found := out.find(waiting[0][0], at)) < 0:
+                        break
+                    at = found + len(waiting[0][0])
+                    due = time.monotonic() + waiting[0][2]
+                if time.monotonic() < due:
+                    break
                 os.write(master, waiting.pop(0)[1])
+                due = None
         with contextlib.suppress(subprocess.TimeoutExpired):
             leader.wait(timeout=5)
         answer = b""

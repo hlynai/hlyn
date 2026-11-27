@@ -229,7 +229,14 @@ class Canary:
             key = (pid, struct.unpack_from("<Q", unique.raw, 16)[0])
             if key not in self.told:
                 who = ident(pid, lib)
-                mine = who is not None and who.uid == os.getuid() and self.member(pid, lib)
+                ours = who is not None and who.uid == os.getuid()
+                if ours and lib.sandbox_check(pid, None, _CHECK_NONE) != 1:
+                    # Not confined yet: hlyn's own child, between fork and
+                    # sandbox_init, is the run's a moment later (a process keeps
+                    # its unique id through exec). Asked again at the next scan;
+                    # confinement can't be undone, so every other answer stays.
+                    continue
+                mine = ours and self.member(pid, lib)
                 self.told[key] = who if mine else None
             told = self.told[key]
             if told is not None:
