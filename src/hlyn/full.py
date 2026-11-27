@@ -23,6 +23,7 @@ from typing import Any
 
 from . import usage
 from .idle import Idle
+from .processes import Count
 
 LIMIT = 5.0  # seconds a record may wait to be written
 GRACE = 10.0  # seconds the command has to end itself
@@ -33,17 +34,19 @@ class Full:
     """Stops the run when a limit hlyn watches is passed: its record can't be
     written (`path`, here and in the helpers; `keep`, --log-full continue,
     only watches), it ran past `deadline` seconds (--time), or nothing in it
-    changed for `idle` seconds (--idle, `idle.Idle`). Each way the
+    changed for `idle` seconds (--idle, `idle.Idle`), or it had more than
+    `processes` at once (--processes on macOS, `processes.Count`). Each way the
     command and every process of the run are asked to go (SIGTERM), and after
     GRACE seconds ended by the stop procedure (T8)."""
 
     def __init__(self, path: str | None, keep: bool = False, clock: Callable[[], float] = time.monotonic,
-                 deadline: int | None = None, idle: int | None = None) -> None:
+                 deadline: int | None = None, idle: int | None = None, processes: int | None = None) -> None:
         self.path = path
         self.keep = keep
         self.clock = clock
         self.deadline = deadline
         self.idle = None if idle is None else Idle(idle, clock)
+        self.processes = None if processes is None else Count(processes, clock)  # macOS (HL-17.29)
         self.began = clock()
         self.told: dict[str, float] = {}  # helper -> when the oldest of its records began to wait
         self.stopped: float | None = None
@@ -96,7 +99,8 @@ class Full:
         this process's own oldest record began to wait; `pid` its child;
         `command` the command's process where a gate stands between; `end`
         stops every process of the run (`tree.stop`), when it can; `ask`
-        sends each of them SIGTERM; `scan` lists them, for --idle."""
+        sends each of them SIGTERM; `scan` lists them, for --idle and
+        --processes."""
         now = self.clock()
         if self.stopped is None:
             if self.deadline is not None and now - self.began >= self.deadline:
@@ -117,6 +121,14 @@ class Full:
                             f"hlyn: ✗ stopping the command: nothing in it ran for --idle {limit}.\n"
                             f"      Give it longer with --idle, e.g. --idle {said_time(self.idle.limit * 2)}",
                             ("idle", limit, round(quiet, 3), "watched by hlyn"))
+                return
+            crowd = self.processes.check(scan) if self.processes is not None and scan is not None else None
+            if crowd is not None and self.processes is not None:
+                most = self.processes.limit
+                self._begin(now, pid, ask, f"it had {crowd} processes at once, past --processes {most}",
+                            f"hlyn: ✗ stopping the command: it had {crowd} processes at once, past "
+                            f"--processes {most}.\n      Allow more with --processes {most * 2}",
+                            ("processes", str(most), crowd, "watched by hlyn"))
                 return
             oldest = min([*self.told.values(), *([since] if since is not None else [])], default=None)
             if self.path is None or self.keep or oldest is None or now - oldest < LIMIT:

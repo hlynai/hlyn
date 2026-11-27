@@ -612,13 +612,14 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     from . import report, usage
     from .full import STOPPED, Full
 
+    # The run's own cgroup, or namespaces, when a limit needs them (HL-17.26, 17.28).
+    group, chosen, own = _tier(plan, chosen, own)
     if own and chosen.keep_running and sys.platform == "linux":
         from . import procns
 
         if procns.possible():  # its pid 1 exits with the command, and the kernel ends the rest (T40)
             raise Invalid("--keep-running can't keep programs in the agent's own process view: "
                           "they end with it.\n      Run without --keep-running")
-    group = _group(plan, chosen)  # the run's own cgroup, when a limit needs one (HL-17.26)
 
     # --no-report hides the list, but the log still gets every refusal heard
     # (finding 40); only with no log at all is there nothing to listen for.
@@ -642,12 +643,14 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     lost, sealed = 0, None
     book = None
     full = spent = None
+    watched = chosen.processes if sys.platform == "darwin" else None  # counted by hlyn (HL-17.29)
     if isinstance(plan.log, str):
-        full, spent = Full(plan.log, chosen.unrecorded, deadline=chosen.time, idle=chosen.idle), usage.Run()
+        full = Full(plan.log, chosen.unrecorded, deadline=chosen.time, idle=chosen.idle, processes=watched)
+        spent = usage.Run()
         _log(plan)
         usage.limits(chosen.rows())
-    elif chosen.time is not None or chosen.idle is not None:
-        full = Full(None, deadline=chosen.time, idle=chosen.idle)  # watched without a record
+    elif chosen.time is not None or chosen.idle is not None or watched is not None:
+        full = Full(None, deadline=chosen.time, idle=chosen.idle, processes=watched)  # without a record
     held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
     began = time.time()  # a lock file newer than this, left by a stop, is named (T8)
     failed, status, finished = True, 0, False
@@ -662,6 +665,19 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     finally:
         if group is not None:
             _capped(group, chosen, book, spent)
+        elif watched is not None:  # the most hlyn counted at once; the backstop keeps no count of refusals
+            peak = full.processes.peak if full is not None and full.processes is not None else None
+            if book is not None:
+                book.limited["processes"] = {"limit": chosen.processes, "refused": None, "peak": peak}
+            if spent is not None:
+                spent.processes = {"value": peak, "refused": None,
+                                   "method": "counted by hlyn every 1 s: the most seen at once"}
+        elif chosen.nproc is not None:  # no count kept here: said, not left out
+            if book is not None:
+                book.limited["processes"] = {"limit": chosen.processes, "refused": None, "peak": None}
+            if spent is not None:
+                spent.processes = {"value": None, "refused": None,
+                                   "method": "not counted: RLIMIT_NPROC keeps no peak or count of refusals"}
         # Before anything is written: a report drawn on the command's screen
         # vanishes with it. Only when the command couldn't put it back itself.
         ended = not finished or (not failed and os.WIFSIGNALED(status)) or (
@@ -703,15 +719,17 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     return code if code >= 0 else 128 - code
 
 
-def _group(plan: Policy, chosen: limits.Limits) -> Any:
-    """The run's own cgroup (`cgroup.Group`) with its limits written, when one
-    is asked for (--processes); None when none is. Refused, before anything
-    runs, where it can't be had, or where a write grant would let the command
-    change its own limits (T43)."""
+def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.Limits, bool]:
+    """Where --processes is kept: the run's own cgroup (`cgroup.Group`, its
+    limit written), else a count in the run's own user namespace (`nproc`:
+    the command's cap set, and `own` on, which makes the namespace), else
+    refused with both reasons, before anything runs. Also refused where a
+    write grant would let the command change its own cgroup limit (T43).
+    The group, the limits, and `own`."""
     if chosen.processes is None:
-        return None
-    if sys.platform != "linux":
-        raise Invalid("--processes isn't available on macOS yet.\n      Run without --processes")
+        return None, chosen, own
+    if sys.platform == "darwin":  # watched, with an approximate kernel backstop (`processes`, HL-17.29)
+        return None, chosen, own
     from . import cgroup
 
     writes = plan.writes()
@@ -723,15 +741,22 @@ def _group(plan: Policy, chosen: limits.Limits) -> Any:
                       "      Narrow that grant, or run without --processes")
     made = cgroup.Group.make()
     if isinstance(made, str):
-        raise Invalid("--processes needs a cgroup of the run's own, and this machine can't give one: "
-                      f"{made}.\n"
+        from dataclasses import replace
+
+        from . import nproc, procns
+
+        counted = nproc.possible() if procns.possible() else "no pid namespace of the run's own here"
+        if counted is None:
+            return None, replace(chosen, nproc=nproc.cap(chosen.processes), nproc_why=made), True
+        raise Invalid("--processes needs a cgroup or a user namespace of the run's own, and this machine "
+                      f"can give neither:\n      cgroup: {made}\n      namespace: {counted}\n"
                       "      Run without --processes (hlyn probe shows what this machine allows)")
     try:
         made.limit("pids.max", str(chosen.processes))
     except OSError as exc:
         raise Invalid(f"--processes couldn't be set in {made.run}: {exc.strerror or exc}.\n"
                       "      Run without --processes") from None
-    return made
+    return made, chosen, own
 
 
 def _capped(group: Any, chosen: limits.Limits, book: Any, spent: Any) -> None:
@@ -929,8 +954,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             read = grants.read if isinstance(grants.read, tuple) else ()  # True: no canary was made
             grants = grants.with_(read=(*read, made.path))
     try:
-        if not chosen.keep_running:
-            _tellable(adopting, marked, grants, ear.tag, way)
+        if not chosen.keep_running or chosen.processes is not None:  # --processes counts them (HL-17.29)
+            _tellable(adopting, marked, grants, ear.tag, way, counting=chosen.keep_running)
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
         left, leave = os.pipe()  # the same
         jail._flush()  # else the child writes what this process holds a second time
@@ -1154,11 +1179,13 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             os.close(fd)
 
 
-def _tellable(adopting: str | None, marked: Any, grants: Policy, tag: str | None, way: Any) -> None:
+def _tellable(adopting: str | None, marked: Any, grants: Policy, tag: str | None, way: Any,
+              counting: bool = False) -> None:
     """Before the command starts: refuse the run when what it leaves can't be
     told apart from the user's other processes, and so can't be ended (macOS:
-    no folder for the canary, or its self-test failed). Linux tells them
-    apart as a subreaper; one refused is said at the end, as before."""
+    no folder for the canary, or its self-test failed), or, `counting`, can't
+    be counted for --processes with --keep-running. Linux tells them apart as
+    a subreaper; one refused is said at the end, as before."""
     if sys.platform != "darwin":
         return
     why = adopting if marked is None else None
@@ -1167,6 +1194,10 @@ def _tellable(adopting: str | None, marked: Any, grants: Policy, tag: str | None
 
         why = marked.selftest(mac.profile(grants, tag, jail._port(way) if way is not None else None))
         marked.tested.append(why)
+    if why and counting:
+        raise Error(f"can't tell this run's programs from your others, to count them for --processes.\n"
+                    f"      Why: {why}.\n"
+                    f"      Or run without --processes")
     if why:
         raise Error(f"can't tell this run's programs from your others, to end what it leaves.\n"
                     f"      Why: {why}.\n"

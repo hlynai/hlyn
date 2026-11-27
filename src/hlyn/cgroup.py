@@ -47,6 +47,7 @@ ROOT = "/sys/fs/cgroup"
 WANTED = ("memory", "pids")  # what the run's limits need of a delegated group
 WAIT = 15  # seconds `systemd-run` or `busctl` may take to answer (13 and 17 ms measured)
 MOVED = 2.0  # seconds a process may take to show in its new scope after systemd's answer
+SETTLED = 3.0  # seconds the scope may take to be handed over whole after that: owner, then controllers
 BUSY = 1000  # tries at enabling the controllers while the kernel says EBUSY (crun: 1000 x 1 ms)
 
 
@@ -96,7 +97,10 @@ def attach(pid: int) -> str | None:
     name = f"hlyn-{pid}-{secrets.token_hex(4)}.scope"
     argv = ["busctl", "--user", "call", "org.freedesktop.systemd1",
             "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit",
-            "ssa(sv)a(sa(sv))", name, "fail", "2", "PIDs", "au", "1", str(pid), "Delegate", "b", "true", "0"]
+            "ssa(sv)a(sa(sv))", name, "fail", "4", "PIDs", "au", "1", str(pid), "Delegate", "b", "true",
+            # The controllers asked for by name: without a unit that needs them,
+            # systemd may not have them on the parent slice yet (measured).
+            "MemoryAccounting", "b", "true", "TasksAccounting", "b", "true", "0"]
     try:
         done = subprocess.run(  # noqa: S603 - systemd's own tool, fixed arguments and this pid
             argv, capture_output=True, text=True, timeout=WAIT, check=False)
@@ -137,7 +141,25 @@ def here(proc: str = "/proc/self/cgroup", root: str = ROOT) -> dict[str, object]
         return {"ok": False, "why": f"can't read the scope {folder}: {exc.strerror}"}
     if owner != os.getuid() or not os.access(folder, os.W_OK):
         return {"ok": False, "why": f"the scope {path} was not delegated to this user"}
-    return {"ok": True, "path": path, "controllers": controllers}
+    offered = ""
+    with contextlib.suppress(OSError), open(os.path.join(os.path.dirname(folder), "cgroup.subtree_control"),
+                                            encoding="utf-8") as fh:
+        offered = fh.read().strip()
+    return {"ok": True, "path": path, "controllers": controllers, "offered": offered}
+
+
+def _settled(proc: str = "/proc/self/cgroup") -> dict[str, object]:
+    """`here`, once the scope is handed over whole, or what it says after
+    SETTLED seconds: systemd moves the process in first, then gives the
+    scope's folder to the user and its controllers (measured, now and then on
+    a fresh user manager: the folder still root's, or "delegated without
+    memory, pids"). Only a failure waits."""
+    end = time.monotonic() + SETTLED
+    got = here(proc)
+    while _checked(got) is not None and time.monotonic() < end:
+        time.sleep(0.01)
+        got = here(proc)
+    return got
 
 
 def _checked(got: dict[str, object]) -> str | None:
@@ -146,7 +168,10 @@ def _checked(got: dict[str, object]) -> str | None:
         return str(got.get("why"))
     controllers = got.get("controllers")
     missing = [name for name in WANTED if not isinstance(controllers, list) or name not in controllers]
-    return f"the scope was delegated without {', '.join(missing)}" if missing else None
+    if not missing:
+        return None
+    return (f"the scope was delegated without {', '.join(missing)} "
+            f"(its slice hands down: {got.get('offered') or 'nothing'})")
 
 
 def probe(tried: bool = True) -> dict[str, object]:
@@ -166,7 +191,7 @@ def probe(tried: bool = True) -> dict[str, object]:
         return {"cgroup": False, "cgroup_why": f"no process to try a scope with: {exc}"}
     try:
         failed = attach(probe_.pid)
-        got = {"ok": False, "why": failed} if failed else here(f"/proc/{probe_.pid}/cgroup")
+        got = {"ok": False, "why": failed} if failed else _settled(f"/proc/{probe_.pid}/cgroup")
     finally:
         probe_.kill()
         probe_.wait()
@@ -194,7 +219,7 @@ class Group:
         why = manager() or attach(os.getpid())
         if why is not None:
             return why
-        got = here()
+        got = _settled()
         why = _checked(got)
         if why is not None:
             return why

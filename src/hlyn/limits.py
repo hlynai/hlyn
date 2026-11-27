@@ -145,7 +145,9 @@ class Limits:
     core_dumps: bool = False  # let a crash write a core file of the command's memory (T30)
     time: int | None = None  # seconds the run may last (--time), then it is stopped
     idle: int | None = None  # seconds nothing in the run may change (--idle), then it is stopped
-    processes: int | None = None  # processes the run may have at once (--processes): cgroup pids.max
+    processes: int | None = None  # processes the run may have at once (--processes)
+    nproc: int | None = None  # the kernel's cap where --processes is counted in the run's user namespace
+    nproc_why: str = ""  # why it is counted there: what kept the run from a cgroup
 
     @property
     def unrecorded(self) -> bool:
@@ -168,8 +170,17 @@ class Limits:
         if self.idle is not None:
             rows.append({"limit": "idle", "value": said_time(self.idle), "by": "watched by hlyn"})
         if self.processes is not None:
-            rows.append({"limit": "processes", "value": str(self.processes),
-                         "by": "kernel (cgroup pids.max)"})
+            counted = ("kernel (RLIMIT_NPROC in the run's user namespace; "
+                       "hlyn's 2 helpers there not counted in it)")
+            why = f"; no cgroup: {self.nproc_why}" if self.nproc_why else ""
+            by = "kernel (cgroup pids.max)" if self.nproc is None else counted + why
+            if sys.platform == "darwin":
+                by = ("watched by hlyn every 1 s, stopped past it; kernel backstop near it (RLIMIT_NPROC), "
+                      "shared with the user's other processes")
+            rows.append({"limit": "processes", "value": str(self.processes), "by": by})
+        if self.nproc is not None:  # what the namespace changes for the command (T38, measured)
+            rows.append({"limit": "namespace", "value": "the run's own user and pid namespace",
+                         "by": "made for --processes; in it, other users' files and groups show as nobody"})
         if sys.platform == "linux":
             rows.append({"limit": "out-of-memory", "value": "the agent goes first",
                          "by": "kernel (oom_score_adj 1000 on the command)"})
@@ -216,6 +227,23 @@ class Limits:
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         if self.files is not None:  # soft = hard: the command can't raise it back
             resource.setrlimit(resource.RLIMIT_NOFILE, (self.files, self.files))
+        if self.nproc is not None:
+            # Only in the run's own user namespace, made just before (T1): the
+            # same cap outside it meets the user's every process, and every
+            # fork would fail. Without it, the command doesn't start.
+            from . import nproc, procns
+            from .error import Error
+
+            if not procns.inside or not nproc.own():
+                raise Error("--processes is counted in the run's own user namespace, and the command "
+                            "isn't in one.\n      Run without --processes")
+            resource.setrlimit(resource.RLIMIT_NPROC, (self.nproc, self.nproc))
+        if self.processes is not None and sys.platform == "darwin":
+            # The backstop between two of hlyn's counts (HL-17.29): the
+            # user's processes now plus N - 1, shared and approximate.
+            from . import processes
+
+            processes.backstop(self.processes)
         if not self.core_dumps:
             # 1, not 0: a core file needs a page, so 1 writes none, and the
             # kernel skips a piped core (core_pattern "|...") only at exactly

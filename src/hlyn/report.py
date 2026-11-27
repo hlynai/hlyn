@@ -1083,9 +1083,22 @@ class Report:
             out.append(self._removed())
         if items and self.why:
             out.append(f"hlyn: this list may be incomplete: {self.why}.")
+        out.extend(self._capped(code))
         out.extend(self._left())
         out.extend(self._screen())
         return "\n".join(out) + "\n" if out else ""
+
+    def _capped(self, code: int) -> list[str]:
+        """Where --processes is kept with no count of what it refused (the
+        run's user namespace, HL-17.28), a command that failed is told the
+        flag that may be why: the report can't say whether it was. Not when
+        hlyn stopped it: that message names its reason."""
+        uncounted = {} if self.silent else self.limited.get("processes") or {}
+        if not code or self.stopped or "refused" not in uncounted or uncounted["refused"] is not None:
+            return []
+        limit = uncounted["limit"]
+        return [f"hlyn: if a process couldn't start (\"Cannot fork\", \"Resource temporarily unavailable\"), "
+                f"the run reached --processes {limit}.", f"      Allow more with --processes {limit * 2}"]
 
     def _left(self) -> list[str]:
         """Rows on what the command left running: ended, kept, or not ended."""
@@ -1173,7 +1186,7 @@ class Report:
         if not items:
             if killed:
                 return self.text(code, cmd)
-            return "".join(f"{row}\n" for row in [*self._left(), *self._screen()])
+            return "".join(f"{row}\n" for row in [*self._capped(code), *self._left(), *self._screen()])
         stream = stream or sys.stderr
         paint, cols = Paint(stream), width(stream)
         count = len(items) + self.more
@@ -1226,7 +1239,7 @@ class Report:
             lines.append(paint(f"  every refusal: {tilde(log)}", "dim"))
         if items and self.why:
             lines.append(paint(f"  this list may be incomplete: {self.why}", "dim"))
-        return "\n".join([*lines, *self._left(), *self._screen()]) + "\n"
+        return "\n".join([*lines, *self._capped(code), *self._left(), *self._screen()]) + "\n"
 
     def _group(self, items: list[Entry]) -> list[Entry]:
         """Entries sharing one suggested flag, folded into a single line.

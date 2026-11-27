@@ -131,7 +131,7 @@ def test_here_refuses_what_is_not_a_delegated_scope(tmp_path):
         why = "the scope /u.slice/run-1.scope was not delegated to this user"
         assert said["not writable"] == {"ok": False, "why": why}
     assert said["scope"] == {"ok": True, "path": "/u.slice/run-1.scope",
-                             "controllers": ["cpu", "memory", "pids"]}
+                             "controllers": ["cpu", "memory", "pids"], "offered": ""}
 
 
 @linux
@@ -150,7 +150,7 @@ def test_probe_says_why_not_where_there_is_no_user_manager():
 
 @pytest.mark.parametrize(("controllers", "want"), [
     (["cpu"], {"cgroup": False, "cgroup_controllers": ["cpu"],
-               "cgroup_why": "the scope was delegated without memory, pids"}),
+               "cgroup_why": "the scope was delegated without memory, pids (its slice hands down: nothing)"}),
     (["cpu", "memory", "pids"], {"cgroup": True, "cgroup_controllers": ["cpu", "memory", "pids"]})])
 def test_a_scope_without_the_controllers_is_not_the_tier(monkeypatch, controllers, want):
     """What the scope really got is what counts, not what was asked for

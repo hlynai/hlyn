@@ -28,7 +28,10 @@ PLANTS = [
      "expect": [CAPPED, WHERE, OOM, FROZEN, RECORD]},
     {"name": "controllers enabled before hlyn leaves the scope's own group", "file": CGROUP,
      "old": "            os.mkdir(group.hlyn)\n",
-     "new": "            group._enable()\n            os.mkdir(group.hlyn)\n", "expect": TIER},
+     # Since HL-17.28 a broken cgroup tier falls back to the namespace count,
+     # where 30 under 50 still start: the twin passes, the others catch it.
+     "new": "            group._enable()\n            os.mkdir(group.hlyn)\n",
+     "expect": [test for test in TIER if test != UNDER]},
     {"name": "a write grant over the cgroup files let through", "file": CLI,
      "old": "    if covering:\n", "new": "    if False:\n", "expect": [GRANT]},
     {"name": "the record not told", "file": CLI,

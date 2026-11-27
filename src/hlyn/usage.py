@@ -76,7 +76,7 @@ class Run:
             row["left_running"] = self.left
         if self.processes is not None:
             method = "the run's cgroup: pids.peak, and pids.events for those refused"
-            row["processes_peak"] = {**self.processes, "method": method}
+            row["processes_peak"] = {"method": method, **self.processes}  # its own method where it has one
         row["refusals"], row["unwritten"] = refusals, unwritten
         return row
 

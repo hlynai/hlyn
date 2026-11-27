@@ -238,28 +238,12 @@ def test_a_write_grant_over_the_cgroup_files_is_refused():
                            "      Narrow that grant, or run without --processes\n")
 
 
-def test_without_a_cgroup_tier_it_is_refused_with_the_reason():
-    """Where systemd can't give the run a cgroup (no user manager, macOS),
-    --processes is refused with why, never quietly ignored."""
-    if sys.platform == "linux" and cgroup.manager() is None:
-        pytest.skip("a cgroup tier is here: the tests above are this one's twin")
-    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--processes", "10", "--",
-            "/bin/echo", "ran"]
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False, env=env())
-    print(done.returncode, repr(done.stdout), repr(done.stderr))
-    assert done.returncode == 2 and done.stdout == ""
-    if sys.platform == "darwin":
-        assert done.stderr == ("hlyn: --processes isn't available on macOS yet.\n"
-                               "      Run without --processes\n")
-    else:
-        assert done.stderr == ("hlyn: --processes needs a cgroup of the run's own, and this machine can't "
-                               f"give one: {cgroup.manager()}.\n"
-                               "      Run without --processes (hlyn probe shows what this machine allows)\n")
-
-
 @pytest.mark.parametrize(("given", "row"), [
     ([], None),
-    (["--processes", "50"], {"limit": "processes", "value": "50", "by": "kernel (cgroup pids.max)"})])
+    (["--processes", "50"], {"limit": "processes", "value": "50", "by": "kernel (cgroup pids.max)"
+                             if sys.platform == "linux" else
+                             "watched by hlyn every 1 s, stopped past it; kernel backstop near it "
+                             "(RLIMIT_NPROC), shared with the user's other processes"})])
 def test_the_record_says_the_cap(given, row):
     rows = [r for r in limits.read(cli.build().parse_args(["run", *given, "--", "true"])).rows()
             if r["limit"] == "processes"]
@@ -281,6 +265,8 @@ def test_the_command_joins_run_from_inside_its_own_namespaces():
         sys.path.insert(0, {SRC!r})
         from hlyn import cgroup, procns
         group = cgroup.Group.make()
+        if isinstance(group, str):
+            sys.exit("no group: " + group)
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
