@@ -820,7 +820,7 @@ def test_json_carries_everything(tmp_path):
     assert out["exit"] == 2
     assert out["blocked"][0]["allow"] == f"--write {tmp_path}"
     assert set(out) == {"exit", "blocked", "more", "unlogged", "stopped", "record",
-                        "system", "removed_env", "why", "terminal", "leftovers", "locks"}
+                        "system", "removed_env", "why", "terminal", "leftovers", "locks", "limited"}
     assert out["unlogged"] == 0
     print("entry:", out["blocked"][0])
     assert set(out["blocked"][0]) == {
