@@ -31,10 +31,31 @@ def plain(fd: int) -> bool:
     return stat.S_ISREG(os.fstat(fd).st_mode)
 
 
+SETTLE = 0.001  # seconds a last byte that isn't a newline is given to become one
+SETTLE_TRIES = 20  # looks before a line still unended is taken as cut
+
+
+def _cut(fd: int) -> bool:
+    """Whether the file ends in a line a write was cut short in. An append
+    still under way looks the same for a moment: Linux grows the file page by
+    page as it copies, so the size can show bytes before the row's newline
+    has landed (measured 2026-11-27, HL-98: taken as cut, the newline added
+    after it made a blank line, 8 runs in 200 of four writers and a sealer).
+    So only a last byte that stays a non-newline while the size holds still
+    is a cut; a write cut by a full disk stays as it is."""
+    for _ in range(SETTLE_TRIES):
+        size = os.fstat(fd).st_size
+        if not size or os.pread(fd, 1, size - 1) == b"\n":
+            return False
+        time.sleep(SETTLE)
+        if os.fstat(fd).st_size == size and os.pread(fd, 1, size - 1) != b"\n":
+            return True
+    return True  # still growing after every look: writers kept coming; a newline, at worst a blank line
+
+
 def end(fd: int) -> None:
     """End a line another write was cut short in, if the file ends in one."""
-    size = os.fstat(fd).st_size
-    if size and os.pread(fd, 1, size - 1) != b"\n":
+    if _cut(fd):
         os.write(fd, b"\n")
 
 
@@ -42,8 +63,8 @@ def put(fd: int, line: bytes) -> None:
     """Append `line` (with its newline) as a line of its own. Raises `OSError`
     when it did not all go; what did stays, cut, and the next `put` ends it."""
     for _ in range(100):
+        cut = _cut(fd)
         size = os.fstat(fd).st_size
-        cut = size > 0 and os.pread(fd, 1, size - 1) != b"\n"
         row = b"\n" + line if cut else line
         if os.write(fd, row) < len(row):
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
