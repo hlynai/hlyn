@@ -663,8 +663,9 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
                                chosen=chosen, group=group)
         finished = True
     finally:
+        oomed = None  # why the kernel ended the run for --memory, if it did
         if group is not None:
-            _capped(group, chosen, book, spent)
+            oomed = _capped(group, chosen, book, spent)
         elif watched is not None:  # the most hlyn counted at once; the backstop keeps no count of refusals
             peak = full.processes.peak if full is not None and full.processes is not None else None
             if book is not None:
@@ -681,7 +682,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         # Before anything is written: a report drawn on the command's screen
         # vanishes with it. Only when the command couldn't put it back itself.
         ended = not finished or (not failed and os.WIFSIGNALED(status)) or (
-            full is not None and full.stopped is not None)
+            full is not None and full.stopped is not None) or oomed is not None
         if held is not None and ended:
             done = terminal.put_back(held)
             if book is not None:
@@ -690,7 +691,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         ear.close()
         if blocked is not None:
             blocked.close()
-        stopped = full is not None and full.stopped is not None
+        stopped = (full is not None and full.stopped is not None) or oomed is not None
         if stopped and book is not None:
             from . import locks
 
@@ -704,7 +705,8 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         return 1
     code = os.waitstatus_to_exitcode(status)
     book.why = ear.why or _deaf(ear, cmd)
-    book.stopped = full.reason if stopped and full is not None else ""
+    hlyns = full.reason if full is not None and full.stopped is not None else ""
+    book.stopped = (hlyns or oomed or "") if stopped else ""
     book.unwritten, book.sealed = lost, sealed
     if as_json:
         sys.stderr.write(json.dumps(book.json(code)) + "\n")
@@ -725,22 +727,33 @@ def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.L
     the command's cap set, and `own` on, which makes the namespace), else
     refused with both reasons, before anything runs. Also refused where a
     write grant would let the command change its own cgroup limit (T43).
-    The group, the limits, and `own`."""
-    if chosen.processes is None:
+    --memory has no tier but the cgroup yet (HL-17.31): without one it is
+    refused, with --processes or not. The group, the limits, and `own`."""
+    if chosen.processes is None and chosen.memory is None:
         return None, chosen, own
-    if sys.platform == "darwin":  # watched, with an approximate kernel backstop (`processes`, HL-17.29)
-        return None, chosen, own
+    if sys.platform == "darwin":
+        if chosen.memory is not None:
+            raise Invalid("--memory isn't available on macOS yet.\n      Run without --memory")
+        return None, chosen, own  # watched, with an approximate kernel backstop (`processes`, HL-17.29)
     from . import cgroup
 
+    named = " and ".join(flag for flag, value in (("--processes", chosen.processes),
+                                                  ("--memory", chosen.memory)) if value is not None)
     writes = plan.writes()
     covering = [w for w in writes if w == cgroup.ROOT or cgroup.ROOT.startswith(w.rstrip("/") + "/")] \
         if writes is not True else ["(everything)"]
     if covering:
-        raise Invalid(f"--processes can't hold while --write {covering[0]} lets the command change its "
+        raise Invalid(f"{named} can't hold while --write {covering[0]} lets the command change its "
                       f"own limit (it covers {cgroup.ROOT}).\n"
-                      "      Narrow that grant, or run without --processes")
+                      f"      Narrow that grant, or run without {named}")
     made = cgroup.Group.make()
     if isinstance(made, str):
+        if chosen.memory is not None or chosen.processes is None:
+            raise Invalid("--memory needs a cgroup of the run's own, and this machine can't give one:\n"
+                          f"      cgroup:     {made}\n"
+                          "                  allowed by: a systemd login for this user (a desktop, or ssh "
+                          "with pam_systemd)\n"
+                          "      Run without --memory (hlyn probe shows what this machine allows)")
         from dataclasses import replace
 
         from . import nproc, procns
@@ -758,28 +771,53 @@ def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.L
                       "pam_systemd)\n"
                       f"      namespace:  {counted}\n                  allowed by: {nproc.allowed(counted)}\n"
                       "      Run without --processes (hlyn probe shows what this machine allows)")
-    try:
-        made.limit("pids.max", str(chosen.processes))
-    except OSError as exc:
-        raise Invalid(f"--processes couldn't be set in {made.run}: {exc.strerror or exc}.\n"
-                      "      Run without --processes") from None
+    if chosen.processes is not None:
+        try:
+            made.limit("pids.max", str(chosen.processes))
+        except OSError as exc:
+            raise Invalid(f"--processes couldn't be set in {made.run}: {exc.strerror or exc}.\n"
+                          "      Run without --processes") from None
+    if chosen.memory is not None:
+        from . import memory
+
+        why = memory.set_cap(made, chosen.memory)
+        if why is not None:
+            raise Invalid(f"--memory can't hold: {why}.\n      Run without --memory")
     return made, chosen, own
 
 
-def _capped(group: Any, chosen: limits.Limits, book: Any, spent: Any) -> None:
+def _capped(group: Any, chosen: limits.Limits, book: Any, spent: Any) -> str | None:
     """After the run: what --processes refused (`pids.events`) and the most
-    there were at once (`pids.peak`), for the report and the record; then its
-    group is removed, unless programs were kept in it."""
-    events = dict(line.split() for line in group.read("pids.events").splitlines() if len(line.split()) == 2)
-    refused = int(events.get("max", "0") or 0)
-    peak = int(group.read("pids.peak").strip() or 0)
-    if book is not None and chosen.processes is not None:
-        book.limited["processes"] = {"limit": chosen.processes, "refused": refused, "peak": peak}
-    if spent is not None:
-        spent.processes = {"value": peak, "refused": refused}
+    there were at once (`pids.peak`); whether the kernel ended the run for
+    --memory (`memory.ended`) and the most memory it held; for the report and
+    the record. Then its group is removed, unless programs were kept in it.
+    Why the run was stopped (for the report), or None."""
+    stopped = None
+    if chosen.processes is not None:
+        events = dict(line.split() for line in group.read("pids.events").splitlines()
+                      if len(line.split()) == 2)
+        refused = int(events.get("max", "0") or 0)
+        peak = int(group.read("pids.peak").strip() or 0)
+        if book is not None:
+            book.limited["processes"] = {"limit": chosen.processes, "refused": refused, "peak": peak}
+        if spent is not None:
+            spent.processes = {"value": peak, "refused": refused}
+    if chosen.memory is not None:
+        from . import memory, usage
+
+        killed, held = memory.ended(group)
+        if spent is not None and held is not None:
+            spent.memory = {"value": held, "method": "cgroup memory.peak (the whole run)"}
+        if killed:
+            cap = limits.said(chosen.memory)
+            print(f"hlyn: ✗ stopped: the run reached --memory {cap}, and the kernel ended every process "
+                  f"of it.\n      Allow more with --memory {limits.said(chosen.memory * 2)}", file=sys.stderr)
+            usage.stopped("memory", cap, held, "kernel (cgroup memory.max)")
+            stopped = f"it reached --memory {cap}"
     why = group.close(kept=chosen.keep_running)
     if why is not None:
         print(f"hlyn: {why}.", file=sys.stderr)
+    return stopped
 
 
 def _every(args: argparse.Namespace) -> tuple[float | None, int | None]:

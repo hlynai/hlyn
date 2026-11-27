@@ -146,6 +146,7 @@ class Limits:
     time: int | None = None  # seconds the run may last (--time), then it is stopped
     idle: int | None = None  # seconds nothing in the run may change (--idle), then it is stopped
     processes: int | None = None  # processes the run may have at once (--processes)
+    memory: int | None = None  # bytes the run may hold at once, the whole tree (--memory): cgroup memory.max
     nproc: int | None = None  # the kernel's cap where --processes is counted in the run's user namespace
     nproc_why: str = ""  # why it is counted there: what kept the run from a cgroup
 
@@ -178,6 +179,9 @@ class Limits:
                 by = ("watched by hlyn every 1 s, stopped past it; kernel backstop near it (RLIMIT_NPROC), "
                       "shared with the user's other processes")
             rows.append({"limit": "processes", "value": str(self.processes), "by": by})
+        if self.memory is not None:
+            rows.append({"limit": "memory", "value": said(self.memory),
+                         "by": "kernel (cgroup memory.max, swap off: the whole run ended together past it)"})
         if self.nproc is not None:  # what the namespace changes for the command (T38, measured)
             rows.append({"limit": "namespace", "value": "the run's own user and pid namespace",
                          "by": "made for --processes; in it, other users' files and groups show as nobody"})
@@ -276,6 +280,10 @@ def flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--processes", metavar="N",
                    help="the run may have at most N processes and threads at once (Linux, with a cgroup "
                         "of its own: hlyn probe); one more fails to start")
+    p.add_argument("--memory", metavar="SIZE",
+                   help="the run may hold at most SIZE of memory at once, every process of it together "
+                        "(512MB, 4GB; Linux, with a cgroup of its own: hlyn probe); past it the kernel "
+                        "ends the whole run")
     p.add_argument("--files", metavar="N",
                    help="each of the command's processes may hold at most N files and sockets open at once")
     p.add_argument("--core-dumps", action="store_true",
@@ -296,11 +304,12 @@ def read(args: argparse.Namespace) -> Limits:
         limit = None if args.time is None else seconds("--time", args.time)
         idle = None if args.idle is None else seconds("--idle", args.idle)
         processes = None if args.processes is None else count("--processes", args.processes, PROCESSES_MOST)
+        memory = None if args.memory is None else size("--memory", args.memory)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
     return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
                   core_dumps=args.core_dumps, time=limit, idle=idle,
-                  processes=processes)
+                  processes=processes, memory=memory)
 
 
 def _most_files() -> int:
