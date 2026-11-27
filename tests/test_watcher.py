@@ -100,7 +100,8 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
     (1 << 20, watcher.MEMORY_RATE, 0.001),  # 1 MB left at 16 GB/s: 33 us, floored
     (1e9, watcher.MEMORY_RATE, 0.03125),  # 1 GB left: half of it in 31.25 ms
     (64e9, watcher.MEMORY_RATE, 0.25),  # far: four times a second
-    (1e9, watcher.DISK_RATE, 0.25)])  # 1 GB of disk at 2 GB/s: 250 ms
+    (1e9, watcher.DISK_RATE, 0.0625),  # 1 GB of disk at 8 GB/s: 62.5 ms
+    (4e9, watcher.DISK_RATE, 0.25)])  # 4 GB: 250 ms
 def test_the_wait_is_half_the_headroom_at_the_fastest_rate(headroom, rate, want):
     assert watcher.interval(headroom, rate) == pytest.approx(want)
 

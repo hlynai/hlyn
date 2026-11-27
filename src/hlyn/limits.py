@@ -150,6 +150,7 @@ class Limits:
     memory_why: str = ""  # Linux: why not the cgroup, where --memory is watched instead (HL-17.33)
     locked: str | None = None  # a memory watcher's lock: "" locked, else why not; None: no watcher (T20)
     cpu: int | None = None  # CPU seconds the whole run may use (--cpu), then it is stopped
+    disk_floor: int | None = None  # bytes free the run's filesystems keep (--disk-floor), else stopped
     nproc: int | None = None  # the kernel's cap where --processes is counted in the run's user namespace
     nproc_why: str = ""  # why it is counted there: what kept the run from a cgroup
 
@@ -191,6 +192,9 @@ class Limits:
                 by = ("watched by hlyn (the run's footprints, confirmed by proportional shares past it), "
                       "then ended")
             rows.append({"limit": "memory", "value": said(self.memory), "by": by})
+        if self.disk_floor is not None:
+            rows.append({"limit": "disk-floor", "value": said(self.disk_floor),
+                         "by": "watched by hlyn (statvfs on the filesystems it writes to), stopped at once"})
         if self.cpu is not None:  # how it is counted is said in the stop and the usage row (HL-17.37)
             rows.append({"limit": "cpu", "value": said_time(self.cpu),
                          "by": "watched by hlyn every 1 s (the whole run's CPU), stopped past it"})
@@ -298,6 +302,9 @@ def flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cpu", metavar="TIME",
                    help="stop the command once every process of it together has used this much CPU "
                         "(30s, 10m): asked first, then ended 10 s later")
+    p.add_argument("--disk-floor", metavar="SIZE",
+                   help="stop the command at once if free space on a filesystem it writes to falls below "
+                        "SIZE (1GB)")
     p.add_argument("--memory", metavar="SIZE",
                    help="the run may hold at most SIZE of memory at once, every process of it together "
                         "(512MB, 4GB; Linux, with a cgroup of its own: hlyn probe); past it the kernel "
@@ -324,11 +331,12 @@ def read(args: argparse.Namespace) -> Limits:
         processes = None if args.processes is None else count("--processes", args.processes, PROCESSES_MOST)
         memory = None if args.memory is None else size("--memory", args.memory)
         cpu = None if args.cpu is None else seconds("--cpu", args.cpu)
+        floor = None if args.disk_floor is None else size("--disk-floor", args.disk_floor)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
     return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
                   core_dumps=args.core_dumps, time=limit, idle=idle,
-                  processes=processes, memory=memory, cpu=cpu)
+                  processes=processes, memory=memory, cpu=cpu, disk_floor=floor)
 
 
 def _most_files() -> int:

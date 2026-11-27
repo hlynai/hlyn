@@ -39,7 +39,10 @@ SHARED = textwrap.dedent("""
         os.waitpid(pid, 0)
     print("done", flush=True)
 """)
-MARGIN = 96  # MB past the cap at the stop: the watcher's measured bound (test_watcher.py)
+# MB past the cap at the stop: the watcher's measured bound (96, test_watcher.py)
+# plus the proportional read made at the pass (~5 ms a process: ~40 MB more at
+# 8 GB/s; measured 608.5 MiB once under a full suite's load).
+MARGIN = 144
 
 
 def run(cap: str, mb: int, kids: int, log) -> tuple[subprocess.CompletedProcess, list[dict]]:

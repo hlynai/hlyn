@@ -657,7 +657,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         _log(plan)
         usage.limits(chosen.rows())
     elif chosen.time is not None or chosen.idle is not None or watched is not None or gauged is not None \
-            or chosen.cpu is not None:
+            or chosen.cpu is not None or chosen.disk_floor is not None:
         full = Full(None, deadline=chosen.time, idle=chosen.idle, processes=watched)  # without a record
     held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
     began = time.time()  # a lock file newer than this, left by a stop, is named (T8)
@@ -1106,6 +1106,12 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 return adopting
             return tree.members(os.getpid(), helpers)
 
+        if chosen.disk_floor is not None and full is not None:  # its filesystems' free space (HL-17.38)
+            from . import disk
+
+            writes = grants.writes()
+            paths = ["/"] if writes is True else [*writes, *([plan.log] if isinstance(plan.log, str) else [])]
+            full.watch_disk(disk.Floor(paths), chosen.disk_floor, wake_w)
         if chosen.cpu is not None and full is not None:  # the whole run's CPU (HL-17.37)
             from . import cpu
 

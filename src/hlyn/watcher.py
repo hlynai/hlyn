@@ -34,7 +34,7 @@ from collections.abc import Callable
 FASTEST = 0.001  # seconds: the shortest wait between reads
 SLOWEST = 0.25  # seconds: the longest
 MEMORY_RATE = 16e9  # bytes a second: the fastest plausible memory growth
-DISK_RATE = 2e9  # bytes a second: the fastest plausible disk filling
+DISK_RATE = 8e9  # bytes a second: the fastest plausible disk filling (tmpfs measured 3.8 GB/s)
 SWITCH = 0.0005  # seconds: the GIL switch interval while a watcher runs (T19, measured)
 
 _running = 0  # watchers running in this process

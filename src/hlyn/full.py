@@ -54,6 +54,9 @@ class Full:
         self.reason = ""  # why it stopped the run, for the report
         self.memory: Any = None  # --memory watched (`watcher.Watcher`), Linux without a cgroup (HL-17.33)
         self.memory_how: Callable[[], str] = lambda: ""  # how its last figure was had
+        self.disk: Any = None  # --disk-floor (`watcher.Watcher` over a `disk.Floor`), HL-17.38
+        self.floor: Any = None
+        self.hung_said = 0  # how many hung filesystems were said
         self.cpu: Any = None  # --cpu (`cpu.Use`), with its limit and the last count
         self.cpu_limit = 0
         self.cpu_used: float | None = None
@@ -73,8 +76,24 @@ class Full:
         self.memory_how = how
         self.memory = Watcher(read, cap, MEMORY_RATE, over, name="hlyn-memory").start()
 
+    def watch_disk(self, floor: Any, least: int, wake: int) -> None:
+        """Watch the run's filesystems (`disk.Floor`) against `least` free
+        bytes in a thread: falling below wakes the loop, which ends the run
+        at once (an emergency, T8)."""
+        from .watcher import DISK_RATE, Watcher
+
+        def over(_used: int) -> None:
+            with contextlib.suppress(OSError):
+                os.write(wake, b"d")
+
+        self.floor = floor
+        self.disk = Watcher(floor, -least, DISK_RATE, over, name="hlyn-disk").start()
+
     def close(self) -> None:
         """Stop watching (the run is over)."""
+        if self.disk is not None:
+            self.disk.stop()
+            self.floor.close()
         if self.memory is not None:
             self.memory.stop()
 
@@ -110,6 +129,23 @@ class Full:
                 ask()
         usage.stopped(*row)
 
+    def _end_now(self, now: float, pid: int, command: int | None, end: Callable[[], Any] | None,
+                 reason: str, said: str, row: tuple[str, str, float, str]) -> None:
+        """Stop the run at once, with no grace (an emergency: memory, disk):
+        say why, record the `stopped` row, end every process of it."""
+        print(said, file=sys.stderr)
+        usage.stopped(*row)
+        self.stopped, self.reason, self.killed = now, reason, True
+        ended = end() if end is not None else None
+        if ended is None or ended.why:
+            with contextlib.suppress(OSError):
+                if command is not None and command != pid:
+                    os.killpg(command, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+        if ended is not None and ended.left:
+            print(f"hlyn: these could not be ended: {', '.join(ended.left)}.", file=sys.stderr)
+
     def hear(self, helper: str, seconds: float) -> None:
         """A helper says its oldest record has waited `seconds` (0: none waits)."""
         if seconds <= 0:
@@ -127,26 +163,33 @@ class Full:
         sends each of them SIGTERM; `scan` lists them, for --idle and
         --processes."""
         now = self.clock()
+        if self.floor is not None and len(self.floor.hung) > self.hung_said:  # T15: said once each
+            for path in self.floor.hung[self.hung_said:]:
+                print(f"hlyn: the filesystem of {path} didn't answer for free space in 0.5 s: "
+                      "it is no longer watched for --disk-floor.", file=sys.stderr)
+                usage.near("disk-floor", "unwatched", path)
+            self.hung_said = len(self.floor.hung)
+        low = self.disk.passed if self.disk is not None else None
+        if self.stopped is None and low is not None:
+            from .limits import said as sized
+
+            floor = sized(-self.disk.limit)
+            self._end_now(now, pid, command, end, f"free space fell below --disk-floor {floor}",
+                          f"hlyn: ✗ stopped: {-low / (1 << 20):.0f} MB free on the filesystem of "
+                          f"{self.floor.where}, below --disk-floor {floor}.\n"
+                          "      Make room there, or lower it with --disk-floor",
+                          ("disk-floor", floor, -low, "watched by hlyn (statvfs)"))
+            return
         passed = self.memory.passed if self.memory is not None else None
         if self.stopped is None and passed is not None:
             # Memory doesn't wait out a grace: ended now, by the stop procedure.
             from .limits import said as sized
 
             cap = sized(self.memory.limit)
-            print(f"hlyn: ✗ stopped: the run used {passed / (1 << 20):.0f} MB of memory, past --memory "
-                  f"{cap}.\n      Allow more with --memory {sized(self.memory.limit * 2)}", file=sys.stderr)
-            usage.stopped("memory", cap, passed, f"watched by hlyn ({self.memory_how()})")
-            self.stopped, self.reason = now, f"it used more than --memory {cap}"
-            self.killed = True
-            ended = end() if end is not None else None
-            if ended is None or ended.why:
-                with contextlib.suppress(OSError):
-                    if command is not None and command != pid:
-                        os.killpg(command, signal.SIGKILL)
-                    else:
-                        os.kill(pid, signal.SIGKILL)
-            if ended is not None and ended.left:
-                print(f"hlyn: these could not be ended: {', '.join(ended.left)}.", file=sys.stderr)
+            self._end_now(now, pid, command, end, f"it used more than --memory {cap}",
+                          f"hlyn: ✗ stopped: the run used {passed / (1 << 20):.0f} MB of memory, past "
+                          f"--memory {cap}.\n      Allow more with --memory {sized(self.memory.limit * 2)}",
+                          ("memory", cap, passed, f"watched by hlyn ({self.memory_how()})"))
             return
         if self.stopped is None and self.cpu is not None and now - self.cpu_at >= 1.0:
             self.cpu_at = now
