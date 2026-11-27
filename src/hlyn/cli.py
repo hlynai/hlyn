@@ -521,6 +521,12 @@ def _machine(out: dict[str, object]) -> str:
          " (needs libseccomp 2.5 or newer, and not inside another seccomp listener)" if linux else ""),
         ("listing what was blocked, after hlyn run", out.get("report"), ""),
     ]
+    if linux:
+        delegated = out.get("cgroup_controllers")
+        rows.append(("a cgroup of each run's own, for its memory and process limits", out.get("cgroup"),
+                     f": {out['cgroup_why']}" if out.get("cgroup_why") else ""))
+        if out.get("cgroup") and isinstance(delegated, list):
+            rows[-1] = (rows[-1][0] + f" ({' '.join(map(str, delegated))})", True, "")
     tried = out.get("tried")
     if isinstance(tried, dict) and tried.get("ok") is not None:
         # The rows above are read from versions and libraries; this one was done.

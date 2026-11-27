@@ -122,7 +122,10 @@ ok  hlyn can confine programs on this machine (Linux 6.18.44)
     yes local sockets only in write-granted folders, checked by hlyn's gate (Linux 7.1 or newer checks them in the kernel)
     yes mode, owner and times changed only in write-granted folders
     yes listing what was blocked, after hlyn run
+    yes a cgroup of each run's own, for its memory and process limits (cpu memory pids)
 ```
+
+The last row is Linux's: whether the user's systemd can give each run a cgroup of its own (`systemd-run --user --scope -p Delegate=yes`), which caps a whole run's memory and processes. Without a user manager it says why (`systemd-run is not installed`, `no user manager: ...`), and those limits use hlyn's other ways.
 
 ### Requirements
 

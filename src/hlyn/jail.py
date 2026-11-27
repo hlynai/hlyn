@@ -74,6 +74,10 @@ def probe(tried: bool = False) -> dict[str, object]:
     The `hlyn probe` command does this unless given `--quick`.
     """
     out: dict[str, object] = back().probe()
+    if out.get("platform") == "linux":
+        from . import cgroup
+
+        out.update(cgroup.probe(tried))
     if tried:
         out["tried"] = _tried(out)
         if out["tried"]["ok"] is False and out.get("enforce"):  # type: ignore[index]

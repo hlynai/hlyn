@@ -1,0 +1,12 @@
+# Test bed for the cgroup tier (HL-17.25): the Linux test bed with systemd
+# as pid 1 and a user, `agent` (uid 1000), whose user manager runs
+# (`loginctl enable-linger`), as on a systemd desktop. Used by tools/sdtest.sh;
+# built on hlyn-linuxtest (tools/linuxtest.sh builds that). Nothing here is
+# part of the shipped package.
+FROM hlyn-linuxtest
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus dbus-user-session libpam-systemd \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -u 1000 agent
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
