@@ -661,7 +661,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         finished = True
     finally:
         if group is not None:
-            _capped(group, chosen, book)
+            _capped(group, chosen, book, spent)
         # Before anything is written: a report drawn on the command's screen
         # vanishes with it. Only when the command couldn't put it back itself.
         ended = not finished or (not failed and os.WIFSIGNALED(status)) or (
@@ -734,14 +734,17 @@ def _group(plan: Policy, chosen: limits.Limits) -> Any:
     return made
 
 
-def _capped(group: Any, chosen: limits.Limits, book: Any) -> None:
-    """After the run: what --processes refused (`pids.events`), for the
-    report; then its group is removed, unless programs were kept in it."""
+def _capped(group: Any, chosen: limits.Limits, book: Any, spent: Any) -> None:
+    """After the run: what --processes refused (`pids.events`) and the most
+    there were at once (`pids.peak`), for the report and the record; then its
+    group is removed, unless programs were kept in it."""
     events = dict(line.split() for line in group.read("pids.events").splitlines() if len(line.split()) == 2)
     refused = int(events.get("max", "0") or 0)
+    peak = int(group.read("pids.peak").strip() or 0)
     if book is not None and chosen.processes is not None:
-        book.limited["processes"] = {"limit": chosen.processes, "refused": refused,
-                                     "peak": int(group.read("pids.peak").strip() or 0)}
+        book.limited["processes"] = {"limit": chosen.processes, "refused": refused, "peak": peak}
+    if spent is not None:
+        spent.processes = {"value": peak, "refused": refused}
     why = group.close(kept=chosen.keep_running)
     if why is not None:
         print(f"hlyn: {why}.", file=sys.stderr)

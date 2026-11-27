@@ -298,3 +298,20 @@ def test_the_command_joins_run_from_inside_its_own_namespaces():
     inner, command, launcher = done.stdout.split()
     assert int(inner) <= 2  # inside its own pid namespace (procns's pid 1, then the command)
     assert command.endswith("/run") and launcher.endswith("/hlyn")
+
+
+@tier
+def test_the_record_says_the_peak_and_how_many_were_refused(tmp_path):
+    """The usage row: the most processes at once (pids.peak) and the forks
+    refused (pids.events), in the record as well as the report."""
+    import json
+
+    log = tmp_path / "run.jsonl"
+    argv = [sys.executable, "-m", "hlyn.cli", "run", "--log", str(log), "--processes", "10", "--",
+            sys.executable, "-c", FORKS]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False, env=env())
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    usage = [row for row in rows if row["kind"] == "usage"]
+    print(done.returncode, done.stdout, usage)
+    assert done.stdout == "started 9 refused 21\n" and len(usage) == 1
+    assert usage[0]["processes_peak"]["value"] == 10 and usage[0]["processes_peak"]["refused"] == 21

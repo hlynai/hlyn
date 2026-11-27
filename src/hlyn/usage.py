@@ -54,6 +54,7 @@ class Run:
         self.stopped = False
         self.failed = False  # the command never started
         self.left: dict[str, Any] | None = None  # what the command left running (`cli._left`)
+        self.processes: dict[str, Any] | None = None  # --processes: peak and refusals (`cli._capped`)
 
     def ended(self, status: int, spent: resource.struct_rusage) -> None:
         self.status, self.spent = status, spent
@@ -73,6 +74,9 @@ class Run:
             row["memory_peak"] = {"value": peak, "method": "the largest single process of them"}
         if self.left is not None:
             row["left_running"] = self.left
+        if self.processes is not None:
+            method = "the run's cgroup: pids.peak, and pids.events for those refused"
+            row["processes_peak"] = {**self.processes, "method": method}
         row["refusals"], row["unwritten"] = refusals, unwritten
         return row
 
