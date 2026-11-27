@@ -45,7 +45,17 @@ runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-syste
 # And until its service has memory and pids: measured, now and then in this
 # container, the user's scopes came without them for a whole run.
 U=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service
-for _ in \$(seq 100); do grep -q memory \$U/cgroup.controllers && grep -q pids \$U/cgroup.controllers && break; sleep 0.1; done
+ready() { grep -q memory \$U/cgroup.controllers && grep -q pids \$U/cgroup.controllers; }
+for _ in \$(seq 100); do ready && break; sleep 0.1; done
+# Measured 2026-11-27: now and then they never came ([] for the whole run, and
+# every cgroup test failed). Once more from a fresh user manager; still none:
+# the bed refuses to run, rather than run the tests where they can't pass.
+if ! ready; then
+    echo \"sdtest: the user manager came without memory and pids [\$(cat \$U/cgroup.controllers)]; restarting it\" >&2
+    systemctl restart user@1000.service
+    for _ in \$(seq 100); do ready && break; sleep 0.1; done
+fi
+ready || { echo \"sdtest: still no memory and pids for the user manager [\$(cat \$U/cgroup.controllers)]: not a systemd desktop's state; run again\" >&2; exit 3; }
 # A desktop's app.slice always holds a running app: with it empty between
 # tests, systemd here now and then handed a new scope no controllers at all
 # (measured: \"its slice hands down: nothing\"). One app, as a desktop has.
