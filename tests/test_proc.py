@@ -332,6 +332,7 @@ def test_ctrl_c_at_the_terminal_reaches_the_command(tmp_path):
     time.sleep(1)
     heard = count.read_text()
     os.waitpid(pid, 0)
+    os.close(master)
     print(f"Ctrl-C heard {len(heard)} time(s)")
     assert heard == "x", f"the command heard Ctrl-C {len(heard)} times, not once"
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import multiprocessing.spawn  # a submodule: an attribute only once imported (the shuffled order found it)
 import os
 import socket
 import subprocess

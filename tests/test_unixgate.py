@@ -16,6 +16,7 @@ Each test prints what the confined program saw.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import subprocess
@@ -65,6 +66,7 @@ class Place:
         self.box = tempfile.mkdtemp(prefix="hlyn-ug-")
         self.other = tempfile.mkdtemp(prefix="hlyn-ug-other-")
         self.socks: list[socket.socket] = []
+        self.threads: list[threading.Thread] = []
         self.granted = self._unix(f"{self.box}/app.sock", "app")
         self.private = self._unix(f"{self.other}/private.sock", "PRIVATE")
         self.docker = self._unix(f"{self.other}/docker.sock", "DOCKER")
@@ -85,7 +87,9 @@ class Place:
                 conn.sendall(name.encode())
                 conn.close()
 
-        threading.Thread(target=loop, daemon=True).start()
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+        self.threads.append(thread)
 
     def _unix(self, path: str, name: str) -> str:
         sock = socket.socket(socket.AF_UNIX)
@@ -109,8 +113,13 @@ class Place:
         return code
 
     def close(self) -> None:
+        # Linux: close alone doesn't wake a thread blocked in accept; shutdown does.
         for sock in self.socks:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
             sock.close()
+        for thread in self.threads:
+            thread.join(5)
 
 
 @pytest.fixture

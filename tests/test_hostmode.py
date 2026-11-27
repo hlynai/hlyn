@@ -1022,6 +1022,8 @@ def test_a_handoff_the_gate_cant_read_closes_the_descriptor_so_nothing_waits_for
         tail = None
     print("guard:", got, "| the pipe's read end after _take:", tail, "| acknowledged:", ours.recv(1))
     assert got is None and tail == b""  # EOF: no copy of the write end is left
+    os.close(read)
+    ours.close()
 
 
 @linux

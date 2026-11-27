@@ -17,6 +17,7 @@ and what a datagram listener outside every grant received.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import subprocess
@@ -134,7 +135,8 @@ class Place:
             except OSError:
                 pass
 
-        threading.Thread(target=serve, daemon=True).start()
+        self.server = threading.Thread(target=serve, daemon=True)
+        self.server.start()
 
     @staticmethod
     def _dgram(path: str) -> socket.socket:
@@ -166,8 +168,11 @@ class Place:
 def place():
     served = Place()
     yield served
+    with contextlib.suppress(OSError):  # Linux: wakes the server's accept, which close alone doesn't
+        served.seq.shutdown(socket.SHUT_RDWR)
     for sock in (served.outside, served.inside, served.seq):
         sock.close()
+    served.server.join(5)
 
 
 DATAGRAM = ("socket dgram", "socket dgram flags", "socket raw", "socketpair dgram", "socketpair raw",

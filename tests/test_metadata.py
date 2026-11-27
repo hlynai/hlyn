@@ -327,6 +327,13 @@ def _guard(box, identity):
     return guard.Guard(-1, config)  # the descriptor is never read by these checks
 
 
+def _let_go(gate) -> None:
+    """The grants' descriptors, which the gate keeps for its process's life:
+    closed, since these tests made the gate inside pytest's."""
+    for _, fd in gate.anchors:
+        os.close(fd)
+
+
 def test_the_gate_acts_only_beneath_the_grant_that_was_checked(tmp_path):
     from hlyn.core import notify
 
@@ -347,6 +354,7 @@ def test_the_gate_acts_only_beneath_the_grant_that_was_checked(tmp_path):
     with pytest.raises(OSError) as refused:  # and the open itself cannot climb out of it
         notify.pin("../kept/f", under=gate.anchors[0][1], beneath=True)
     print("climbing out:", refused.value)
+    _let_go(gate)
 
 
 def test_a_grant_replaced_after_it_was_checked_is_not_honoured_by_the_gate(tmp_path):
@@ -363,6 +371,7 @@ def test_a_grant_replaced_after_it_was_checked_is_not_honoured_by_the_gate(tmp_p
     print("same folder: grants kept", len(kept.anchors),
           "| replaced folder: grants kept", len(swapped.anchors))
     assert len(kept.anchors) == 1 and swapped.anchors == [] and swapped._root(str(box / "f")) is None
+    _let_go(kept)
 
 
 def test_ioctls_that_change_a_file_for_good_are_refused_while_writes_are_limited(tmp_path):
