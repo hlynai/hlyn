@@ -54,8 +54,10 @@ def mine() -> int | None:
 def backstop(processes: int) -> int | None:
     """Set the kernel's cap for N of the run's, from inside the command: the
     user's processes now (the command among them) plus N - 1, no higher than
-    the hard limit. The cap set, or None when the user's processes couldn't
-    be counted (then only the watcher holds the limit)."""
+    the hard limit, as the hard limit too: with the soft one alone the
+    command raised it back (282 to 1333, measured 2026-11-28, HL-17.49). The
+    cap set, or None when the user's processes couldn't be counted (then
+    only the watcher holds the limit)."""
     have = mine()
     if have is None:
         return None
@@ -63,7 +65,7 @@ def backstop(processes: int) -> int | None:
     cap = have + processes - 1
     if hard != resource.RLIM_INFINITY:
         cap = min(cap, hard)
-    resource.setrlimit(resource.RLIMIT_NPROC, (cap, hard))
+    resource.setrlimit(resource.RLIMIT_NPROC, (cap, cap))
     return cap
 
 
