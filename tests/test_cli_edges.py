@@ -75,6 +75,37 @@ def test_hlyn_run_puts_back_every_signal_handler_it_set(tmp_path):
     assert done.stdout.split(" ", 2)[:2] == ["0", "True"]
 
 
+@pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
+def test_runs_in_one_process_each_with_its_own_log_dont_keep_a_descriptor_each(tmp_path):
+    """Found 2026-11-28: `log.record` held each log's descriptor for the life
+    of the process, so a library running hlyn per task with a log per task
+    kept one more open every run (6, 7, ... 11 after five), and macOS gives
+    a process 256. Five runs with five logs: as many descriptors open after
+    the fifth as after the first, and every log sealed intact. The same log
+    three times more (reopened and checked each time) is the twin."""
+    script = (
+        "import json, os, sys\n"
+        "from hlyn import cli\n"
+        "def opened():\n"
+        "    return len(os.listdir('/dev/fd' if sys.platform == 'darwin' else '/proc/self/fd'))\n"
+        "counts = []\n"
+        "for name in ['a', 'b', 'c', 'd', 'e', 'same', 'same', 'same']:\n"
+        "    argv = ['run', '--no-report', '--log', name + '.jsonl', '--', '/bin/sh', '-c', 'exit 0']\n"
+        "    code = cli.main(argv)\n"
+        "    counts.append((code, opened()))\n"
+        "checks = [cli.main(['log', 'verify', name + '.jsonl']) for name in ['a', 'e', 'same']]\n"
+        "print(json.dumps([counts, checks]))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC}, cwd=tmp_path, timeout=120)
+    print(done.stdout, done.stderr)
+    counts, checks = json.loads(done.stdout.strip().splitlines()[-1])
+    assert [code for code, _ in counts] == [0] * 8
+    assert len({fds for _, fds in counts}) == 1, f"descriptors open after each run: {counts}"
+    assert checks == [0, 0, 0]
+    assert (tmp_path / "same.jsonl").read_text().count('"kind": "seal"') >= 3
+
+
 @pytest.mark.parametrize("name", ["proj \N{GRINNING FACE}", "plain"])
 def test_hlyn_show_writes_toml_that_reads_back_with_shm_and_log(tmp_path, name):
     """Finding 26: a character past U+FFFF was written as a surrogate pair,

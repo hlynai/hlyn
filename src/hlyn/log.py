@@ -175,6 +175,20 @@ def record(path: str, writable: Iterable[str] | bool = ()) -> int:
     return fd
 
 
+def release(path: str) -> None:
+    """Close the record's descriptor `record` holds for `path`, once the run
+    that wrote it is over and sealed: a process running many runs, each with
+    a log of its own, kept one open per log (measured: one more per run, and
+    macOS gives a process 256). A later write opens and checks it again."""
+    key = os.path.abspath(os.path.expanduser(path))
+    fd = _held.pop(key, None)
+    _ids.pop(key, None)
+    _where_of.pop(key, None)
+    if fd is not None:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
 def _outside(path: str, where: str, writable: Iterable[str] | bool) -> None:
     """Refuse a record whose folder (`where`, the one actually opened) the
     agent can write: it could delete the file and leave a forged one."""

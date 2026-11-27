@@ -424,6 +424,7 @@ def test_logging_still_works_once_the_file_is_open(tmp_path):
         log.emit("seal", backend="test")
     finally:
         log.sink(True)
+        log.release(str(where))  # as a finished run lets its log go
     assert json.loads(where.read_text().splitlines()[0])["kind"] == "seal"
 
 
