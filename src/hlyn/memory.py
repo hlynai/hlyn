@@ -185,3 +185,33 @@ def _pss(pid: int) -> int:
     except (OSError, ValueError):
         return 0
     return 0
+
+
+def lock() -> str:
+    """Lock hlyn's pages in memory before a watched memory limit runs, so
+    the watcher isn't paged out when memory is short (T20, systemd-oomd and
+    earlyoom do the same). `mlockall(MCL_CURRENT)` only: MCL_FUTURE would make
+    later allocations fail past the limit. "" when locked, else why not
+    (said in the limits row). Measured 2026-11-27: macOS has no mlockall
+    (ENOSYS); Linux in Docker locks (memlock unlimited, ~17.5 MB); a
+    desktop's 8 MB RLIMIT_MEMLOCK is below what hlyn holds."""
+    if sys.platform != "linux":
+        return "macOS has no mlockall"
+    import ctypes.util
+    import resource
+
+    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    if libc.mlockall(1) == 0:  # MCL_CURRENT
+        return ""
+    err = ctypes.get_errno()
+    soft = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+    room = "unlimited" if soft == resource.RLIM_INFINITY else f"{soft >> 20} MB"
+    return f"{os.strerror(err)} (RLIMIT_MEMLOCK is {room}; hlyn holds about {_resident_mb()} MB)"
+
+
+def _resident_mb() -> int:
+    try:
+        with open("/proc/self/statm", encoding="ascii") as fh:
+            return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") >> 20
+    except (OSError, ValueError, IndexError):
+        return 0

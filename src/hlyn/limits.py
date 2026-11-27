@@ -148,6 +148,7 @@ class Limits:
     processes: int | None = None  # processes the run may have at once (--processes)
     memory: int | None = None  # bytes the run may hold at once, the whole tree (--memory): cgroup memory.max
     memory_why: str = ""  # Linux: why not the cgroup, where --memory is watched instead (HL-17.33)
+    locked: str | None = None  # a memory watcher's lock: "" locked, else why not; None: no watcher (T20)
     nproc: int | None = None  # the kernel's cap where --processes is counted in the run's user namespace
     nproc_why: str = ""  # why it is counted there: what kept the run from a cgroup
 
@@ -189,6 +190,9 @@ class Limits:
                 by = ("watched by hlyn (the run's footprints, confirmed by proportional shares past it), "
                       "then ended")
             rows.append({"limit": "memory", "value": said(self.memory), "by": by})
+        if self.locked is not None:  # the memory watcher in memory or not (T20)
+            rows.append({"limit": "watcher", "value": "locked in memory" if not self.locked else "not locked",
+                         "by": "mlockall" + (f": {self.locked}" if self.locked else "")})
         if self.nproc is not None:  # what the namespace changes for the command (T38, measured)
             rows.append({"limit": "namespace", "value": "the run's own user and pid namespace",
                          "by": "made for --processes; in it, other users' files and groups show as nobody"})

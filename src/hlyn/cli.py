@@ -645,6 +645,12 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     full = spent = None
     watched = chosen.processes if sys.platform == "darwin" else None  # counted by hlyn (HL-17.29)
     gauged = chosen.memory if group is None else None  # watched (HL-17.33, 17.34)
+    if gauged is not None:  # the watcher kept in memory, or the row says why not (T20)
+        from dataclasses import replace
+
+        from . import memory
+
+        chosen = replace(chosen, locked=memory.lock())
     if isinstance(plan.log, str):
         full = Full(plan.log, chosen.unrecorded, deadline=chosen.time, idle=chosen.idle, processes=watched)
         spent = usage.Run()
