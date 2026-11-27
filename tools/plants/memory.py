@@ -7,7 +7,6 @@ ARGS = ["tests/test_memory.py"]
 
 MEMORY, CLI = "src/hlyn/memory.py", "src/hlyn/cli.py"
 OVER = "test_past_the_cap_the_whole_run_is_ended_and_hlyn_says_so"
-BOTH = "test_without_a_cgroup_it_is_refused_with_the_reason[also1]"
 
 PLANTS = [
     # AC2: with swap on, 160 MB fits under 64 MB (FINDINGS "Trap: swap").
@@ -23,7 +22,4 @@ PLANTS = [
     {"name": "the peak of one process, not the run's", "file": CLI,
      "old": "        if spent is not None and held is not None:\n", "new": "        if False:\n",
      "expect": [OVER]},
-    {"name": "--memory falls back with --processes where it can't hold", "file": CLI,
-     "old": "        if chosen.memory is not None or chosen.processes is None:\n",
-     "new": "        if chosen.processes is None:\n", "expect": [BOTH]},
 ]

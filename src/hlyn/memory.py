@@ -17,6 +17,7 @@ and `memory.peak` how much the run held at most (the whole tree).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 
@@ -60,3 +61,59 @@ def ended(group: Any) -> tuple[bool, int | None]:
     killed = events.get("oom_kill", 0) > 0 or events.get("oom_group_kill", 0) > 0
     peak = group.read("memory.peak").strip()
     return killed, int(peak) if peak.isdigit() else None
+
+
+class Use:
+    """Linux without a cgroup: the run's memory, watched (HL-17.33, T9).
+
+    The sum of the run's resident sizes (`/proc/PID/statm`, cheap) is an
+    upper bound: pages shared after a fork count once per process (9
+    processes sharing 200 MB: 1,891 MB by RSS, 214 MB by PSS, measured). So
+    only once the sum passes the cap is it confirmed with each process's
+    proportional share (`smaps_rollup` Pss, about 3x the cost), and that is
+    the figure. `scan` lists the run's processes (pid, start time); the last
+    list is kept, for the stop to freeze them the moment the cap is passed."""
+
+    def __init__(self, scan: Any, cap: int) -> None:
+        self.scan = scan
+        self.cap = cap
+        self.last: list[tuple[int, int]] = []
+        self.how = "rss"  # what the last figure was: "rss" (under the cap) or "pss" (confirmed)
+
+    def said(self) -> str:
+        """How the last figure was had, for the record: RSS or PSS."""
+        return self.how.upper()
+
+    def __call__(self) -> int | None:
+        found = self.scan()
+        if isinstance(found, str):
+            raise OSError(found)
+        self.last = list(found)
+        page = os.sysconf("SC_PAGE_SIZE")
+        resident = sum(_field(f"/proc/{pid}/statm", 1) * page for pid, _ in self.last)
+        if resident <= self.cap:
+            self.how = "rss"
+            return resident
+        self.how = "pss"
+        return sum(_pss(pid) for pid, _ in self.last)
+
+
+def _field(path: str, index: int) -> int:
+    """A number from a /proc file of numbers; 0 for a process gone meanwhile."""
+    try:
+        with open(path, encoding="ascii") as fh:
+            return int(fh.read().split()[index])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def _pss(pid: int) -> int:
+    """A process's proportional share of its memory, in bytes (0 if gone)."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("Pss:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        return 0
+    return 0

@@ -52,6 +52,27 @@ class Full:
         self.stopped: float | None = None
         self.killed = False
         self.reason = ""  # why it stopped the run, for the report
+        self.memory: Any = None  # --memory watched (`watcher.Watcher`), Linux without a cgroup (HL-17.33)
+        self.memory_how: Callable[[], str] = lambda: ""  # how its last figure was had
+
+    def watch_memory(self, read: Callable[[], int | None], cap: int, wake: int,
+                     how: Callable[[], str] = lambda: "") -> None:
+        """Watch the run's memory against `cap` in a thread (`watcher`):
+        passing it wakes the launcher's loop (`wake`, its pipe), whose next
+        `tick` ends the run at once. `how` says how the figure was had."""
+        from .watcher import MEMORY_RATE, Watcher
+
+        def over(_used: int) -> None:
+            with contextlib.suppress(OSError):
+                os.write(wake, b"m")
+
+        self.memory_how = how
+        self.memory = Watcher(read, cap, MEMORY_RATE, over, name="hlyn-memory").start()
+
+    def close(self) -> None:
+        """Stop watching (the run is over)."""
+        if self.memory is not None:
+            self.memory.stop()
 
     def left(self) -> float:
         """Seconds left of the grace every process of the run was given when
@@ -102,6 +123,27 @@ class Full:
         sends each of them SIGTERM; `scan` lists them, for --idle and
         --processes."""
         now = self.clock()
+        passed = self.memory.passed if self.memory is not None else None
+        if self.stopped is None and passed is not None:
+            # Memory doesn't wait out a grace: ended now, by the stop procedure.
+            from .limits import said as sized
+
+            cap = sized(self.memory.limit)
+            print(f"hlyn: ✗ stopped: the run used {passed / (1 << 20):.0f} MB of memory, past --memory "
+                  f"{cap}.\n      Allow more with --memory {sized(self.memory.limit * 2)}", file=sys.stderr)
+            usage.stopped("memory", cap, passed, f"watched by hlyn ({self.memory_how()})")
+            self.stopped, self.reason = now, f"it used more than --memory {cap}"
+            self.killed = True
+            ended = end() if end is not None else None
+            if ended is None or ended.why:
+                with contextlib.suppress(OSError):
+                    if command is not None and command != pid:
+                        os.killpg(command, signal.SIGKILL)
+                    else:
+                        os.kill(pid, signal.SIGKILL)
+            if ended is not None and ended.left:
+                print(f"hlyn: these could not be ended: {', '.join(ended.left)}.", file=sys.stderr)
+            return
         if self.stopped is None:
             if self.deadline is not None and now - self.began >= self.deadline:
                 from .limits import said_time

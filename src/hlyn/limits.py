@@ -147,6 +147,7 @@ class Limits:
     idle: int | None = None  # seconds nothing in the run may change (--idle), then it is stopped
     processes: int | None = None  # processes the run may have at once (--processes)
     memory: int | None = None  # bytes the run may hold at once, the whole tree (--memory): cgroup memory.max
+    memory_why: str = ""  # Linux: why not the cgroup, where --memory is watched instead (HL-17.33)
     nproc: int | None = None  # the kernel's cap where --processes is counted in the run's user namespace
     nproc_why: str = ""  # why it is counted there: what kept the run from a cgroup
 
@@ -180,8 +181,11 @@ class Limits:
                       "shared with the user's other processes")
             rows.append({"limit": "processes", "value": str(self.processes), "by": by})
         if self.memory is not None:
-            rows.append({"limit": "memory", "value": said(self.memory),
-                         "by": "kernel (cgroup memory.max, swap off: the whole run ended together past it)"})
+            by = "kernel (cgroup memory.max, swap off: the whole run ended together past it)"
+            if self.memory_why:
+                by = (f"watched by hlyn (the run's RSS, confirmed by PSS past it), then ended; "
+                      f"no cgroup: {self.memory_why}")
+            rows.append({"limit": "memory", "value": said(self.memory), "by": by})
         if self.nproc is not None:  # what the namespace changes for the command (T38, measured)
             rows.append({"limit": "namespace", "value": "the run's own user and pid namespace",
                          "by": "made for --processes; in it, other users' files and groups show as nobody"})

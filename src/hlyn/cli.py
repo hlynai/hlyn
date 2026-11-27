@@ -644,12 +644,13 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     book = None
     full = spent = None
     watched = chosen.processes if sys.platform == "darwin" else None  # counted by hlyn (HL-17.29)
+    gauged = chosen.memory if group is None and sys.platform == "linux" else None  # watched (HL-17.33)
     if isinstance(plan.log, str):
         full = Full(plan.log, chosen.unrecorded, deadline=chosen.time, idle=chosen.idle, processes=watched)
         spent = usage.Run()
         _log(plan)
         usage.limits(chosen.rows())
-    elif chosen.time is not None or chosen.idle is not None or watched is not None:
+    elif chosen.time is not None or chosen.idle is not None or watched is not None or gauged is not None:
         full = Full(None, deadline=chosen.time, idle=chosen.idle, processes=watched)  # without a record
     held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
     began = time.time()  # a lock file newer than this, left by a stop, is named (T8)
@@ -664,6 +665,11 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         finished = True
     finally:
         oomed = None  # why the kernel ended the run for --memory, if it did
+        if full is not None and full.memory is not None:  # --memory watched: the most it read
+            full.close()
+            if spent is not None:
+                spent.memory = {"value": full.memory.peak,
+                                "method": "watched by hlyn: the run's RSS, PSS once past the cap"}
         if group is not None:
             oomed = _capped(group, chosen, book, spent)
         elif watched is not None:  # the most hlyn counted at once; the backstop keeps no count of refusals
@@ -748,13 +754,12 @@ def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.L
                       f"      Narrow that grant, or run without {named}")
     made = cgroup.Group.make()
     if isinstance(made, str):
-        if chosen.memory is not None or chosen.processes is None:
-            raise Invalid("--memory needs a cgroup of the run's own, and this machine can't give one:\n"
-                          f"      cgroup:     {made}\n"
-                          "                  allowed by: a systemd login for this user (a desktop, or ssh "
-                          "with pam_systemd)\n"
-                          "      Run without --memory (hlyn probe shows what this machine allows)")
         from dataclasses import replace
+
+        if chosen.memory is not None:  # watched instead (HL-17.33), said in the limits row
+            chosen = replace(chosen, memory_why=made)
+        if chosen.processes is None:
+            return None, chosen, own
 
         from . import nproc, procns
 
@@ -985,6 +990,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     marked = None  # macOS: the run's canary (`canary.py`), where its processes are counted
     if sys.platform == "linux":
         adopting = tree.subreaper()
+        if adopting is not None and chosen is not None and chosen.memory is not None and group is None:
+            raise Error(f"--memory is watched here (no cgroup: {chosen.memory_why}), and the run's "
+                        f"processes can't be told apart: {adopting}.\n      Run without --memory")
     else:
         from . import canary
 
@@ -1082,6 +1090,13 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if adopting is not None:
                 return adopting
             return tree.members(os.getpid(), helpers)
+
+        if chosen is not None and chosen.memory is not None and group is None and full is not None \
+                and sys.platform == "linux":
+            from . import memory
+
+            use = memory.Use(members, chosen.memory)
+            full.watch_memory(use, chosen.memory, wake_w, how=use.said)
         for fd in told:
             if fd is not None:
                 os.close(fd)

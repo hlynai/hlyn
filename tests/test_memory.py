@@ -115,28 +115,18 @@ def test_under_the_cap_it_runs_and_the_kept_sleeper_stays():
 
 
 @pytest.mark.parametrize("also", [[], ["--processes", "50"]])
-def test_without_a_cgroup_it_is_refused_with_the_reason(also):
-    """No other tier yet (the watched one is HL-17.33): refused before
-    anything runs, with --processes or without (alone, that one would fall
-    back to the namespace count); on macOS, refused too (HL-17.34)."""
-    if sys.platform == "linux" and cgroup.manager() is None and os.environ.get("XDG_RUNTIME_DIR"):
-        session = False  # hide the session: no cgroup tier
-    else:
-        session = True
+def test_on_macos_it_is_refused_for_now(also):
+    """macOS has no watched memory yet (HL-17.34): refused before anything
+    runs, with --processes or without. (Linux without a cgroup watches it:
+    test_memory_watched.py.)"""
+    if sys.platform != "darwin":
+        pytest.skip("Linux without a cgroup watches it (test_memory_watched.py)")
     argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--memory", "64MB", *also, "--",
             "/bin/echo", "ran"]
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False, env=env(session))
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False, env=env())
     print(done.returncode, repr(done.stdout), repr(done.stderr))
-    assert done.returncode == 2 and done.stdout == ""
-    if sys.platform == "darwin":
-        assert done.stderr == "hlyn: --memory isn't available on macOS yet.\n      Run without --memory\n"
-        return
-    lines = done.stderr.splitlines()
-    assert lines[0] == "hlyn: --memory needs a cgroup of the run's own, and this machine can't give one:"
-    assert lines[1].startswith("      cgroup:     ")
-    assert lines[2:] == ["                  allowed by: a systemd login for this user (a desktop, or ssh "
-                         "with pam_systemd)",
-                         "      Run without --memory (hlyn probe shows what this machine allows)"]
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == "hlyn: --memory isn't available on macOS yet.\n      Run without --memory\n"
 
 
 @tier
