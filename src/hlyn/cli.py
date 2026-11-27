@@ -614,6 +614,9 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
 
     # The run's own cgroup, or namespaces, when a limit needs them (HL-17.26, 17.28).
     group, chosen, own = _tier(plan, chosen, own)
+    from . import tmpfs
+
+    plan, chosen, own, scratched = tmpfs.prepare(plan, chosen, own)  # --scratch (HL-17.39)
     if own and chosen.keep_running and sys.platform == "linux":
         from . import procns
 
@@ -671,6 +674,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
                                chosen=chosen, group=group)
         finished = True
     finally:
+        tmpfs.remove(scratched)
         oomed = None  # why the kernel ended the run for --memory, if it did
         if full is not None and full.cpu is not None and spent is not None:  # --cpu: the whole run's count
             # The cgroup's count is whole after the run too; hlyn's own adding up
@@ -995,7 +999,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     # The run's limits, for the agent's harness to show it (§7, "Telling the
     # agent"); set after the policy's own, so a parent's can't stand in.
     limited = chosen.told(time.time())
-    where = jail._both(where, lambda _keep: {limits.ENV: limited})
+    where = jail._both(where, lambda _keep: {limits.ENV: limited,
+                                              **({"TMPDIR": chosen.scratch_at} if chosen.scratch_at else {})})
     if (way is not None or minded) and sys.platform == "linux":
         from .core.landlock import crowd
 
@@ -1043,8 +1048,11 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 log.bequeath(leave)
                 log.present()
                 try:
-                    if own and sys.platform == "linux":
-                        procns.contain()  # the command's own /proc, or its own pid's (`_own`)
+                    # The command's own /proc, or its own pid's (`_own`). Without the
+                    # namespace the scratch folder would be uncapped: refused.
+                    if own and sys.platform == "linux" and not procns.contain() and procns.scratch:
+                        raise Error("--scratch needs the run's own mount namespace, and it couldn't be "
+                                    "made.\n      Run without --scratch")
                     mine = _own(grants) if own else grants
                     chosen.first()  # out of memory, the agent goes first (not procns's pid 1)
                     if group is not None:

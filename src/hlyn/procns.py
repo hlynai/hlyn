@@ -40,6 +40,9 @@ from typing import Any, NoReturn
 
 # Whether this process is the command, inside the namespace.
 inside = False
+# --scratch (HL-17.39): (folder, bytes, files) for a tmpfs mounted over the
+# folder in the run's own mount namespace, or None.
+scratch: tuple[str, int, int] | None = None
 
 _NEWNS, _NEWUSER, _NEWPID = 0x00020000, 0x10000000, 0x20000000
 _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REC, _MS_PRIVATE = 0x2, 0x4, 0x8, 0x4000, 0x40000
@@ -84,6 +87,11 @@ def _mount(libc: ctypes.CDLL) -> None:
         raise _fail("making the mounts private")
     if libc.mount(b"proc", b"/proc", b"proc", _MS_NOSUID | _MS_NODEV | _MS_NOEXEC, b"subset=pid") != 0:
         raise _fail("mounting /proc")
+    if scratch is not None:  # the cap is the kernel's: ENOSPC past the bytes or the files
+        folder, size, files = scratch
+        options = f"size={size},nr_inodes={files},mode=0700".encode()
+        if libc.mount(b"tmpfs", folder.encode(), b"tmpfs", _MS_NOSUID | _MS_NODEV, options) != 0:
+            raise _fail(f"mounting the scratch folder {folder}")
 
 
 def possible() -> bool:

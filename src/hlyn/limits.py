@@ -151,6 +151,8 @@ class Limits:
     locked: str | None = None  # a memory watcher's lock: "" locked, else why not; None: no watcher (T20)
     cpu: int | None = None  # CPU seconds the whole run may use (--cpu), then it is stopped
     disk_floor: int | None = None  # bytes free the run's filesystems keep (--disk-floor), else stopped
+    scratch: int | None = None  # bytes of the run's own scratch folder, a tmpfs (--scratch, HL-17.39)
+    scratch_at: str = ""  # where it is, for the record
     nproc: int | None = None  # the kernel's cap where --processes is counted in the run's user namespace
     nproc_why: str = ""  # why it is counted there: what kept the run from a cgroup
 
@@ -192,6 +194,11 @@ class Limits:
                 by = ("watched by hlyn (the run's footprints, confirmed by proportional shares past it), "
                       "then ended")
             rows.append({"limit": "memory", "value": said(self.memory), "by": by})
+        if self.scratch is not None:
+            rows.append({"limit": "scratch", "value": said(self.scratch),
+                         "by": f"kernel (a tmpfs of the run's own as TMPDIR, {self.scratch // 4096} files "
+                               "at most; counts as memory; the agent's other writes in its folder aren't "
+                               "capped)"})
         if self.disk_floor is not None:
             rows.append({"limit": "disk-floor", "value": said(self.disk_floor),
                          "by": "watched by hlyn (statvfs on the filesystems it writes to), stopped at once"})
@@ -302,6 +309,9 @@ def flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cpu", metavar="TIME",
                    help="stop the command once every process of it together has used this much CPU "
                         "(30s, 10m): asked first, then ended 10 s later")
+    p.add_argument("--scratch", metavar="SIZE",
+                   help="give the command a scratch folder of its own, SIZE at most (64MB), as its TMPDIR: "
+                        "a write past it fails (Linux; it counts as memory)")
     p.add_argument("--disk-floor", metavar="SIZE",
                    help="stop the command at once if free space on a filesystem it writes to falls below "
                         "SIZE (1GB)")
@@ -332,11 +342,12 @@ def read(args: argparse.Namespace) -> Limits:
         memory = None if args.memory is None else size("--memory", args.memory)
         cpu = None if args.cpu is None else seconds("--cpu", args.cpu)
         floor = None if args.disk_floor is None else size("--disk-floor", args.disk_floor)
+        scratch = None if args.scratch is None else size("--scratch", args.scratch)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
     return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
                   core_dumps=args.core_dumps, time=limit, idle=idle,
-                  processes=processes, memory=memory, cpu=cpu, disk_floor=floor)
+                  processes=processes, memory=memory, cpu=cpu, disk_floor=floor, scratch=scratch)
 
 
 def _most_files() -> int:
