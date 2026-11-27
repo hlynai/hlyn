@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Plants for --processes and the run's cgroup (HL-17.26, HL-17.27). Run
+where the cgroup tier is (as an ordinary user):
+    tools/sdtest.sh --sh 'python3 tools/plant.py tools/plants/processes.py'"""
+
+ARGS = ["tests/test_processes.py"]
+
+CLI, CGROUP = "src/hlyn/cli.py", "src/hlyn/cgroup.py"
+CAPPED = "test_past_the_cap_new_processes_fail_and_the_report_says_how_many"
+UNDER = "test_under_the_cap_every_process_starts"
+WHERE = "test_the_command_is_in_run_and_hlyn_and_its_gate_are_not"
+OWN = "test_the_command_cant_raise_its_cap_or_leave_run_and_hlyn_can"
+OOM = "test_out_of_memory_in_run_leaves_hlyn_alive_and_reporting"
+FROZEN = "test_a_frozen_run_leaves_the_gate_working"
+GRANT = "test_a_write_grant_over_the_cgroup_files_is_refused"
+NS = "test_the_command_joins_run_from_inside_its_own_namespaces"
+TIER = [CAPPED, UNDER, WHERE, OWN, OOM, FROZEN, NS]
+
+PLANTS = [
+    {"name": "the command never joins run/", "file": CLI,
+     "old": ("                        group.join()  # the command alone, before its seal: hlyn's own stay out"
+             " (T4)\n"),
+     "new": "                        pass\n", "expect": [CAPPED, WHERE, OWN, OOM, FROZEN]},
+    {"name": "hlyn joins run/, its gate and proxy with it", "file": CLI,
+     "old": "        made.limit(\"pids.max\", str(chosen.processes))\n",
+     "new": "        made.limit(\"pids.max\", str(chosen.processes))\n        made.join()\n",
+     "expect": [CAPPED, WHERE, OOM, FROZEN]},
+    {"name": "controllers enabled before hlyn leaves the scope's own group", "file": CGROUP,
+     "old": "            os.mkdir(group.hlyn)\n",
+     "new": "            group._enable()\n            os.mkdir(group.hlyn)\n", "expect": TIER},
+    {"name": "a write grant over the cgroup files let through", "file": CLI,
+     "old": "    if covering:\n", "new": "    if False:\n", "expect": [GRANT]},
+    {"name": "the refused forks not counted", "file": CLI,
+     "old": "    refused = int(events.get(\"max\", \"0\") or 0)\n", "new": "    refused = 0\n",
+     "expect": [CAPPED]},
+]

@@ -534,6 +534,7 @@ class Report:
         self.terminal: list[str] = []  # what was done to put the terminal back after (terminal.put_back)
         self.leftovers: dict[str, Any] | None = None  # what the command left running, and what became of it
         self.locks: list[str] = []  # git lock files a stop left (locks.left)
+        self.limited: dict[str, Any] = {}  # limit -> what the kernel refused under it ({"processes": ...})
         self.unwritten = 0  # records of every writer that never reached the log file
         self.sealed: bool | None = None  # whether the log file was sealed at the end; None: no file
         self.waits: dict[str, float] = {}  # helper -> seconds its oldest log line has waited (`full.py`)
@@ -1016,6 +1017,7 @@ class Report:
             "terminal": self.terminal or None,
             "leftovers": self.leftovers,
             "locks": self.locks or None,
+            "limited": self.limited or None,
             "record": None if self.sealed is None else {"unwritten": self.unwritten, "sealed": self.sealed},
             "system": self.system,
             "removed_env": self.env,
@@ -1093,6 +1095,12 @@ class Report:
         from .locks import rows as lock_rows
 
         rows = [] if self.silent else lock_rows(self.locks)
+        capped = {} if self.silent else self.limited.get("processes") or {}
+        if capped.get("refused"):
+            refused, limit = capped["refused"], capped["limit"]
+            plural = "es" if refused != 1 else ""
+            rows += [f"hlyn: {refused} new process{plural} couldn't start: the run reached "
+                     f"--processes {limit}.", f"      Allow more with --processes {limit * 2}"]
         if got.get("kept") and count:
             shown = got.get("pids") or []
             pids = " ".join(str(pid) for pid in shown)

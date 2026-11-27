@@ -618,6 +618,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         if procns.possible():  # its pid 1 exits with the command, and the kernel ends the rest (T40)
             raise Invalid("--keep-running can't keep programs in the agent's own process view: "
                           "they end with it.\n      Run without --keep-running")
+    group = _group(plan, chosen)  # the run's own cgroup, when a limit needs one (HL-17.26)
 
     # --no-report hides the list, but the log still gets every refusal heard
     # (finding 40); only with no log at all is there nothing to listen for.
@@ -656,9 +657,11 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         book.silent = quiet
         book.blocked = blocked
         failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full, spent,
-                               chosen=chosen)
+                               chosen=chosen, group=group)
         finished = True
     finally:
+        if group is not None:
+            _capped(group, chosen, book)
         # Before anything is written: a report drawn on the command's screen
         # vanishes with it. Only when the command couldn't put it back itself.
         ended = not finished or (not failed and os.WIFSIGNALED(status)) or (
@@ -698,6 +701,50 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     if code == 0 and (lost or sealed is False) and not chosen.unrecorded:
         return INCOMPLETE
     return code if code >= 0 else 128 - code
+
+
+def _group(plan: Policy, chosen: limits.Limits) -> Any:
+    """The run's own cgroup (`cgroup.Group`) with its limits written, when one
+    is asked for (--processes); None when none is. Refused, before anything
+    runs, where it can't be had, or where a write grant would let the command
+    change its own limits (T43)."""
+    if chosen.processes is None:
+        return None
+    if sys.platform != "linux":
+        raise Invalid("--processes isn't available on macOS yet.\n      Run without --processes")
+    from . import cgroup
+
+    writes = plan.writes()
+    covering = [w for w in writes if w == cgroup.ROOT or cgroup.ROOT.startswith(w.rstrip("/") + "/")] \
+        if writes is not True else ["(everything)"]
+    if covering:
+        raise Invalid(f"--processes can't hold while --write {covering[0]} lets the command change its "
+                      f"own limit (it covers {cgroup.ROOT}).\n"
+                      "      Narrow that grant, or run without --processes")
+    made = cgroup.Group.make()
+    if isinstance(made, str):
+        raise Invalid("--processes needs a cgroup of the run's own, and this machine can't give one: "
+                      f"{made}.\n"
+                      "      Run without --processes (hlyn probe shows what this machine allows)")
+    try:
+        made.limit("pids.max", str(chosen.processes))
+    except OSError as exc:
+        raise Invalid(f"--processes couldn't be set in {made.run}: {exc.strerror or exc}.\n"
+                      "      Run without --processes") from None
+    return made
+
+
+def _capped(group: Any, chosen: limits.Limits, book: Any) -> None:
+    """After the run: what --processes refused (`pids.events`), for the
+    report; then its group is removed, unless programs were kept in it."""
+    events = dict(line.split() for line in group.read("pids.events").splitlines() if len(line.split()) == 2)
+    refused = int(events.get("max", "0") or 0)
+    if book is not None and chosen.processes is not None:
+        book.limited["processes"] = {"limit": chosen.processes, "refused": refused,
+                                     "peak": int(group.read("pids.peak").strip() or 0)}
+    why = group.close(kept=chosen.keep_running)
+    if why is not None:
+        print(f"hlyn: {why}.", file=sys.stderr)
 
 
 def _every(args: argparse.Namespace) -> tuple[float | None, int | None]:
@@ -772,7 +819,8 @@ def _own(grants: Policy) -> Policy:
 
 def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
           own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None,
-          full: Any = None, spent: Any = None, chosen: limits.Limits = limits.DEFAULT) -> tuple[bool, int]:
+          full: Any = None, spent: Any = None, chosen: limits.Limits = limits.DEFAULT,
+          group: Any = None) -> tuple[bool, int]:
     """Fork, seal and start the command, then listen until it exits, sealing
     the record as it goes (`ticker`, a `seal.Every`) and stopping the command
     if it can't be written (`full`, a `full.Full`). What it used goes to
@@ -899,6 +947,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                         procns.contain()  # the command's own /proc, or its own pid's (`_own`)
                     mine = _own(grants) if own else grants
                     chosen.first()  # out of memory, the agent goes first (not procns's pid 1)
+                    if group is not None:
+                        group.join()  # the command alone, before its seal: hlyn's own stay out (T4)
                     if way is None:
                         jail._spawn(cmd, mine, where, ear.tag, keep=keep, last=chosen.apply)
                     else:

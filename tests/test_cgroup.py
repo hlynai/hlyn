@@ -48,8 +48,7 @@ def test_inside_the_scope_the_group_is_the_users_own():
     outside = cgroup.here()
     print("outside:", outside)
     inside = __import__("json").loads(done.stdout)
-    assert inside["ok"] is True and str(inside["path"]).endswith(".scope")
-    assert os.stat(cgroup.ROOT + str(inside["path"])).st_uid == os.getuid()
+    assert inside["ok"] is True and str(inside["path"]).endswith(".scope")  # its owner: checked inside
     # Outside: in no scope, or in one that isn't this user's (where `docker
     # exec` lands depends on systemd's own moves: /init.scope measured).
     assert outside["ok"] is False
@@ -71,7 +70,7 @@ def test_probe_says_it_in_a_row():
 def test_without_a_user_manager_the_reason_is_said(tmp_path):
     """No systemd for this user: each missing piece is named, and a socket at
     the user manager's path is what passes (the allowed twin)."""
-    found = {"systemd-run": "/usr/bin/systemd-run"}
+    found = {"systemd-run": "/usr/bin/systemd-run", "busctl": "/usr/bin/busctl"}
     which = found.get
     said = {
         "no systemd-run": cgroup.manager({"XDG_RUNTIME_DIR": str(tmp_path)}, which=lambda _name: None),
@@ -84,14 +83,25 @@ def test_without_a_user_manager_the_reason_is_said(tmp_path):
     os.unlink(tmp_path / "systemd" / "private")
     listening = socket.socket(socket.AF_UNIX)
     listening.bind(str(tmp_path / "systemd" / "private"))
+    said["no bus"] = cgroup.manager({"XDG_RUNTIME_DIR": str(tmp_path)}, which=which)
+    bus = socket.socket(socket.AF_UNIX)
+    bus.bind(str(tmp_path / "bus"))
     said["a socket there"] = cgroup.manager({"XDG_RUNTIME_DIR": str(tmp_path)}, which=which)
+    said["the bus named"] = cgroup.manager({"XDG_RUNTIME_DIR": str(tmp_path),
+                                            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={tmp_path}/elsewhere"},
+                                           which=which)
     listening.close()
+    bus.close()
     print(said)
     assert said["no systemd-run"] == "systemd-run is not installed"
     assert said["no session"] == "no user session: $XDG_RUNTIME_DIR is not set"
     assert said["no manager"] == said["a file there"] == (
         f"no user manager: {tmp_path}/systemd/private is not there "
         "(systemd --user is not running for this user)")
+    assert said["no bus"] == (f"no user bus: {tmp_path}/bus is not there "
+                              "(dbus-user-session is not installed or not running)")
+    assert said["the bus named"] == (f"no user bus: {tmp_path}/elsewhere is not there "
+                                     "(dbus-user-session is not installed or not running)")
     assert said["a socket there"] is None
 
 
@@ -145,13 +155,11 @@ def test_probe_says_why_not_where_there_is_no_user_manager():
 def test_a_scope_without_the_controllers_is_not_the_tier(monkeypatch, controllers, want):
     """What the scope really got is what counts, not what was asked for
     (crun re-reads it): measured once, a user manager still starting gave
-    its first scope none. systemd-run's answer stands in, both ways."""
-    import json
-
-    answer = json.dumps({"ok": True, "path": "/a/run-1.scope", "controllers": controllers})
+    its first scope none. What `here` reads stands in, both ways."""
+    seen = {"ok": True, "path": "/a/run-1.scope", "controllers": controllers}
     monkeypatch.setattr(cgroup, "manager", lambda: None)
-    monkeypatch.setattr(cgroup.subprocess, "run",
-                        lambda *_a, **_k: subprocess.CompletedProcess([], 0, stdout=answer, stderr=""))
+    monkeypatch.setattr(cgroup, "attach", lambda _pid: None)
+    monkeypatch.setattr(cgroup, "here", lambda _proc: seen)
     got = cgroup.probe(tried=True)
     print(controllers, got)
     assert got == want

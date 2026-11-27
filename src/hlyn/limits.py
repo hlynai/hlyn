@@ -145,6 +145,7 @@ class Limits:
     core_dumps: bool = False  # let a crash write a core file of the command's memory (T30)
     time: int | None = None  # seconds the run may last (--time), then it is stopped
     idle: int | None = None  # seconds nothing in the run may change (--idle), then it is stopped
+    processes: int | None = None  # processes the run may have at once (--processes): cgroup pids.max
 
     @property
     def unrecorded(self) -> bool:
@@ -166,6 +167,9 @@ class Limits:
             rows.append({"limit": "time", "value": said_time(self.time), "by": "watched by hlyn"})
         if self.idle is not None:
             rows.append({"limit": "idle", "value": said_time(self.idle), "by": "watched by hlyn"})
+        if self.processes is not None:
+            rows.append({"limit": "processes", "value": str(self.processes),
+                         "by": "kernel (cgroup pids.max)"})
         if sys.platform == "linux":
             rows.append({"limit": "out-of-memory", "value": "the agent goes first",
                          "by": "kernel (oom_score_adj 1000 on the command)"})
@@ -224,6 +228,7 @@ class Limits:
 
 
 DEFAULT = Limits()  # what a run gets with no limit flag
+PROCESSES_MOST = 4194304  # the kernel's own most (pid_max)
 ENV = "HLYN_LIMITS"  # the variable the command finds them in (`Limits.told`)
 
 
@@ -240,6 +245,9 @@ def flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--idle", metavar="TIME",
                    help="stop the command once nothing in it has run for this long (5m): no process "
                         "used the CPU, started or ended; asked first, then ended 10 s later")
+    p.add_argument("--processes", metavar="N",
+                   help="the run may have at most N processes and threads at once (Linux, with a cgroup "
+                        "of its own: hlyn probe); one more fails to start")
     p.add_argument("--files", metavar="N",
                    help="each of the command's processes may hold at most N files and sockets open at once")
     p.add_argument("--core-dumps", action="store_true",
@@ -259,10 +267,12 @@ def read(args: argparse.Namespace) -> Limits:
         files = None if args.files is None else count("--files", args.files, _most_files())
         limit = None if args.time is None else seconds("--time", args.time)
         idle = None if args.idle is None else seconds("--idle", args.idle)
+        processes = None if args.processes is None else count("--processes", args.processes, PROCESSES_MOST)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
     return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
-                  core_dumps=args.core_dumps, time=limit, idle=idle)
+                  core_dumps=args.core_dumps, time=limit, idle=idle,
+                  processes=processes)
 
 
 def _most_files() -> int:
