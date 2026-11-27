@@ -114,21 +114,6 @@ def test_under_the_cap_it_runs_and_the_kept_sleeper_stays():
                 os.kill(sleeper, signal.SIGKILL)
 
 
-@pytest.mark.parametrize("also", [[], ["--processes", "50"]])
-def test_on_macos_it_is_refused_for_now(also):
-    """macOS has no watched memory yet (HL-17.34): refused before anything
-    runs, with --processes or without. (Linux without a cgroup watches it:
-    test_memory_watched.py.)"""
-    if sys.platform != "darwin":
-        pytest.skip("Linux without a cgroup watches it (test_memory_watched.py)")
-    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--memory", "64MB", *also, "--",
-            "/bin/echo", "ran"]
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False, env=env())
-    print(done.returncode, repr(done.stdout), repr(done.stderr))
-    assert (done.returncode, done.stdout) == (2, "")
-    assert done.stderr == "hlyn: --memory isn't available on macOS yet.\n      Run without --memory\n"
-
-
 @tier
 def test_a_write_grant_over_the_cgroup_files_is_refused():
     """T43: the agent could lift its own cap: refused, naming --memory."""
@@ -146,7 +131,9 @@ def test_a_write_grant_over_the_cgroup_files_is_refused():
     ([], None),
     (["--memory", "512MB"], {"limit": "memory", "value": "512MB",
                              "by": "kernel (cgroup memory.max, swap off: the whole run ended together "
-                                   "past it)"})])
+                                   "past it)" if sys.platform == "linux" else
+                                   "watched by hlyn (the run's footprints, confirmed by proportional "
+                                   "shares past it), then ended"})])
 def test_the_record_says_the_cap(given, row):
     rows = [r for r in limits.read(cli.build().parse_args(["run", *given, "--", "true"])).rows()
             if r["limit"] == "memory"]

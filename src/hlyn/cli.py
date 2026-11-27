@@ -644,7 +644,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     book = None
     full = spent = None
     watched = chosen.processes if sys.platform == "darwin" else None  # counted by hlyn (HL-17.29)
-    gauged = chosen.memory if group is None and sys.platform == "linux" else None  # watched (HL-17.33)
+    gauged = chosen.memory if group is None else None  # watched (HL-17.33, 17.34)
     if isinstance(plan.log, str):
         full = Full(plan.log, chosen.unrecorded, deadline=chosen.time, idle=chosen.idle, processes=watched)
         spent = usage.Run()
@@ -669,7 +669,9 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
             full.close()
             if spent is not None:
                 spent.memory = {"value": full.memory.peak,
-                                "method": "watched by hlyn: the run's RSS, PSS once past the cap"}
+                                "method": "watched by hlyn: the run's footprints, proportional past the cap"
+                                if sys.platform == "darwin" else
+                                "watched by hlyn: the run's RSS, PSS once past the cap"}
         if group is not None:
             oomed = _capped(group, chosen, book, spent)
         elif watched is not None:  # the most hlyn counted at once; the backstop keeps no count of refusals
@@ -737,10 +739,8 @@ def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.L
     refused, with --processes or not. The group, the limits, and `own`."""
     if chosen.processes is None and chosen.memory is None:
         return None, chosen, own
-    if sys.platform == "darwin":
-        if chosen.memory is not None:
-            raise Invalid("--memory isn't available on macOS yet.\n      Run without --memory")
-        return None, chosen, own  # watched, with an approximate kernel backstop (`processes`, HL-17.29)
+    if sys.platform == "darwin":  # both watched: --processes with a backstop (17.29), --memory (17.34)
+        return None, chosen, own
     from . import cgroup
 
     named = " and ".join(flag for flag, value in (("--processes", chosen.processes),
@@ -1007,7 +1007,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             read = grants.read if isinstance(grants.read, tuple) else ()  # True: no canary was made
             grants = grants.with_(read=(*read, made.path))
     try:
-        if not chosen.keep_running or chosen.processes is not None:  # --processes counts them (HL-17.29)
+        counted = chosen.processes is not None or chosen.memory is not None  # watched: counted (17.29, 17.34)
+        if not chosen.keep_running or counted:
             _tellable(adopting, marked, grants, ear.tag, way, counting=chosen.keep_running)
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
         left, leave = os.pipe()  # the same
@@ -1091,8 +1092,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 return adopting
             return tree.members(os.getpid(), helpers)
 
-        if chosen is not None and chosen.memory is not None and group is None and full is not None \
-                and sys.platform == "linux":
+        if chosen.memory is not None and group is None and full is not None:
             from . import memory
 
             use = memory.Use(members, chosen.memory)
@@ -1255,9 +1255,9 @@ def _tellable(adopting: str | None, marked: Any, grants: Policy, tag: str | None
         why = marked.selftest(mac.profile(grants, tag, jail._port(way) if way is not None else None))
         marked.tested.append(why)
     if why and counting:
-        raise Error(f"can't tell this run's programs from your others, to count them for --processes.\n"
-                    f"      Why: {why}.\n"
-                    f"      Or run without --processes")
+        raise Error(f"can't tell this run's programs from your others, to count them (--processes, "
+                    f"--memory).\n      Why: {why}.\n"
+                    f"      Or run without them")
     if why:
         raise Error(f"can't tell this run's programs from your others, to end what it leaves.\n"
                     f"      Why: {why}.\n"

@@ -185,6 +185,9 @@ class Limits:
             if self.memory_why:
                 by = (f"watched by hlyn (the run's RSS, confirmed by PSS past it), then ended; "
                       f"no cgroup: {self.memory_why}")
+            if sys.platform == "darwin":
+                by = ("watched by hlyn (the run's footprints, confirmed by proportional shares past it), "
+                      "then ended")
             rows.append({"limit": "memory", "value": said(self.memory), "by": by})
         if self.nproc is not None:  # what the namespace changes for the command (T38, measured)
             rows.append({"limit": "namespace", "value": "the run's own user and pid namespace",

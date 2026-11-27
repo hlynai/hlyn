@@ -17,7 +17,9 @@ and `memory.peak` how much the run held at most (the whole tree).
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 from typing import Any
 
 
@@ -64,8 +66,20 @@ def ended(group: Any) -> tuple[bool, int | None]:
 
 
 class Use:
-    """Linux without a cgroup: the run's memory, watched (HL-17.33, T9).
+    """Without a cgroup: the run's memory, watched (Linux HL-17.33, T9;
+    macOS HL-17.34, T10).
 
+    macOS: each process's `phys_footprint` (`proc_pid_rusage`), added up,
+    as the bound. It counts pages shared after a fork once only while the
+    children leave them alone (9 processes sharing 200 MB: 238 MB); once
+    they read them it counts them in each (1838 MB, measured 2026-11-27: T10
+    held only for the first case). So past the cap it is confirmed, as
+    Linux's RSS is with PSS, by each process's proportional share from its
+    regions (`proc_pidinfo` PROC_PIDREGIONINFO: private pages, plus shared
+    ones divided by the object's sharers; same user, no task port): 249 MB
+    for the same run, about 5 ms a process.
+
+    Linux:
     The sum of the run's resident sizes (`/proc/PID/statm`, cheap) is an
     upper bound: pages shared after a fork count once per process (9
     processes sharing 200 MB: 1,891 MB by RSS, 214 MB by PSS, measured). So
@@ -81,14 +95,21 @@ class Use:
         self.how = "rss"  # what the last figure was: "rss" (under the cap) or "pss" (confirmed)
 
     def said(self) -> str:
-        """How the last figure was had, for the record: RSS or PSS."""
-        return self.how.upper()
+        """How the last figure was had, for the record: RSS, PSS or footprint."""
+        return self.how.upper() if self.how in ("rss", "pss") else self.how
 
     def __call__(self) -> int | None:
         found = self.scan()
         if isinstance(found, str):
             raise OSError(found)
         self.last = list(found)
+        if sys.platform == "darwin":
+            bound = sum(_footprint(pid) for pid, _ in self.last)
+            if bound <= self.cap:
+                self.how = "footprint"
+                return bound
+            self.how = "proportional"
+            return sum(_proportional(pid) for pid, _ in self.last)
         page = os.sysconf("SC_PAGE_SIZE")
         resident = sum(_field(f"/proc/{pid}/statm", 1) * page for pid, _ in self.last)
         if resident <= self.cap:
@@ -105,6 +126,53 @@ def _field(path: str, index: int) -> int:
             return int(fh.read().split()[index])
     except (OSError, IndexError, ValueError):
         return 0
+
+
+def _footprint(pid: int) -> int:
+    """macOS: a process's phys_footprint, in bytes (0 if gone)."""
+    from .idle import _RusageInfoV0
+
+    if not _rusage:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+        _rusage.append(lib)
+    info = _RusageInfoV0()
+    if _rusage[0].proc_pid_rusage(pid, 0, ctypes.byref(info)) != 0:  # RUSAGE_INFO_V0
+        return 0
+    return int(info.rest[3])  # pageins, wired, resident, then phys_footprint
+
+
+_rusage: list[Any] = []
+
+
+class _RegionInfo(ctypes.Structure):
+    """<sys/proc_info.h> `struct proc_regioninfo`."""
+
+    _fields_ = [(name, ctypes.c_uint32) for name in (
+        "protection", "max_protection", "inheritance", "flags")] + [
+        ("offset", ctypes.c_uint64)] + [(name, ctypes.c_uint32) for name in (
+            "behavior", "user_wired_count", "user_tag", "pages_resident", "pages_shared_now_private",
+            "pages_swapped_out", "pages_dirtied", "ref_count", "shadow_depth", "share_mode",
+            "private_pages_resident", "shared_pages_resident", "obj_id", "depth")] + [
+        ("address", ctypes.c_uint64), ("size", ctypes.c_uint64)]
+
+
+_PROC_PIDREGIONINFO = 7
+_libproc: list[Any] = []
+
+
+def _proportional(pid: int) -> int:
+    """macOS: a process's proportional share of its resident memory, in
+    bytes: each region's private pages, plus its shared pages divided by how
+    many map the object (0 if gone)."""
+    if not _libproc:
+        _libproc.append(ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True))
+    info, address, pages = _RegionInfo(), 0, 0.0
+    while _libproc[0].proc_pidinfo(pid, _PROC_PIDREGIONINFO, ctypes.c_uint64(address), ctypes.byref(info),
+                                   ctypes.sizeof(info)) == ctypes.sizeof(info):
+        pages += info.private_pages_resident + info.shared_pages_resident / max(info.ref_count, 1)
+        address = info.address + info.size
+    return int(pages * os.sysconf("SC_PAGE_SIZE"))
 
 
 def _pss(pid: int) -> int:
