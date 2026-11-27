@@ -119,3 +119,51 @@ def test_two_runs_at_once_each_is_held_to_its_own():
         assert "past --processes 20" in out["bomb"].stderr
     else:
         assert out["bomb"].returncode == 0 and kids < 20, "past 20 and not stopped"
+
+
+# Runs `hlyn run --processes 20` in a process of its own with one piece of
+# hlyn made to fail (PATCH), and prints the record's limits row and usage.
+UNSEEN = textwrap.dedent("""
+    import json, sys
+    from hlyn import canary, cli, processes
+    PATCH
+    log = sys.argv[1]
+    cli.main(["run", "--log", log, "--no-report", "--processes", "20", "--", "/bin/sleep", "1.5"])
+    rows = [json.loads(line) for line in open(log)]
+    limits = next(r for r in rows if r["kind"] == "limits")["limits"]
+    print(json.dumps({"row": next(r for r in limits if r["limit"] == "processes")["by"],
+                      "usage": next(r for r in rows if r["kind"] == "usage").get("processes_peak")}))
+""")
+
+
+def unseen(patch: str, tmp_path) -> dict:
+    script = UNSEEN.replace("PATCH", patch)
+    done = subprocess.run([sys.executable, "-c", script, str(tmp_path / "run.jsonl")], capture_output=True,
+                          text=True, timeout=60, check=False,
+                          env={"PATH": "/usr/bin:/bin", "PYTHONPATH": SRC, "HOME": "/tmp"})
+    print(f"{patch!r}: printed {done.stdout!r}; said {done.stderr[-400:]!r}")
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize(("patch", "row"), [
+    ("processes.mine = lambda: None",
+     "watched by hlyn every 1 s, stopped past it; no kernel backstop: the user's processes couldn't be "
+     "listed"),
+    ("pass",
+     "watched by hlyn every 1 s, stopped past it; kernel backstop near it (RLIMIT_NPROC), shared with the "
+     "user's other processes")], ids=["unlisted", "listed"])
+def test_the_limits_row_claims_the_backstop_only_when_it_was_set(tmp_path, patch, row):
+    """HL-17.55: the row claimed a kernel backstop even where the user's
+    processes couldn't be listed and none was set. "listed" is the twin."""
+    assert unseen(patch, tmp_path)["row"] == row
+
+
+@pytest.mark.parametrize(("patch", "said"), [
+    ("canary.Canary.members = lambda self, *a, **k: \"can't tell the run's processes: a test\"",
+     "counted by hlyn every 1 s: the most seen at once; at times not counted: can't tell the run's "
+     "processes: a test"),
+    ("pass", "counted by hlyn every 1 s: the most seen at once")], ids=["untold", "told"])
+def test_a_count_that_couldnt_be_made_is_said_in_the_record(tmp_path, patch, said):
+    """HL-17.55: a scan that couldn't tell the run's processes was kept in
+    `Count.why` and never said. "told" is the twin."""
+    assert unseen(patch, tmp_path)["usage"]["method"] == said

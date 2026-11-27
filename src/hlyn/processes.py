@@ -51,22 +51,28 @@ def mine() -> int | None:
     return sum(1 for pid in room[:got // ctypes.sizeof(ctypes.c_int)] if pid)
 
 
-def backstop(processes: int) -> int | None:
-    """Set the kernel's cap for N of the run's, from inside the command: the
-    user's processes now (the command among them) plus N - 1, no higher than
-    the hard limit, as the hard limit too: with the soft one alone the
-    command raised it back (282 to 1333, measured 2026-11-28, HL-17.49). The
-    cap set, or None when the user's processes couldn't be counted (then
-    only the watcher holds the limit)."""
+def plan(processes: int) -> tuple[int | None, str]:
+    """The kernel's cap for N of the run's, worked out by the launcher before
+    the command starts: the user's processes now plus N (the command about
+    to start among them), no higher than the hard limit. (cap, "") or (None,
+    why there is none): then only the watcher holds the limit, and the
+    limits row says so (HL-17.55: it had claimed a backstop it couldn't
+    know was set)."""
     have = mine()
     if have is None:
-        return None
+        return None, "the user's processes couldn't be listed"
     hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
-    cap = have + processes - 1
+    cap = have + processes
     if hard != resource.RLIM_INFINITY:
         cap = min(cap, hard)
+    return cap, ""
+
+
+def backstop(cap: int) -> None:
+    """Set the cap `plan` worked out, from inside the command, as the hard
+    limit too: with the soft one alone the command raised it back (282 to
+    1333, measured 2026-11-28, HL-17.49)."""
     resource.setrlimit(resource.RLIMIT_NPROC, (cap, cap))
-    return cap
 
 
 class Count:

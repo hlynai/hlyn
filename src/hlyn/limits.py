@@ -154,6 +154,8 @@ class Limits:
     scratch: int | None = None  # bytes of the run's own scratch folder, a tmpfs (--scratch, HL-17.39)
     scratch_at: str = ""  # where it is, for the record
     nproc: int | None = None  # the kernel's cap where --processes is counted in the run's user namespace
+    backstop: int | None = None  # macOS: the kernel's cap between hlyn's counts (RLIMIT_NPROC), if set
+    backstop_why: str = ""  # macOS: why there is no backstop
     nproc_why: str = ""  # why it is counted there: what kept the run from a cgroup
 
     @property
@@ -182,8 +184,9 @@ class Limits:
             why = f"; no cgroup: {self.nproc_why}" if self.nproc_why else ""
             by = "kernel (cgroup pids.max)" if self.nproc is None else counted + why
             if sys.platform == "darwin":
-                by = ("watched by hlyn every 1 s, stopped past it; kernel backstop near it (RLIMIT_NPROC), "
-                      "shared with the user's other processes")
+                by = ("watched by hlyn every 1 s, stopped past it; " + (
+                    "kernel backstop near it (RLIMIT_NPROC), shared with the user's other processes"
+                    if self.backstop is not None else f"no kernel backstop: {self.backstop_why}"))
             rows.append({"limit": "processes", "value": str(self.processes), "by": by})
         if self.memory is not None:
             by = "kernel (cgroup memory.max, swap off: the whole run ended together past it)"
@@ -268,12 +271,12 @@ class Limits:
                 raise Error("--processes is counted in the run's own user namespace, and the command "
                             "isn't in one.\n      Run without --processes")
             resource.setrlimit(resource.RLIMIT_NPROC, (self.nproc, self.nproc))
-        if self.processes is not None and sys.platform == "darwin":
-            # The backstop between two of hlyn's counts (HL-17.29): the
-            # user's processes now plus N - 1, shared and approximate.
+        if self.backstop is not None and sys.platform == "darwin":
+            # The backstop between two of hlyn's counts (HL-17.29), as the
+            # launcher worked it out (`processes.plan`): shared and approximate.
             from . import processes
 
-            processes.backstop(self.processes)
+            processes.backstop(self.backstop)
         if not self.core_dumps:
             # 1, not 0: a core file needs a page, so 1 writes none, and the
             # kernel skips a piped core (core_pattern "|...") only at exactly

@@ -696,9 +696,11 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
             peak = full.processes.peak if full is not None and full.processes is not None else None
             if book is not None:
                 book.limited["processes"] = {"limit": chosen.processes, "refused": None, "peak": peak}
-            if spent is not None:
+            missed = full.processes.why if full is not None and full.processes is not None else ""
+            if spent is not None:  # a count that couldn't be made is said, not passed over (HL-17.55)
                 spent.processes = {"value": peak, "refused": None,
-                                   "method": "counted by hlyn every 1 s: the most seen at once"}
+                                   "method": "counted by hlyn every 1 s: the most seen at once" + (
+                                       f"; at times not counted: {missed}" if missed else "")}
         elif chosen.nproc is not None:  # no count kept here: said, not left out
             if book is not None:
                 book.limited["processes"] = {"limit": chosen.processes, "refused": None, "peak": None}
@@ -762,6 +764,13 @@ def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.L
     if chosen.processes is None and chosen.memory is None:
         return None, chosen, own
     if sys.platform == "darwin":  # both watched: --processes with a backstop (17.29), --memory (17.34)
+        if chosen.processes is not None:
+            from dataclasses import replace
+
+            from . import processes
+
+            cap, why = processes.plan(chosen.processes)
+            chosen = replace(chosen, backstop=cap, backstop_why=why)
         return None, chosen, own
     from . import cgroup
 
