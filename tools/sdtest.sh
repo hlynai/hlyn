@@ -25,7 +25,7 @@ else
     run="python3 -m pytest -vv -rA -p no:cacheprovider ${*:-tests/test_cgroup.py}"
 fi
 
-box=$(docker run -d --privileged --cgroupns private -v "$root":/work:ro -v hlyn-cargo:/usr/local/cargo/registry \
+box=$(docker run -d --label hlyn-sdtest --privileged --cgroupns private -v "$root":/work:ro -v hlyn-cargo:/usr/local/cargo/registry \
       hlyn-sdtest)
 trap 'docker rm -f "$box" >/dev/null' EXIT INT TERM
 
@@ -42,9 +42,23 @@ for _ in \$(seq 100); do [ -S /run/user/1000/systemd/private ] && break; sleep 0
 # Its socket comes before its slices have their controllers (measured: the
 # first scope got none); wait for it to say it is running.
 runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-system-running --wait >/dev/null || true
+# And until its service has memory and pids: measured, now and then in this
+# container, the user's scopes came without them for a whole run.
+U=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service
+for _ in \$(seq 100); do grep -q memory \$U/cgroup.controllers && grep -q pids \$U/cgroup.controllers && break; sleep 0.1; done
+# A desktop's app.slice always holds a running app: with it empty between
+# tests, systemd here now and then handed a new scope no controllers at all
+# (measured: \"its slice hands down: nothing\"). One app, as a desktop has.
+runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemd-run --user --quiet --unit=bed-app \
+    -p MemoryAccounting=yes -p TasksAccounting=yes sleep infinity
 "
-exec docker exec -u agent -w /w -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 \
+# Not exec: the trap above must run to remove the container (an exec
+# skipped it, and every run left a container behind: 2026-11-27).
+status=0
+docker exec -u agent -w /w -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 \
     -e XDG_RUNTIME_DIR=/run/user/1000 -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$box" sh -c "
 echo \"== kernel \$(uname -r), \$(python3 -V), \$(systemctl --version | head -1), uid \$(id -u), \
-user manager \$(systemctl --user is-system-running 2>&1)\"
-$run"
+user manager \$(systemctl --user is-system-running 2>&1), \
+its controllers [\$(cat /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers)]\"
+$run" || status=$?
+exit "$status"
