@@ -656,7 +656,8 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         spent = usage.Run()
         _log(plan)
         usage.limits(chosen.rows())
-    elif chosen.time is not None or chosen.idle is not None or watched is not None or gauged is not None:
+    elif chosen.time is not None or chosen.idle is not None or watched is not None or gauged is not None \
+            or chosen.cpu is not None:
         full = Full(None, deadline=chosen.time, idle=chosen.idle, processes=watched)  # without a record
     held = terminal.save()  # put back after a stop (T6); None when hlyn doesn't hold one
     began = time.time()  # a lock file newer than this, left by a stop, is named (T8)
@@ -671,6 +672,13 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         finished = True
     finally:
         oomed = None  # why the kernel ended the run for --memory, if it did
+        if full is not None and full.cpu is not None and spent is not None:  # --cpu: the whole run's count
+            # The cgroup's count is whole after the run too; hlyn's own adding up
+            # can't see processes once they are gone: its last count while it ran.
+            used = full.cpu() if group is not None else full.cpu_used
+            if used is not None:
+                how = full.cpu.how if group is not None else f"{full.cpu.how}, the last count while it ran"
+                spent.run_cpu = {"value": round(used, 3), "method": how}
         if full is not None and full.memory is not None:  # --memory watched: the most it read
             full.close()
             if spent is not None:
@@ -1098,6 +1106,10 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 return adopting
             return tree.members(os.getpid(), helpers)
 
+        if chosen.cpu is not None and full is not None:  # the whole run's CPU (HL-17.37)
+            from . import cpu
+
+            full.cpu, full.cpu_limit = cpu.Use(members, group), chosen.cpu
         if chosen.memory is not None and group is None and full is not None:
             from . import memory
 

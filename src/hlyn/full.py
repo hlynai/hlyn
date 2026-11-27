@@ -54,6 +54,10 @@ class Full:
         self.reason = ""  # why it stopped the run, for the report
         self.memory: Any = None  # --memory watched (`watcher.Watcher`), Linux without a cgroup (HL-17.33)
         self.memory_how: Callable[[], str] = lambda: ""  # how its last figure was had
+        self.cpu: Any = None  # --cpu (`cpu.Use`), with its limit and the last count
+        self.cpu_limit = 0
+        self.cpu_used: float | None = None
+        self.cpu_at = 0.0
 
     def watch_memory(self, read: Callable[[], int | None], cap: int, wake: int,
                      how: Callable[[], str] = lambda: "") -> None:
@@ -144,6 +148,19 @@ class Full:
             if ended is not None and ended.left:
                 print(f"hlyn: these could not be ended: {', '.join(ended.left)}.", file=sys.stderr)
             return
+        if self.stopped is None and self.cpu is not None and now - self.cpu_at >= 1.0:
+            self.cpu_at = now
+            used = self.cpu()
+            self.cpu_used = used if used is not None else self.cpu_used
+            if used is not None and used >= self.cpu_limit:
+                from .limits import said_time
+
+                limit = said_time(self.cpu_limit)
+                self._begin(now, pid, ask, f"it used {limit} of CPU (--cpu {limit})",
+                            f"hlyn: ✗ stopping the command: it used {used:.1f} s of CPU, past --cpu "
+                            f"{limit}.\n      Allow more with --cpu {said_time(self.cpu_limit * 2)}",
+                            ("cpu", limit, round(used, 3), f"watched by hlyn ({self.cpu.how})"))
+                return
         if self.stopped is None:
             if self.deadline is not None and now - self.began >= self.deadline:
                 from .limits import said_time

@@ -56,6 +56,7 @@ class Run:
         self.left: dict[str, Any] | None = None  # what the command left running (`cli._left`)
         self.processes: dict[str, Any] | None = None  # --processes: peak and refusals (`cli._capped`)
         self.memory: dict[str, Any] | None = None  # --memory: the whole run's peak (`cli._capped`)
+        self.run_cpu: dict[str, Any] | None = None  # --cpu: the whole run's CPU, as it was counted
 
     def ended(self, status: int, spent: resource.struct_rusage) -> None:
         self.status, self.spent = status, spent
@@ -75,6 +76,8 @@ class Run:
             row["memory_peak"] = {"value": peak, "method": "the largest single process of them"}
         if self.memory is not None:  # the run's cgroup knows the whole tree's
             row["memory_peak"] = self.memory
+        if self.run_cpu is not None:
+            row["cpu"] = self.run_cpu
         if self.left is not None:
             row["left_running"] = self.left
         if self.processes is not None:
