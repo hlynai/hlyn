@@ -679,13 +679,13 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
             if used is not None:
                 how = full.cpu.how if group is not None else f"{full.cpu.how}, the last count while it ran"
                 spent.run_cpu = {"value": round(used, 3), "method": how}
-        if full is not None and full.memory is not None:  # --memory watched: the most it read
-            full.close()
-            if spent is not None:
-                spent.memory = {"value": full.memory.peak,
-                                "method": "watched by hlyn: the run's footprints, proportional past the cap"
-                                if sys.platform == "darwin" else
-                                "watched by hlyn: the run's RSS, PSS once past the cap"}
+        if full is not None and full.memory is not None and spent is not None:  # --memory watched: its peak
+            spent.memory = {"value": full.memory.peak,
+                            "method": "watched by hlyn: the most read; under the cap the run's "
+                                      "footprints added up (an upper bound), past it their "
+                                      "proportional shares" if sys.platform == "darwin" else
+                            "watched by hlyn: the most read; under the cap the run's RSS added "
+                            "up (an upper bound), past it its PSS"}
         if group is not None:
             oomed = _capped(group, chosen, book, spent)
         elif watched is not None:  # the most hlyn counted at once; the backstop keeps no count of refusals
@@ -1253,6 +1253,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             os.close(heard)
         if adopting is None:
             tree.subreaper(False)  # this process may go on to other work (a test, the library)
+        if full is not None:  # the watchers started here end here, whatever limits they watch,
+            full.close()  # and before the canary their scans tell the run's processes by
         if marked is not None:
             marked.remove()
         signal.set_wakeup_fd(old_wake)

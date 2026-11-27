@@ -19,6 +19,7 @@ import sys
 import threading
 
 import pytest
+from conftest import SRC, enforces
 
 from hlyn import watcher
 
@@ -63,8 +64,9 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
         while not stop.is_set():
             count += 1
 
+    spinner = threading.Thread(target=spin, daemon=True)
     if busy:
-        threading.Thread(target=spin, daemon=True).start()
+        spinner.start()
     hog = subprocess.Popen([sys.executable, "-c", HOG.format(blocks=upto_mb // 8)], stdout=subprocess.PIPE,
                            text=True)
     passed = threading.Event()  # frozen past the cap, or done growing
@@ -78,7 +80,8 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
             passed.set()
 
     watch = watcher.Watcher(memory_of(hog.pid), cap_mb << 20, watcher.MEMORY_RATE, over).start()
-    threading.Thread(target=finished, daemon=True).start()
+    reader = threading.Thread(target=finished, daemon=True)
+    reader.start()
     try:
         passed.wait(20)
         if watch.passed is None:  # done growing: the watcher reads once more at most SLOWEST later
@@ -89,6 +92,11 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
         stop.set()
         hog.kill()
         hog.wait()
+        reader.join()  # nothing left behind, even when the test fails (the leak guard)
+        if busy:
+            spinner.join()
+        if hog.stdout is not None:
+            hog.stdout.close()
     print(f"cap {cap_mb} MB, grown to {upto_mb} MB at most{' with a busy thread' if busy else ''}: "
           f"passed at {None if watch.passed is None else watch.passed >> 20} MB, {final >> 20} MB when "
           f"frozen or done, peak {watch.peak >> 20} MB, {watch.reads} reads")
@@ -138,3 +146,27 @@ def test_the_switch_interval_is_lowered_while_watching_and_put_back():
     after = sys.getswitchinterval()
     print({"before": before, "during": during, "one stopped": between, "after": after})
     assert during == watcher.SWITCH and between == watcher.SWITCH and after == before
+
+
+@pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
+@pytest.mark.parametrize("limit", [["--disk-floor", "1MB"], ["--memory", "1GB"],
+                                   ["--disk-floor", "1MB", "--memory", "1GB"]],
+                         ids=["disk-floor", "memory", "both"])
+def test_a_run_ends_its_watchers_whatever_they_watch(tmp_path, limit):
+    """Found 2026-11-28: the watchers were stopped only when --memory was
+    set, so a run with --disk-floor alone left its watcher and its statvfs
+    thread running, and the GIL switch interval lowered, in the process that
+    called it (a library's, a test's). Called as a library would, in a
+    process of its own: no hlyn thread left, the switch interval put back."""
+    script = (
+        "import sys, threading\n"
+        "from hlyn import cli\n"
+        "switch = sys.getswitchinterval()\n"
+        f"code = cli.main(['run', '--no-report', '--no-log', *{limit!r}, '--', '/bin/sh', '-c', 'exit 0'])\n"
+        "left = sorted(t.name for t in threading.enumerate() if t.name.startswith('hlyn'))\n"
+        "print(code, sys.getswitchinterval() == switch, left)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC}, cwd=tmp_path, timeout=60)
+    print(f"{limit}: printed {done.stdout!r}; said {done.stderr!r}")
+    assert done.stdout == "0 True []\n"

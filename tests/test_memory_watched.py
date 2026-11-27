@@ -81,7 +81,8 @@ def test_nine_processes_sharing_200_mb_under_512_are_not_stopped(tmp_path):
     assert done.returncode == 0 and done.stdout.endswith("done\n")
     assert rss > 512  # the upper bound passed the cap: PSS was what kept it running
     assert not [r for r in rows if r["kind"] == "stopped"]
-    assert used["method"] == "watched by hlyn: the run's RSS, PSS once past the cap"
+    assert used["method"] == ("watched by hlyn: the most read; under the cap the run's RSS added up "
+                              "(an upper bound), past it its PSS")
     assert 200 << 20 <= used["value"] <= 512 << 20
 
 

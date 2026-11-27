@@ -77,7 +77,11 @@ class Use:
     Linux's RSS is with PSS, by each process's proportional share from its
     regions (`proc_pidinfo` PROC_PIDREGIONINFO: private pages, plus shared
     ones divided by the object's sharers; same user, no task port): 249 MB
-    for the same run, about 5 ms a process.
+    for the same run, about 5 ms a process. Pages compressed or swapped out
+    are counted too, divided the same way: a Mac short of memory pages a
+    1 GB runaway out within a second (resident 14 MB, paged out 1031 MB,
+    measured 2026-11-28 on 8 GB), and counting resident pages alone let it
+    run on under a 512 MB cap (HL-101).
 
     Linux:
     The sum of the run's resident sizes (`/proc/PID/statm`, cheap) is an
@@ -162,15 +166,17 @@ _libproc: list[Any] = []
 
 
 def _proportional(pid: int) -> int:
-    """macOS: a process's proportional share of its resident memory, in
-    bytes: each region's private pages, plus its shared pages divided by how
-    many map the object (0 if gone)."""
+    """macOS: a process's proportional share of its memory, in bytes: each
+    region's private resident pages, plus its shared resident pages and its
+    pages compressed or swapped out, both divided by how many map the object
+    (0 if gone)."""
     if not _libproc:
         _libproc.append(ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True))
     info, address, pages = _RegionInfo(), 0, 0.0
     while _libproc[0].proc_pidinfo(pid, _PROC_PIDREGIONINFO, ctypes.c_uint64(address), ctypes.byref(info),
                                    ctypes.sizeof(info)) == ctypes.sizeof(info):
-        pages += info.private_pages_resident + info.shared_pages_resident / max(info.ref_count, 1)
+        sharers = max(info.ref_count, 1)
+        pages += info.private_pages_resident + (info.shared_pages_resident + info.pages_swapped_out) / sharers
         address = info.address + info.size
     return int(pages * os.sysconf("SC_PAGE_SIZE"))
 
