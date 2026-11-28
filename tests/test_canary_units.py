@@ -147,7 +147,7 @@ def test_an_ownerless_folder_is_swept_once_exactly_a_day_old(monkeypatch, tmp_pa
 
     now = 2_000_000_000.0
     folder = leftover(tmp_path / "p", "1-old", age=0)
-    os.utime(folder, (now - canary.STALE, now - canary.STALE))
+    os.utime(folder, (now - 24 * 3600, now - 24 * 3600))  # a day, as DESIGN says: not the constant
     monkeypatch.setattr(canary.time, "time", lambda: now)
     monkeypatch.setattr(canary, "PLACES", ("p",))
     monkeypatch.setattr(canary, "_place", lambda name: str(tmp_path / name))
@@ -235,3 +235,83 @@ def test_a_probe_that_never_starts_says_its_last_words_or_code(monkeypatch, tmp_
     got = made.selftest("(version 1)", api=Unconfined())
     print(got)
     assert got == f"a process given the run's profile didn't start: {end}"
+
+
+def test_a_canary_file_already_there_is_never_taken_over(monkeypatch, tmp_path):
+    """Each file is made new (O_EXCL): one planted where it would go stops
+    the canary, never becomes it."""
+    folder = tmp_path / "runs" / "abcd1234-x"
+    folder.mkdir(parents=True)
+    (folder / "canary").write_text("planted")
+    monkeypatch.setattr(canary, "PLACES", ("p",))
+    monkeypatch.setattr(canary, "_place", lambda name: str(tmp_path / "runs"))
+    monkeypatch.setattr(canary.tempfile, "mkdtemp", lambda prefix, dir: str(folder))
+    with pytest.raises(FileExistsError):
+        canary.Canary.make([], False)
+    assert (folder / "canary").read_text() == "planted"
+
+
+def test_a_place_s_name_is_the_user_s_own(monkeypatch):
+    import tempfile
+
+    tmp = tempfile.gettempdir().rstrip("/")
+    assert canary._place("$TMPDIR/hlyn-runs") == os.path.realpath(tmp + "/hlyn-runs")
+    uid = os.getuid()
+    assert canary._place("/private/tmp/hlyn-runs-$UID") == os.path.realpath(f"/private/tmp/hlyn-runs-{uid}")
+    assert canary._place("~/x") == os.path.realpath(os.path.expanduser("~/x"))
+
+
+def test_a_survivor_is_named_or_marked_unknown(monkeypatch):
+    sleep = canary.Ident(1, 2, 3, "sleep")
+    monkeypatch.setattr(canary, "ident", lambda pid, lib=None: sleep if pid == 5 else None)
+    assert canary.Canary.named(5) == "sleep (pid 5)" and canary.Canary.named(6) == "? (pid 6)"
+
+
+class Clock:
+    def __init__(self, monkeypatch) -> None:
+        self.now = 0.0
+        monkeypatch.setattr(canary.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(canary.time, "sleep", self.sleep)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_a_probe_that_exits_is_said_at_once_and_one_that_never_starts_after_5_seconds(monkeypatch, tmp_path):
+    made = canary.Canary(str(tmp_path))
+    monkeypatch.setattr(made, "intact", lambda: True)
+    clock = Clock(monkeypatch)
+
+    class Unconfined:
+        def sandbox_check(self, *a):
+            return 0
+
+    monkeypatch.setattr(canary.subprocess, "Popen", lambda *a, **k: Probe(b"bad profile"))
+    assert made.selftest("(version 1)", api=Unconfined()).endswith("didn't start: bad profile")
+    assert clock.now == 0.0, "an exited probe is said without waiting"
+
+    class Running(Probe):
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(canary.subprocess, "Popen", lambda *a, **k: Running(b""))
+    got = made.selftest("(version 1)", api=Unconfined())
+    print(got, clock.now)
+    assert got == "a process given the run's profile didn't start: 65" and 5.0 < clock.now <= 5.003
+
+
+def test_a_probe_that_starts_then_exits_says_its_last_words_or_code(monkeypatch, tmp_path):
+    made = canary.Canary(str(tmp_path))
+    monkeypatch.setattr(made, "intact", lambda: True)
+    monkeypatch.setattr(canary, "ident", lambda pid, lib=None: canary.Ident(os.getuid(), 1, 2, "sleep"))
+    monkeypatch.setattr(made, "member", lambda pid, lib=None: True)
+
+    class Confined:
+        def sandbox_check(self, *a):
+            return 1
+
+    for err, end in ((b"y" * 250 + b"killed", "y" * 194 + "killed"), (b"", "65")):
+        monkeypatch.setattr(canary.subprocess, "Popen", lambda *a, err=err, **k: Probe(err))
+        got = made.selftest("(version 1)", api=Confined())
+        print(got)
+        assert got == f"a process given the run's profile exited: {end}"
