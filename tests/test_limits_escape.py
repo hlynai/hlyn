@@ -21,7 +21,7 @@ import sys
 import textwrap
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, nproc_ok
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 MAC_BACKSTOP = pytest.mark.skipif(sys.platform != "darwin",
@@ -90,9 +90,7 @@ def test_on_macos_without_processes_the_command_may_raise_its_own():
 def _namespace_tier() -> bool:
     if sys.platform != "linux" or os.geteuid() == 0:
         return False
-    from hlyn import nproc
-
-    return nproc.possible() is None  # None: possible; else why not
+    return nproc_ok()
 
 
 @pytest.mark.skipif(not _namespace_tier(),
@@ -141,3 +139,53 @@ def test_unconfined_the_same_profile_applies():
                           check=False)
     print(f"unconfined: printed {done.stdout!r}; said {done.stderr[-300:]!r}")
     assert done.stdout == "second profile applied\n"
+
+
+ROOT = pytest.mark.skipif(sys.platform != "linux" or os.geteuid() != 0,
+                          reason="Linux as root (tools/linuxtest.sh): an ordinary user's twin is above")
+
+
+@ROOT
+@pytest.mark.parametrize(("which", "target", "flags"), [
+    ("RLIMIT_FSIZE", "inf", ("--file-size", "1MB")), ("RLIMIT_NOFILE", "4096", ("--files", "64")),
+    ("RLIMIT_CORE", "inf", ())], ids=["file-size", "files", "core"])
+def test_as_root_the_command_cant_raise_its_limits_back(which, target, flags):
+    """Root holds CAP_SYS_RESOURCE, which raises hard limits: the command ran
+    under --file-size 1MB raised it to unlimited (2026-11-28). hlyn takes it
+    from the command's bounding set: each limit's raise is refused. Open
+    files ask 4096, under the kernel's own most: "inf" is refused even to root
+    (nr_open), which made that case pass with the capability kept."""
+    assert raise_it(which, target, *flags).startswith("refused ")
+
+
+# Asks the kernel, opening no file (the command may not read /proc): bit 24,
+# CAP_SYS_RESOURCE, in its bounding set (PR_CAPBSET_READ) and effective set
+# (capget, header v3), printed as two numbers.
+CAPS = textwrap.dedent("""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    bounding = libc.prctl(23, 24, 0, 0, 0)
+    header = (ctypes.c_uint32 * 2)(0x20080522, 0)
+    data = (ctypes.c_uint32 * 6)()
+    assert libc.capget(header, data) == 0, ctypes.get_errno()
+    print(bounding, data[0] >> 24 & 1)
+""")
+
+
+def caps(confined: bool) -> tuple[int, int]:
+    argv = ([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--"] if confined else [])
+    done = subprocess.run([*argv, sys.executable, "-c", CAPS], capture_output=True, text=True, timeout=60,
+                          check=False, env={**os.environ, "PYTHONPATH": SRC})
+    print(f"{'under hlyn' if confined else 'unconfined'}: exit {done.returncode}; printed {done.stdout!r}; "
+          f"said {done.stderr[-300:]!r}")
+    assert done.returncode == 0
+    bounding, effective = done.stdout.split()
+    return int(bounding), int(effective)
+
+
+@ROOT
+def test_as_root_the_command_has_no_cap_sys_resource():
+    """Under hlyn the command has CAP_SYS_RESOURCE in neither set; the same
+    program run as root without hlyn has it in both (the twin)."""
+    assert caps(confined=False) == (1, 1)
+    assert caps(confined=True) == (0, 0)
