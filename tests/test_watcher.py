@@ -223,6 +223,24 @@ def test_an_interval_already_lower_is_never_raised():
     assert lower < watcher.SWITCH and during == after == lower
 
 
+def test_stop_returns_only_once_the_thread_has_ended():
+    """A read in progress when stop is called: stop waits for it, so the
+    run's record is written after the watcher's last read, never during."""
+    began = threading.Event()
+
+    def slow():
+        began.set()
+        time.sleep(0.3)
+        return 0
+
+    one = watcher.Watcher(slow, 1 << 30, watcher.MEMORY_RATE, lambda _used: None).start()
+    assert began.wait(5)
+    one.stop()
+    alive = one._thread.is_alive()
+    print({"alive after stop": alive, "reads": one.reads})
+    assert not alive
+
+
 def test_a_reader_that_fails_is_said_and_read_again():
     """A read that raises OSError is no figure: the watcher keeps why, waits
     and reads again; every read is counted once; a daemon thread (a hung

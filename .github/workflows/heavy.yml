@@ -34,18 +34,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {module: limits, os: ubuntu-24.04, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_oom.py"}
+          - {module: limits, os: ubuntu-24.04, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_oom.py tests/test_limits_rows.py"}
           - {module: full, os: ubuntu-24.04, tests: "tests/test_time.py tests/test_idle.py tests/test_stops.py tests/test_cpu.py tests/test_disk_floor.py tests/test_memory_watched.py tests/test_watcher.py"}
           - {module: watcher, os: ubuntu-24.04, tests: "tests/test_watcher.py tests/test_memory_watched.py tests/test_disk_floor.py"}
-          - {module: memory, os: ubuntu-24.04, tests: "tests/test_memory.py tests/test_memory_watched.py tests/test_memory_lock.py"}
+          - {module: memory, os: ubuntu-24.04, tests: "tests/test_memory.py tests/test_memory_watched.py tests/test_memory_lock.py tests/test_memory_figure.py"}
           - {module: cpu, os: ubuntu-24.04, tests: "tests/test_cpu.py"}
           - {module: disk, os: ubuntu-24.04, tests: "tests/test_disk_floor.py"}
           - {module: cgroup, os: ubuntu-24.04, tests: "tests/test_cgroup.py tests/test_processes.py tests/test_memory.py tests/test_cgroup_sweep.py tests/test_cpu.py"}
           - {module: usage, os: ubuntu-24.04, tests: "tests/test_usage.py"}
           - {module: tree, os: ubuntu-24.04, tests: "tests/test_tree.py tests/test_stops.py tests/test_leftovers.py"}
-          - {module: processes, os: macos-15, tests: "tests/test_processes_mac.py tests/test_limits_escape.py"}
+          - {module: processes, os: macos-15, tests: "tests/test_processes_mac.py tests/test_limits_escape.py tests/test_processes_count.py"}
+          - {module: processes, os: ubuntu-24.04, tests: "tests/test_processes_count.py tests/test_processes.py"}
           - {module: canary, os: macos-15, tests: "tests/test_canary.py tests/test_sweep.py tests/test_idle.py"}
-          - {module: memory, os: macos-15, tests: "tests/test_memory_mac.py tests/test_watcher.py"}
+          - {module: memory, os: macos-15, tests: "tests/test_memory_mac.py tests/test_watcher.py tests/test_memory_figure.py"}
+          - {module: cpu, os: macos-15, tests: "tests/test_cpu.py"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
     steps:

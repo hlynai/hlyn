@@ -234,3 +234,15 @@ def test_linux_stat_is_read_after_the_last_parenthesis(monkeypatch, tmp_path):
     print(f"utime 100 + stime 20 + cutime 3 + cstime 4000 s: {got}; gone: {cpu._process(124)}")
     assert got == 4123.0
     assert cpu._process(124) == 0.0
+
+
+def test_a_process_gone_counts_nothing():
+    """A process that ended and was reaped between the scan and its count
+    adds 0, not some figure (macOS: proc_pid_rusage fails for it)."""
+    from hlyn import cpu
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait(timeout=10)
+    got = cpu._process(gone.pid)
+    print(f"{platform.platform()}: pid {gone.pid}, reaped: {got}")
+    assert got == 0.0
