@@ -89,6 +89,8 @@ def _try() -> int:
         return len(kids)
     finally:
         for kid in kids:
+            if kid <= 0:  # never: kill(0) is this process's whole group, kill(-1) every process it may signal
+                continue
             with contextlib.suppress(OSError):
                 os.kill(kid, 9)
                 os.waitpid(kid, 0)

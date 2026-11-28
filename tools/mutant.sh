@@ -13,7 +13,11 @@
 module=$1
 shift
 find src tests -name __pycache__ -prune -exec rm -rf {} +
-"${PYTHON:-python}" -m pytest -x -p no:cacheprovider -rfE "$@" > mutant.out 2>&1
+# In a session of its own: a mutant that signals its process group (kill(0),
+# an nproc mutant, 2026-11-28) ends this run, which the kill check then shows,
+# not mutmut and the whole sweep. Python's setsid: macOS has no setsid(1).
+"${PYTHON:-python}" -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    "${PYTHON:-python}" -m pytest -x -p no:cacheprovider -rfE "$@" > mutant.out 2>&1
 code=$?
 {
   echo "=== exit $code"
