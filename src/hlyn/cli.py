@@ -1061,6 +1061,11 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
         left, leave = os.pipe()  # the same
         jail._flush()  # else the child writes what this process holds a second time
+        # What hlyn reaped before the command (the canary's self-test just
+        # now: 0.04 s on GitHub's macOS runner) is not the run's CPU.
+        from . import cpu
+
+        reaped_before = cpu.children()
         pid = os.fork()
         if pid == 0:
             signal.set_wakeup_fd(-1)
@@ -1150,9 +1155,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             paths = ["/"] if writes is True else [*writes, *([plan.log] if isinstance(plan.log, str) else [])]
             full.watch_disk(disk.Floor(paths), chosen.disk_floor, wake_w)
         if chosen.cpu is not None and full is not None:  # the whole run's CPU (HL-17.37)
-            from . import cpu
-
-            full.cpu, full.cpu_limit = cpu.Use(members, group), chosen.cpu
+            full.cpu, full.cpu_limit = cpu.Use(members, group, reaped_before), chosen.cpu
         if chosen.memory is not None and group is None and full is not None:
             from . import memory
 

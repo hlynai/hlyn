@@ -288,16 +288,51 @@ def test_at_the_limit_is_not_past_it_and_one_more_byte_is():
     assert at.passed is None and told == [1001] and past.passed == 1001 and at.why == ""
 
 
+class _Waits:
+    """The watcher's stop event, stood in for: each wait is recorded and
+    returns at once; set after `left` waits."""
+
+    def __init__(self, left: int) -> None:
+        self.left = left
+        self.asked: list[float] = []
+
+    def is_set(self) -> bool:
+        return self.left <= 0
+
+    def wait(self, seconds: float) -> bool:
+        self.asked.append(seconds)
+        self.left -= 1
+        return self.is_set()
+
+
+@pytest.mark.parametrize(("used", "limit", "want"), [
+    ((1 << 30) - 1, 1 << 30, watcher.FASTEST),
+    (1 << 30, 1 << 31, (1 << 30) / (2 * watcher.MEMORY_RATE)),
+    (0, 1 << 34, watcher.SLOWEST)], ids=["just-under", "1-GiB-under", "16-GiB-under"])
+def test_the_wait_between_reads_is_paced_by_the_headroom(monkeypatch, used, limit, want):
+    """Each wait the loop asks for is half the headroom (the cap less the
+    figure, not the cap) at the fastest rate: a millisecond just under the
+    cap, 0.034 s with 1 GiB left of 2, a quarter second with 16 GiB left.
+    Asked waits, not a clock: 27 reads in 0.3 s on GitHub's loaded macOS
+    runner failed a timed count of 30."""
+    watch = watcher.Watcher(lambda: used, limit, watcher.MEMORY_RATE, lambda _used: None)
+    waits = _Waits(5)
+    monkeypatch.setattr(watch, "_done", waits)
+    watch._run()
+    print({"used": used, "reads": watch.reads, "waits asked": waits.asked})
+    assert watch.reads == 5 and waits.asked == [want] * 5
+
+
 def test_near_the_limit_it_reads_often():
-    """A figure just under the cap: the wait is half the headroom at the
-    fastest rate, so reads come about every millisecond, not every quarter
-    second (paced by the headroom, not the cap plus the figure)."""
+    """The same on a real thread and clock: just under the cap it reads many
+    times in 0.3 s (paced by a quarter second it would read twice at most;
+    27 seen on a loaded runner, about 300 on an idle machine)."""
     limit = 1 << 30
     watch = watcher.Watcher(lambda: limit - 1, limit, watcher.MEMORY_RATE, lambda _used: None).start()
     time.sleep(0.3)
     watch.stop()
     print({"reads in 0.3 s": watch.reads})
-    assert watch.reads >= 30
+    assert watch.reads >= 10
 
 
 def test_stopping_twice_or_before_starting_counts_once():

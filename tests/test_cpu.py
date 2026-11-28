@@ -209,6 +209,63 @@ def test_a_scan_that_cant_tell_is_said_and_reaped_time_is_added(monkeypatch):
     got = cpu.Use(lambda: [(11, "a"), (12, "b")])()
     print(f"two processes 0.25 + 0.5, reaped 2 + 3: {got}")
     assert got == 5.75
+    since = cpu.Use(lambda: [(11, "a"), (12, "b")], before=1.5)
+    print(f"the same, 1.5 reaped before the command's fork: {since()}, reaped {since.reaped()}")
+    assert since() == 4.25 and since.reaped() == 3.5
+
+
+# `hlyn run --cpu 60s` in a process of its own; HELPER runs in hlyn just
+# before the command starts (where the macOS canary's self-test runs), and
+# the command is COMMAND. Prints the record's cpu count.
+OWN = textwrap.dedent("""
+    import json, os, sys, time
+    from hlyn import cli
+    def burner():  # a child of hlyn that burns 0.5 s and is reaped by it
+        pid = os.fork()
+        if pid == 0:
+            began = time.process_time()
+            while time.process_time() - began < 0.5:
+                pass
+            os._exit(0)
+        os.waitpid(pid, 0)
+    real = cli._tellable
+    def tellable(*args, **kwargs):
+        HELPER
+        return real(*args, **kwargs)
+    cli._tellable = tellable
+    log = sys.argv[1]
+    cli.main(["run", "--log", log, "--no-report", "--cpu", "60s", "--", *sys.argv[2:]])
+    rows = [json.loads(line) for line in open(log)]
+    print(json.dumps(next(r for r in rows if r["kind"] == "usage").get("cpu")))
+""")
+
+# The command: a child of its own that burns 0.5 s, reaped, then a pause.
+OWN_CHILD = textwrap.dedent("""
+    import os, time
+    pid = os.fork()
+    if pid == 0:
+        began = time.process_time()
+        while time.process_time() - began < 0.5:
+            pass
+        os._exit(0)
+    os.waitpid(pid, 0)
+    time.sleep(1.5)
+""")
+
+
+@pytest.mark.parametrize(("helper", "command", "low", "high"), [
+    ("burner()", ["/bin/sleep", "1.5"], 0.0, 0.2),
+    ("pass", [sys.executable, "-c", OWN_CHILD], 0.5, 1.5)], ids=["hlyn's-helper", "the-run's-child"])
+def test_what_hlyn_reaped_before_the_command_is_not_the_runs(tmp_path, helper, command, low, high):
+    """hlyn's own helper before the command (macOS: the canary's self-test,
+    0.04 s on GitHub's runner, which put a 4.093 s run at 4.134 s) is not
+    counted; the twin: the run's own child's 0.5 s, reaped, is."""
+    script = OWN.replace("HELPER", helper)
+    done = subprocess.run([sys.executable, "-c", script, str(tmp_path / "r.jsonl"), *command],
+                          capture_output=True, text=True, timeout=60, check=False, env=env(False))
+    print(f"helper {helper!r}, command {command[0]}: printed {done.stdout!r}; said {done.stderr[-300:]!r}")
+    used = json.loads(done.stdout.splitlines()[-1])
+    assert low <= used["value"] <= high
 
 
 def test_linux_stat_is_read_after_the_last_parenthesis(monkeypatch, tmp_path):

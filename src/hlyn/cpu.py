@@ -5,11 +5,13 @@
 Read where the run has a cgroup of its own from `run/cpu.stat`
 (`usage_usec`, the kernel's own count of every task that was ever in it).
 Without one, added up by hlyn: each live process of the run, its own time
-and that of the children it reaped, plus what hlyn itself reaped (on Linux
-the launcher takes in what the command leaves; its own helpers are few and
-light). Linux: `/proc/PID/stat` utime, stime, cutime, cstime. macOS:
-`proc_pid_rusage` v2 user, system and the children's, in mach time units
-(125/3 ns on Apple silicon). A process that exits unreaped by the run or
+and that of the children it reaped, plus what hlyn itself reaped once the
+command had started (on Linux the launcher takes in what the command
+leaves); hlyn's own helpers before it (the macOS canary's self-test) are
+left out, their count taken just before the command's fork. Linux:
+`/proc/PID/stat` utime, stime, cutime, cstime. macOS: `proc_pid_rusage`
+v2 user, system and the children's, in mach time units (125/3 ns on Apple
+silicon). A process that exits unreaped by the run or
 hlyn (macOS: an orphan launchd reaps) takes its time with it: the count
 is then low, and the limit late, never early.
 """
@@ -71,9 +73,10 @@ class Use:
     """The run's CPU seconds so far. `scan` lists its live processes (pid,
     who); `group`, when given, is the run's cgroup, whose count is used."""
 
-    def __init__(self, scan: Any, group: Any = None) -> None:
+    def __init__(self, scan: Any, group: Any = None, before: float = 0.0) -> None:
         self.scan = scan
         self.group = group
+        self.before = before  # what hlyn had reaped before the command's fork (`children`)
         self.how = ""  # how the last count was had, for the record: set by each read
         self.why = ""  # why a count couldn't be made, the last time it couldn't (said in the record)
 
@@ -92,9 +95,15 @@ class Use:
             return None
         return sum(_process(pid) for pid, _ in found) + self.reaped()
 
-    @staticmethod
-    def reaped() -> float:
-        """The CPU of every process hlyn has reaped, and of what they reaped:
-        once the command is reaped, its whole tree's that ended (`cli._wait`)."""
-        got = resource.getrusage(resource.RUSAGE_CHILDREN)
-        return got.ru_utime + got.ru_stime
+    def reaped(self) -> float:
+        """The CPU of every process hlyn has reaped since the command's fork,
+        and of what they reaped: once the command is reaped, its whole tree's
+        that ended (`cli._wait`)."""
+        return children() - self.before
+
+
+def children() -> float:
+    """The CPU of every process this one has reaped, and of what they reaped
+    (RUSAGE_CHILDREN, user and system): it only grows."""
+    got = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return got.ru_utime + got.ru_stime
