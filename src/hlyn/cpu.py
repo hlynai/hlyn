@@ -22,8 +22,6 @@ import resource
 import sys
 from typing import Any
 
-EVERY = 1.0  # seconds between counts
-
 
 class _RusageV2(ctypes.Structure):
     """<sys/resource.h> `struct rusage_info_v2`, up to the children's times."""
