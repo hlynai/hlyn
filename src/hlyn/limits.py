@@ -308,8 +308,9 @@ def flags(p: argparse.ArgumentParser) -> None:
                    help="stop the command once nothing in it has run for this long (5m): no process "
                         "used the CPU, started or ended; asked first, then ended 10 s later")
     p.add_argument("--processes", metavar="N",
-                   help="the run may have at most N processes and threads at once (Linux, with a cgroup "
-                        "of its own: hlyn probe); one more fails to start")
+                   help="the run may have at most N processes and threads at once: one more fails to "
+                        "start (macOS: counted each second, the run stopped past it; the record says how "
+                        "it was held)")
     p.add_argument("--cpu", metavar="TIME",
                    help="stop the command once every process of it together has used this much CPU "
                         "(30s, 10m): asked first, then ended 10 s later")
@@ -321,8 +322,8 @@ def flags(p: argparse.ArgumentParser) -> None:
                         "SIZE (1GB)")
     p.add_argument("--memory", metavar="SIZE",
                    help="the run may hold at most SIZE of memory at once, every process of it together "
-                        "(512MB, 4GB; Linux, with a cgroup of its own: hlyn probe); past it the kernel "
-                        "ends the whole run")
+                        "(512MB, 4GB): past it the whole run is ended, by the kernel where the run has a "
+                        "cgroup of its own, else by hlyn, which watches it (the record says which)")
     p.add_argument("--files", metavar="N",
                    help="each of the command's processes may hold at most N files and sockets open at once")
     p.add_argument("--core-dumps", action="store_true",

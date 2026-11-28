@@ -1,0 +1,33 @@
+usage: hlyn run [--log-full {stop,continue}] [--file-size SIZE] [--time TIME] [--idle TIME]
+                [--processes N] [--cpu TIME] [--scratch SIZE] [--disk-floor SIZE] [--memory SIZE]
+                [--files N] [--core-dumps] [--keep-running]
+
+options:
+  --log-full {stop,continue}
+                        when the record can't be written for 5 seconds (a full disk): stop the
+                        command (the default), or continue without those records, counting them
+  --file-size SIZE      no file the command writes may grow past SIZE (64MB): a write past it
+                        fails
+  --time TIME           stop the command once it has run this long (30s, 5m, 2h): asked first,
+                        then ended 10 s later
+  --idle TIME           stop the command once nothing in it has run for this long (5m): no process
+                        used the CPU, started or ended; asked first, then ended 10 s later
+  --processes N         the run may have at most N processes and threads at once: one more fails
+                        to start (macOS: counted each second, the run stopped past it; the record
+                        says how it was held)
+  --cpu TIME            stop the command once every process of it together has used this much CPU
+                        (30s, 10m): asked first, then ended 10 s later
+  --scratch SIZE        give the command a scratch folder of its own, SIZE at most (64MB), as its
+                        TMPDIR: a write past it fails (Linux; it counts as memory)
+  --disk-floor SIZE     stop the command at once if free space on a filesystem it writes to falls
+                        below SIZE (1GB)
+  --memory SIZE         the run may hold at most SIZE of memory at once, every process of it
+                        together (512MB, 4GB): past it the whole run is ended, by the kernel where
+                        the run has a cgroup of its own, else by hlyn, which watches it (the
+                        record says which)
+  --files N             each of the command's processes may hold at most N files and sockets open
+                        at once
+  --core-dumps          let a crash of the command write a core file (a copy of its memory,
+                        secrets in it included); off by default
+  --keep-running        leave running what the command started and left behind (they stay
+                        confined); by default hlyn ends them when the command ends
