@@ -168,3 +168,69 @@ def test_a_count_that_couldnt_be_made_is_said_in_the_record(tmp_path, patch, end
     used = json.loads(done.stdout.splitlines()[-1])
     assert used["method"].endswith(end)
     assert (used["value"] is None) == (patch != "pass")  # never counted: no figure passed off as the count
+
+
+class _Group:
+    """A run's cgroup that answers cpu.stat with the given text."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def read(self, name: str) -> str:
+        assert name == "cpu.stat"
+        return self.text
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    ("usage_usec 2500000\nuser_usec 7\n", 2.5),
+    ("nr_periods 7\nusage_usec 2500000\n", 2.5),  # read by name, not by place
+    ("usage_usec x\nuser_usec 7\n", None)])
+def test_the_cgroups_count_is_read_by_name(text, want):
+    """Only usage_usec counts, wherever it stands; a line that isn't a
+    number gives no count, not some other line's."""
+    from hlyn import cpu
+
+    use = cpu.Use(lambda: [], _Group(text))
+    got = use()
+    print(f"{text!r}: {got}, {use.how!r}")
+    assert got == want
+    assert use.how == ("cgroup cpu.stat (the whole run)" if want is not None else "")
+
+
+def test_a_scan_that_cant_tell_is_said_and_reaped_time_is_added(monkeypatch):
+    """Without a cgroup: a scan's reason is kept for the record, and what
+    hlyn reaped (user and system both) is added to the live processes'."""
+    from hlyn import cpu
+
+    use = cpu.Use(lambda: "can't tell the run's processes: a test")
+    assert (use.how, use.why) == ("", "")
+    assert use() is None and use.why == "can't tell the run's processes: a test"
+    reaped = type("Rusage", (), {"ru_utime": 2.0, "ru_stime": 3.0})()
+    monkeypatch.setattr(cpu.resource, "getrusage", lambda who: reaped)
+    monkeypatch.setattr(cpu, "_process", lambda pid: {11: 0.25, 12: 0.5}[pid])
+    got = cpu.Use(lambda: [(11, "a"), (12, "b")])()
+    print(f"two processes 0.25 + 0.5, reaped 2 + 3: {got}")
+    assert got == 5.75
+
+
+def test_linux_stat_is_read_after_the_last_parenthesis(monkeypatch, tmp_path):
+    """/proc/PID/stat: a name holding ") " doesn't move the fields; utime,
+    stime, cutime and cstime (14-17) are each counted once; a gone process
+    is 0."""
+    import builtins
+
+    from hlyn import cpu
+
+    ticks = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    times = [str(seconds * ticks) for seconds in (100, 20, 3, 4000)]
+    rest = ["S"] + ["0"] * 10 + times + ["9"] * 5
+    stat = tmp_path / "stat"
+    stat.write_text(f"123 (a) b) {' '.join(rest)}\n", encoding="ascii")
+    real = builtins.open
+    monkeypatch.setattr(cpu.sys, "platform", "linux")
+    monkeypatch.setattr(builtins, "open", lambda path, *a, **k: real(
+        stat if path == "/proc/123/stat" else tmp_path / "gone", *a, **k))
+    got = cpu._process(123)
+    print(f"utime 100 + stime 20 + cutime 3 + cstime 4000 s: {got}; gone: {cpu._process(124)}")
+    assert got == 4123.0
+    assert cpu._process(124) == 0.0
