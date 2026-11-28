@@ -34,7 +34,12 @@ HOG = ("import sys, time\nsys.stdin.readline()\nkeep = []\nfor _ in range({block
 # measured at most 23 MB (macOS, 8 CPUs) and 47 MB (Linux, 4 CPUs) over 15
 # runs each at about 8 GB/s; unpaced it went to 1037 MB, and with the GIL's
 # 5 ms switch up to 391 MB.
-MARGIN = 96 << 20
+# On GitHub's loaded macOS runner (a shared 3-core VM) the same run went 154
+# MB past (3 reads; 2026-11-28): the watcher shares the GIL with the busy
+# thread. The bound is the promise SECURITY.md makes, about 200 MB on a
+# loaded machine; it still fails a watcher that isn't paced (1037 MB) or the
+# 5 ms switch interval (391 MB).
+MARGIN = 192 << 20
 
 
 class _Rusage(ctypes.Structure):
