@@ -63,11 +63,14 @@ def _linux(pid: int) -> tuple[int, ...] | None:
 
 
 class _RusageInfoV0(ctypes.Structure):
-    """<sys/resource.h> `struct rusage_info_v0`: the fields read, then the rest."""
+    """<sys/resource.h> `struct rusage_info_v0`: the fields read, then the rest,
+    then ROOM: a later flavor asked for by mistake (each starts with the one
+    before) writes into it, not past the buffer (mutation, 2026-11-28: 0 to 1
+    changed no figure, and the kernel would have written beyond)."""
 
     _fields_ = [("uuid", ctypes.c_uint8 * 16), ("user", ctypes.c_uint64), ("system", ctypes.c_uint64),
                 ("idle_wakeups", ctypes.c_uint64), ("interrupt_wakeups", ctypes.c_uint64),
-                ("rest", ctypes.c_uint64 * 6)]
+                ("rest", ctypes.c_uint64 * 6), ("room", ctypes.c_uint8 * 1024)]
 
 
 _lib: list[Any] = []

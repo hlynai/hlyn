@@ -293,3 +293,62 @@ def test_a_run_that_ends_between_two_counts_is_counted_whole(tmp_path):
     assert done.returncode == 0 and said >= 0.6
     assert used["method"].endswith("the most counted while it ran or reaped after it")
     assert said <= used["value"] <= said + 0.1, "the command's own, and hlyn's few helpers"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="proc_pid_rusage is macOS's")
+@pytest.mark.parametrize("which", ["cpu._RusageV2", "idle._RusageInfoV0"])
+def test_the_newest_rusage_flavor_fits_its_buffer(which):
+    """The kernel's newest flavor (RUSAGE_INFO_V6) asked into each buffer:
+    written within it, its last 512 bytes untouched, and its first fields
+    those the flavor hlyn asks for reads. A wrong flavor can't overflow."""
+    import ctypes
+
+    from hlyn import cpu, idle
+
+    module, name = which.split(".")
+    struct = getattr({"cpu": cpu, "idle": idle}[module], name)
+    lib, _ = cpu._mach()
+    newest, own = struct(), struct()
+    assert lib.proc_pid_rusage(os.getpid(), 6, ctypes.byref(newest)) == 0
+    raw = bytes(newest)
+    flavor = 2 if name == "_RusageV2" else 0
+    assert lib.proc_pid_rusage(os.getpid(), flavor, ctypes.byref(own)) == 0
+    print(f"{which}: {ctypes.sizeof(struct)} bytes; v6 wrote up to byte "
+          f"{max((i for i, b in enumerate(raw) if b), default=0)}; user {own.user} vs {newest.user}")
+    assert raw[-512:] == bytes(512)
+    assert bytes(newest)[:16] == bytes(own)[:16] and own.user >= newest.user  # own was read after
+
+
+# Spends system time as well as user time (reads of /dev/zero are the
+# kernel's work), says both, then waits.
+SYSTEM = textwrap.dedent("""
+    import os, resource, sys, time
+    fd = os.open("/dev/zero", os.O_RDONLY)
+    began = time.monotonic()
+    while time.monotonic() - began < 0.6:
+        os.read(fd, 1 << 20)
+    me = resource.getrusage(resource.RUSAGE_SELF)
+    print(f"{me.ru_utime:.3f} {me.ru_stime:.3f}", flush=True)
+    sys.stdin.readline()
+""")
+
+
+def test_a_process_s_count_is_its_user_and_system_time_added():
+    """User and system time both, added: a process whose time is mostly the
+    kernel's (the burn above is mostly its own) is counted whole."""
+    from hlyn import cpu
+
+    proc = subprocess.Popen([sys.executable, "-c", SYSTEM], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True)
+    try:
+        assert proc.stdout is not None
+        user, system = (float(word) for word in proc.stdout.readline().split())
+        got = cpu._process(proc.pid)
+        print(f"{platform.platform()}: user {user:.3f} s, system {system:.3f} s; counted {got:.3f} s")
+        assert system >= 0.1, "the kernel's share is what this test is about"
+        assert abs(got - (user + system)) <= 0.05 + 0.02 * (user + system)
+    finally:
+        assert proc.stdin is not None
+        proc.stdin.close()
+        proc.wait(timeout=10)
+        proc.stdout.close()

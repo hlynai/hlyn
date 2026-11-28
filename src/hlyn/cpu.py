@@ -24,13 +24,14 @@ from typing import Any
 
 
 class _RusageV2(ctypes.Structure):
-    """<sys/resource.h> `struct rusage_info_v2`, up to the children's times."""
+    """<sys/resource.h> `struct rusage_info_v2`, then room for any later flavor
+    asked for by mistake (as `idle._RusageInfoV0`): written into, never past."""
 
     _fields_ = [("uuid", ctypes.c_uint8 * 16), *((name, ctypes.c_uint64) for name in (
         "user", "system", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size", "resident_size",
         "phys_footprint", "proc_start_abstime", "proc_exit_abstime", "child_user", "child_system",
         "child_pkg_idle_wkups", "child_interrupt_wkups", "child_pageins", "child_elapsed_abstime",
-        "diskio_bytesread", "diskio_byteswritten"))]
+        "diskio_bytesread", "diskio_byteswritten")), ("room", ctypes.c_uint8 * 1024)]
 
 
 class _Timebase(ctypes.Structure):
