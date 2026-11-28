@@ -43,14 +43,19 @@ def rows(tmp_path, *flags: str, memlock: int | None = None) -> list[dict]:
 
 
 def test_the_row_says_whether_the_watcher_is_locked(tmp_path):
-    """macOS has no mlockall: not locked, and why. Linux (memlock unlimited
-    here, as in Docker): locked."""
+    """macOS has no mlockall: not locked, and why. Linux where memory may be
+    locked (memlock unlimited, as in Docker, or root): locked. Elsewhere (a
+    desktop, GitHub's runner: 8 MB, measured 2026-11-28) the next test is
+    the case that applies, so this one says why it doesn't run."""
+    soft = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+    if sys.platform != "darwin" and soft != resource.RLIM_INFINITY and os.geteuid() != 0:
+        pytest.skip(f"memlock here is {soft >> 20} MB, below what hlyn holds: "
+                    "test_under_a_desktops_8_mb_memlock_it_says_why_not is this machine's case")
     watcher = rows(tmp_path, "--memory", "512MB")
     if sys.platform == "darwin":
         assert watcher == [{"limit": "watcher", "value": "not locked",
                             "by": "mlockall: macOS has no mlockall"}]
     else:
-        assert resource.getrlimit(resource.RLIMIT_MEMLOCK)[0] == resource.RLIM_INFINITY or os.geteuid() == 0
         assert watcher == [{"limit": "watcher", "value": "locked in memory", "by": "mlockall"}]
 
 

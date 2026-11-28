@@ -74,7 +74,9 @@ jobs:
           uname -srm
           PYTHONPATH=src python -m hlyn.cli probe || true
       - name: the tests, unmutated (the validity gate; skips listed with their reasons)
-        run: python -m pytest -vv -rA -p no:cacheprovider ${{ matrix.tests }} 2>&1 | tee baseline.log
+        run: |
+          set -o pipefail  # a failing test fails the step (the default shell has no pipefail)
+          python -m pytest -vv -rA -p no:cacheprovider ${{ matrix.tests }} 2>&1 | tee baseline.log
       - name: mutation
         run: |
           mutmut run --paths-to-mutate src/hlyn/${{ matrix.module }}.py --tests-dir tests \
@@ -121,7 +123,9 @@ jobs:
           (cd native && cargo build --release)
           (cd native/report && cargo build --release)
       - name: the suite in seed ${{ matrix.seed }}'s order
-        run: python -m pytest -vv -rA -p no:cacheprovider --randomly-seed=${{ matrix.seed }} 2>&1 | tee order.log
+        run: |
+          set -o pipefail
+          python -m pytest -vv -rA -p no:cacheprovider --randomly-seed=${{ matrix.seed }} 2>&1 | tee order.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
