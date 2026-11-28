@@ -342,6 +342,19 @@ def test_a_helper_that_says_nothing_waits_is_forgotten(world):
     assert watch.told == {} and watch.stopped is None
 
 
+def test_cpu_s_words_say_the_figure_the_row_records(world, capsys):
+    """A count of 3.94996 s against --cpu 2s: the row records 3.95 and the
+    words say 4.0, as the row reads (they said 3.9: seed 18 of the order
+    sweep, GitHub's x86_64, 2026-11-29)."""
+    watch = full.Full(None, clock=world.clock)
+    watch.cpu, watch.cpu_limit = Counts([3.94996]), 2
+    watch.tick(None, "", PID, None, ask=world.ask)
+    out = said(capsys)
+    print(out, world.rows)
+    assert world.rows == [("stopped", "cpu", "2s", 3.95, "watched by hlyn (a test)")]
+    assert out.startswith("hlyn: ✗ stopping the command: it used 4.0 s of CPU, past --cpu 2s.\n")
+
+
 def test_cpu_at_exactly_the_limit_stops(world, capsys):
     watch = full.Full(None, clock=world.clock)
     watch.cpu, watch.cpu_limit = Counts([30.0]), 30

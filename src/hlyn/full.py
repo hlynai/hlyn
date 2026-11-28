@@ -205,10 +205,11 @@ class Full:
                 from .limits import said_time
 
                 limit = said_time(self.cpu_limit)
+                seen = round(used, 3)  # one figure for the words and the row: 3.94996 said 3.9, recorded 3.95
                 self._begin(now, pid, ask, f"it used {limit} of CPU (--cpu {limit})",
-                            f"hlyn: ✗ stopping the command: it used {used:.1f} s of CPU, past --cpu "
+                            f"hlyn: ✗ stopping the command: it used {seen:.1f} s of CPU, past --cpu "
                             f"{limit}.\n      Allow more with --cpu {said_time(self.cpu_limit * 2)}",
-                            ("cpu", limit, round(used, 3), f"watched by hlyn ({self.cpu.how})"))
+                            ("cpu", limit, seen, f"watched by hlyn ({self.cpu.how})"))
                 return
         if self.stopped is None:
             if self.deadline is not None and now - self.began >= self.deadline:
