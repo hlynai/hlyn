@@ -25,7 +25,8 @@ else
     run="python3 -m pytest -vv -rA -p no:cacheprovider ${*:-tests/test_cgroup.py}"
 fi
 
-box=$(docker run -d --label hlyn-sdtest --privileged --cgroupns private -v "$root":/work:ro -v hlyn-cargo:/usr/local/cargo/registry \
+# --pids-limit, as tools/linuxtest.sh sets it: a runaway test fails in the bed.
+box=$(docker run -d --label hlyn-sdtest --pids-limit 4096 --privileged --cgroupns private -v "$root":/work:ro -v hlyn-cargo:/usr/local/cargo/registry \
       hlyn-sdtest)
 trap 'docker rm -f "$box" >/dev/null' EXIT INT TERM
 
@@ -65,7 +66,7 @@ runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemd-run --user --quie
 # Not exec: the trap above must run to remove the container (an exec
 # skipped it, and every run left a container behind: 2026-11-27).
 status=0
-docker exec -u agent -w /w -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 \
+docker exec -u agent -w /w -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 -e HLYN_LEAKS="${HLYN_LEAKS:-fail}" \
     -e XDG_RUNTIME_DIR=/run/user/1000 -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$box" sh -c "
 echo \"== kernel \$(uname -r), \$(python3 -V), \$(systemctl --version | head -1), uid \$(id -u), \
 user manager \$(systemctl --user is-system-running 2>&1), \
