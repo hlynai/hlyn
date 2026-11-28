@@ -37,6 +37,8 @@ RAISE = textwrap.dedent("""
     which = getattr(resource, sys.argv[1])
     soft, hard = resource.getrlimit(which)
     low = (1 << 20) if soft == resource.RLIM_INFINITY else max(1, soft // 2)
+    if hard != resource.RLIM_INFINITY:
+        low = min(low, hard)  # a hard limit of 0 (root's core under sudo): soft can't pass it
     resource.setrlimit(which, (low, hard))
     word = sys.argv[2]
     target = (hard if word == "own" else soft if word == "back" else resource.RLIM_INFINITY if word == "inf"
@@ -58,8 +60,8 @@ def raise_it(which: str, target: str, *flags: str, session: bool = True) -> str:
            if session or key not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
                           env={**env, "PYTHONPATH": SRC})
-    print(f"{which} to {target} {flags}: exit {done.returncode}; printed {done.stdout!r}; "
-          f"said {done.stderr[-300:]!r}")
+    said = done.stderr if len(done.stderr) <= 600 else f"{done.stderr[:300]} ... {done.stderr[-300:]}"
+    print(f"{which} to {target} {flags}: exit {done.returncode}; printed {done.stdout!r}; said {said!r}")
     return done.stdout
 
 
