@@ -138,3 +138,25 @@ def test_what_hlyn_holds_is_its_resident_pages(monkeypatch, tmp_path, statm, wan
     got = memory._resident_mb()
     print(f"statm {statm!r}: {got} MB")
     assert got == want
+
+
+ROLLUP = ("55a0c0000000-7ffd0e1fd000 ---p 00000000 00:00 0    [rollup]\nRss:              100 kB\n"
+          "Pss:               40 kB\nPss_Anon:          30 kB\nShared_Clean:      60 kB\n")
+
+
+@pytest.mark.parametrize(("rollup", "want"), [
+    (ROLLUP, 40 * 1024), (None, 0), ("Rss: 100 kB\n", 0), ("Pss: lots kB\n", 0)],
+    ids=["pss", "gone", "no-pss", "not-a-number"])
+def test_a_processs_share_is_its_pss_line(monkeypatch, tmp_path, rollup, want):
+    """smaps_rollup's Pss, in bytes; Pss_Anon and the rest aren't it."""
+    import builtins
+
+    real = builtins.open
+    path = tmp_path / "smaps_rollup"
+    if rollup is not None:
+        path.write_text(rollup, encoding="ascii")
+    monkeypatch.setattr(builtins, "open", lambda name, *a, **k: real(
+        path if name == "/proc/11/smaps_rollup" else tmp_path / "nothing", *a, **k))
+    got = memory._pss(11)
+    print(f"{rollup!r}: {got}")
+    assert got == want
