@@ -21,9 +21,9 @@ NETS = pytest.mark.parametrize("net", [[], ["--net", "example.com"]], ids=["plai
 
 
 @pytest.fixture(autouse=True)
-def logs_let_go(hlyn_leak_guard):
+def logs_let_go():
     """The log files a test pointed records at are let go after it, as a
-    finished run's are (`log.release`); torn down before the leak check."""
+    finished run's are (`log.release`)."""
     held = set(log._held)
     yield
     for path in set(log._held) - held:
