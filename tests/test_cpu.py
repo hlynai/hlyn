@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import subprocess
 import sys
 import textwrap
@@ -98,3 +99,41 @@ def test_with_a_cgroup_the_kernels_count_is_used(tmp_path):
     said = float(done.stdout)
     assert done.returncode == 0 and used["method"] == "cgroup cpu.stat (the whole run)"
     assert abs(used["value"] - said) <= 0.01 * said, f"{used['value']} against {said}"
+
+
+# Forks a child that burns 0.5 s of CPU, reaps it, says so, and waits: its
+# reaped child's time is then only in its own children's counts.
+REAPS = textwrap.dedent("""
+    import os, sys, time
+    pid = os.fork()
+    if pid == 0:
+        began = time.process_time()
+        while time.process_time() - began < 0.5:
+            pass
+        os._exit(0)
+    os.waitpid(pid, 0)
+    print("reaped", flush=True)
+    sys.stdin.readline()
+""")
+
+
+def test_a_process_s_reaped_children_s_time_is_read():
+    """What --cpu adds up without a cgroup leans on: a live process's count
+    includes the children it reaped (Linux: cutime and cstime; macOS:
+    proc_pid_rusage's child times). Seen 0.011 s against 4.05 s on GitHub's
+    macOS 15 runner (2026-11-28) while this Mac read it whole: this pins
+    which call gives it on each machine."""
+    from hlyn import cpu
+
+    proc = subprocess.Popen([sys.executable, "-c", REAPS], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True)
+    try:
+        assert proc.stdout is not None and proc.stdout.readline() == "reaped\n"
+        got = cpu._process(proc.pid)
+        print(f"{platform.platform()}: the process's count with its reaped child: {got:.3f} s")
+        assert got >= 0.45
+    finally:
+        assert proc.stdin is not None
+        proc.stdin.close()
+        proc.wait(timeout=10)
+        proc.stdout.close()
