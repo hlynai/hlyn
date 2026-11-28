@@ -20,6 +20,16 @@ ENV = {**os.environ, "PYTHONPATH": SRC}
 NETS = pytest.mark.parametrize("net", [[], ["--net", "example.com"]], ids=["plain", "gate"])
 
 
+@pytest.fixture(autouse=True)
+def logs_let_go(hlyn_leak_guard):
+    """The log files a test pointed records at are let go after it, as a
+    finished run's are (`log.release`); torn down before the leak check."""
+    held = set(log._held)
+    yield
+    for path in set(log._held) - held:
+        log.release(path)
+
+
 @pytest.fixture
 def work(tmp_path, monkeypatch):
     for name in ("work", "outside"):
@@ -324,3 +334,49 @@ def test_a_run_that_ended_in_hlyns_own_error_says_so():
     assert row["status"] == "hlyn-error" and row["exit"] is row["signal"] is None and row["unwritten"] == 4
     assert "cpu" not in row and "memory_peak" not in row, "a figure that was not measured"
     assert 0 <= row["wall"] < 1
+
+
+def _rusage(utime: float, stime: float, maxrss: int):
+    return type("Rusage", (), {"ru_utime": utime, "ru_stime": stime, "ru_maxrss": maxrss})()
+
+
+@pytest.mark.parametrize(("stopped", "failed", "status"), [
+    (False, False, "exited"), (True, False, "stopped"), (False, True, "hlyn-error")])
+def test_the_row_says_how_the_run_ended(stopped, failed, status):
+    """Each way a run ends, from Run's own flags (mutation, 2026-11-28: their
+    defaults were never checked)."""
+    run = usage.Run()
+    run.stopped, run.failed = stopped, failed
+    run.ended(0, _rusage(0.12345, 0.0, 1000))
+    row = run.row(0, 0)
+    print(row)
+    assert row["status"] == status and row["exit"] == 0 and "left_running" not in row
+    assert row["cpu"]["value"] == 0.123  # rounded to the millisecond
+    assert row["memory_peak"]["value"] == (1000 if sys.platform == "darwin" else 1000 * 1024)  # macOS: bytes
+
+
+def test_a_run_s_own_counts_take_the_place_of_the_command_s():
+    """A limit's own figure (the cgroup's peak, --cpu's count, what was left
+    running, --processes') replaces the command's rusage in the row."""
+    run = usage.Run()
+    run.ended(0, _rusage(1.0, 0.0, 1))
+    run.memory = {"value": 5 << 20, "method": "cgroup memory.peak"}
+    run.run_cpu = {"value": 4.0, "method": "cgroup cpu.stat (the whole run)"}
+    run.left = {"value": 0}
+    run.processes = {"value": 3, "refused": 0}
+    row = run.row(2, 1)
+    print(row)
+    assert row["memory_peak"] == run.memory and row["cpu"] == run.run_cpu
+    assert row["left_running"] == {"value": 0}
+    method = "the run's cgroup: pids.peak, and pids.events for those refused"
+    assert row["processes_peak"] == {"method": method, "value": 3, "refused": 0}
+    assert (row["refusals"], row["unwritten"]) == (2, 1)
+
+
+def test_the_written_row_counts_what_this_process_and_its_helpers_lost(monkeypatch):
+    rows = []
+    monkeypatch.setattr(usage.log, "unwritten", lambda: 2)
+    monkeypatch.setattr(usage.log, "emit", lambda kind, **fields: rows.append((kind, fields)))
+    usage.Run().write(refusals=4, unlogged=3)
+    print(rows)
+    assert rows[0][0] == "usage" and (rows[0][1]["refusals"], rows[0][1]["unwritten"]) == (4, 5)
