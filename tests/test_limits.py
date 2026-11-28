@@ -60,6 +60,10 @@ def files(flag, word):
     return limits.count(flag, word, FILES)
 
 
+def procs(flag, word):
+    return limits.count(flag, word, limits.PROCESSES_MOST)
+
+
 READ = [
     (limits.size, "--memory", "512MB", 512 << 20),
     (limits.size, "--memory", "4GB", 4 << 30),
@@ -75,6 +79,7 @@ READ = [
     (files, "--files", "256", 256),
     (files, "--files", "1", 1),
     (files, "--files", str(FILES), FILES),
+    (procs, "--processes", "4194304", 4194304),
 ]
 
 REFUSE = [
@@ -91,6 +96,10 @@ REFUSE = [
     (limits.size, "--memory", "0.3KB", "isn't a size.", "Use KB, MB or GB: --memory 512MB"),
     (limits.size, "--memory", "1TB", "isn't a size.", "Use KB, MB or GB: --memory 1024GB"),
     (limits.size, "--memory", "2t", "isn't a size.", "Use KB, MB or GB: --memory 2048GB"),
+    (limits.size, "--memory", "4kib", "isn't a size.", "Use KB, MB or GB: --memory 4KB"),
+    (limits.size, "--memory", "512mib", "isn't a size.", "Use KB, MB or GB: --memory 512MB"),
+    (limits.size, "--memory", "2tib", "isn't a size.", "Use KB, MB or GB: --memory 2048GB"),
+    (limits.size, "--memory", "1.25GB", "isn't a size.", "Use KB, MB or GB: --memory 1280MB"),
     (limits.size, "--memory", "3d", "isn't a size.", "Use KB, MB or GB: --memory 3MB"),
     (limits.size, "--memory", "abc", "isn't a size.", "Use KB, MB or GB: --memory 512MB"),
     (limits.size, "--memory", "", "'' isn't a size.", "Use KB, MB or GB: --memory 512MB"),
@@ -107,12 +116,14 @@ REFUSE = [
     (limits.seconds, "--time", "-1s", "isn't a time.", "Use s, m or h: --time 30m"),
     (limits.seconds, "--time", "0s", "is too small.", "The least is --time 1s"),
     (limits.seconds, "--time", "8785h", "is too large.", "The most is --time 8784h"),
+    (limits.seconds, "--time", "9" * 19 + "s", "is too large.", "The most is --time 8784h"),
     (files, "--files", "10k", "isn't a whole number.", "Use one with no unit: --files 10000"),
     (files, "--files", "1e6", "isn't a whole number.", "Use one with no unit: --files 100"),
     (files, "--files", "4.5", "isn't a whole number.", "Use one with no unit: --files 100"),
     (files, "--files", "64MB", "isn't a whole number.", "Use one with no unit: --files 64"),
     (files, "--files", "0", "is too small.", "The least is --files 1"),
     (files, "--files", str(FILES + 1), "is too large.", f"The most is --files {FILES}"),
+    (procs, "--processes", "4194305", "is too large.", "The most is --processes 4194304"),
 ]
 
 
@@ -188,3 +199,61 @@ def test_keep_running_is_read_on_every_command_that_starts_a_run(verb, given, ke
     print(verb[0], given, "->", chosen.rows()[1])
     assert chosen.keep_running is kept
     assert chosen.rows()[1] == {"limit": "leftovers", "value": value, "by": "hlyn"}
+
+
+@pytest.mark.parametrize(("word", "shown"), [
+    ("a" * 24, "a" * 24), ("a" * 25, "a" * 21 + "..."), ("\x1b[2J", "'\\x1b[2J'")],
+    ids=["24", "25", "control"])
+def test_what_was_typed_is_shown_whole_up_to_24_characters(word, shown):
+    with pytest.raises(ValueError) as refused:
+        files("--files", word)
+    print(refused.value)
+    assert str(refused.value).startswith(f"--files {shown} isn't a whole number.")
+
+
+def test_every_limit_flag_is_read_into_its_field():
+    """The flags as typed, each landing in its own field."""
+    args = cli.build().parse_args(["run", "--processes", "64", "--memory", "512MB", "--cpu", "30s",
+                                   "--disk-floor", "1GB", "--scratch", "64MB", "--idle", "5m",
+                                   "--files", "256", "--file-size", "1MB", "--time", "2h", "--", "true"])
+    got = limits.read(args)
+    print(got)
+    assert got == limits.Limits(processes=64, memory=512 << 20, cpu=30, disk_floor=1 << 30, scratch=64 << 20,
+                                idle=300, files=256, file_size=1 << 20, time=7200)
+
+
+def test_limits_cannot_be_changed_once_read():
+    """DEFAULT is shared by every run given no flag: a change to it would be
+    every later run's."""
+    import dataclasses
+
+    field = "memory"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(limits.DEFAULT, field, 1)
+    assert limits.DEFAULT.memory is None
+
+
+@pytest.mark.parametrize(("hard", "most"), [(4096, 4096), (1 << 30, 1 << 20), ("infinity", 1 << 20)])
+def test_most_files_is_the_hard_limit_capped_by_the_kernels(monkeypatch, hard, most):
+    import resource
+
+    hard = resource.RLIM_INFINITY if hard == "infinity" else hard
+    monkeypatch.setattr(limits.sys, "platform", "linux")
+    monkeypatch.setattr(resource, "getrlimit", lambda which: (256, hard))
+    got = limits._most_files()
+    print(f"hard {hard}: {got}")
+    assert got == most
+
+
+@pytest.mark.skipif(limits.sys.platform != "darwin", reason="kern.maxfilesperproc is macOS's")
+def test_most_files_on_macos_is_capped_by_kern_maxfilesperproc():
+    """As sysctl(8) reads it, not as the code reads it."""
+    import resource
+    import subprocess
+
+    cap = int(subprocess.run(["sysctl", "-n", "kern.maxfilesperproc"], capture_output=True, text=True,
+                             check=True).stdout)
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    got = limits._most_files()
+    print(f"kern.maxfilesperproc {cap}, hard {hard}: {got}")
+    assert got == min(cap, 1 << 20, hard if hard != resource.RLIM_INFINITY else 1 << 20)
