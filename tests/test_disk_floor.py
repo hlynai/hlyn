@@ -140,7 +140,9 @@ def test_a_filesystem_that_doesnt_answer_is_left_out_not_waited_on(tmp_path, mon
     threads = floor.close()
     for thread in threads:  # none left behind for the in-process tests after (hlyn.on refuses threads)
         thread.join(timeout=3)
-    assert floor.hung == [str(slow)] and took < disk.TIMEOUT + 0.3 and again < 0.1
+    # 0.5 s to answer (T15), as a number: TIMEOUT itself moving would move the
+    # bound with it (a mutant at 1.5 s passed; mutation, 2026-11-28).
+    assert floor.hung == [str(slow)] and 0.45 <= took < 0.8 and again < 0.1
     assert first is not None and second is not None and -first > 0
     assert not any(thread.is_alive() for thread in threads)
 
@@ -148,8 +150,69 @@ def test_a_filesystem_that_doesnt_answer_is_left_out_not_waited_on(tmp_path, mon
 def test_devices_and_dev_are_not_watched(tmp_path):
     """The default grants include /dev/null, whose devtmpfs is tiny: not
     storage the run can fill, so not watched. The twin: a real folder is."""
-    floor = disk.Floor(["/dev/null", "/dev", str(tmp_path)])
+    floor = disk.Floor(["/dev/null", "/dev", "/dev/fd", str(tmp_path)])  # /dev/fd: a folder, still /dev
     print(floor.named)
     for thread in floor.close():
         thread.join(timeout=3)
     assert list(floor.named.values()) == [str(tmp_path)]
+
+
+def test_every_filesystem_is_read_whatever_comes_first(tmp_path, monkeypatch):
+    """Skipped paths first (/dev, a path that doesn't exist, a link to a
+    device), then a filesystem whose statvfs fails, then two that answer:
+    each is still looked at, and the least free one is the figure, named.
+    (Mutation, 2026-11-28: no test had several filesystems, so a `continue`
+    made `break` and a wrong index went unnoticed.)"""
+    broken, roomy, tight = tmp_path / "broken", tmp_path / "roomy", tmp_path / "tight"
+    for folder in (broken, roomy, tight):
+        folder.mkdir()
+    real_stat = os.stat
+    devices = {str(broken): 1, str(roomy): 2, str(tight): 3}  # three mounts, as far as hlyn can tell
+    free = {str(roomy): 900 << 20, str(tight): 300 << 20}
+
+    def fake_stat(path, *args, **kwargs):
+        got = real_stat(path, *args, **kwargs)
+        if str(path) in devices:
+            return os.stat_result((got.st_mode, got.st_ino, got.st_dev + devices[str(path)], *tuple(got)[3:]))
+        return got
+
+    def fake_statvfs(path):
+        if str(path) == str(broken):
+            raise OSError(5, "Input/output error")
+        return os.statvfs_result((4096, 4096, 0, 0, free[str(path)] // 4096, 0, 0, 0, 0, 255, 0))
+
+    monkeypatch.setattr(disk.os, "stat", fake_stat)
+    monkeypatch.setattr(disk.os, "statvfs", fake_statvfs)
+    device = tmp_path / "null"  # outside /dev, a device all the same
+    os.symlink("/dev/null", device)
+    floor = disk.Floor(["/dev/null", "/dev", str(tmp_path / "missing"), str(device), str(broken), str(roomy),
+                        str(tight)])
+    got = floor()
+    print({"named": list(floor.named.values()), "figure": got, "where": floor.where})
+    for thread in floor.close():
+        thread.join(timeout=3)
+    assert list(floor.named.values()) == [str(broken), str(roomy), str(tight)]
+    assert got == -(300 << 20) and floor.where == str(tight)
+
+
+# A Floor on a filesystem whose statvfs never answers, then the process ends:
+# the hung asker's thread must not keep it alive.
+HANGS = textwrap.dedent("""
+    import os, sys, time
+    from hlyn import disk
+    real = os.statvfs
+    disk.os.statvfs = lambda path: time.sleep(60) or real(path)
+    floor = disk.Floor([sys.argv[1]])
+    print("figure", floor(), "hung", floor.hung, flush=True)
+""")
+
+
+def test_a_hung_filesystem_never_keeps_the_process_from_ending(tmp_path):
+    """Its asker is a daemon thread: the process ends with a statvfs still
+    stuck in it (a dead network mount)."""
+    began = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", HANGS, str(tmp_path)], capture_output=True, text=True,
+                          timeout=30, check=False, env={**os.environ, "PYTHONPATH": SRC})
+    took = time.monotonic() - began
+    print(f"exit {done.returncode} after {took:.1f} s; printed {done.stdout!r}; said {done.stderr[-200:]!r}")
+    assert done.returncode == 0 and done.stdout == f"figure None hung [{str(tmp_path)!r}]\n" and took < 10
