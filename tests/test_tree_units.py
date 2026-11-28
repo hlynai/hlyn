@@ -184,8 +184,8 @@ def test_names_are_the_first_five_cut_to_32_characters_whatever_the_bytes(monkey
 # --- reap, children, the namespace's helpers -------------------------------------
 
 def test_reap_waits_for_exited_children_but_the_one_skipped(monkeypatch):
-    monkeypatch.setattr(tree, "children", lambda pid: [10, 11, 12, 13])
-    states = {10: (1, "Z", 1), 11: (1, "S", 1), 12: (1, "Z", 1), 13: (1, "Z", 1)}
+    monkeypatch.setattr(tree, "children", lambda pid: [10, 11, 12, 13, 14])
+    states = {10: (1, "Z", 1), 11: (1, "S", 1), 12: (1, "Z", 1), 13: (1, "Z", 1), 14: (1, "Z", 1)}
     monkeypatch.setattr(tree, "stat", states.get)
     waited = []
 
@@ -196,7 +196,7 @@ def test_reap_waits_for_exited_children_but_the_one_skipped(monkeypatch):
     monkeypatch.setattr(tree.os, "waitpid", waitpid)
     got = tree.reap(12)
     print(got, waited)
-    assert got == 1 and waited == [(10, tree.os.WNOHANG), (13, tree.os.WNOHANG)]
+    assert got == 2 and waited == [(10, tree.os.WNOHANG), (13, tree.os.WNOHANG), (14, tree.os.WNOHANG)]
 
 
 def test_without_the_kernel_s_children_file_children_come_from_every_parent(monkeypatch):
@@ -221,8 +221,10 @@ def test_whether_the_children_file_is_there_is_asked_once(monkeypatch):
 @pytest.mark.parametrize(("status", "parent", "mine"), [
     (b"Name:\tx\nNSpid:\t500\t1\n", (7, 1), True), (b"NSpid:\t500\n", (7, 1), False),
     (b"NSpid:\t500\t1\n", (8, 1), False), (b"NSpid:\t500\t2\n", (7, 1), False), (None, (7, 1), False),
-    (b"NSpid:\t1\n", (7, 1), False)],
-    ids=["pid-1-of-ours", "no-namespace", "another-parent", "not-pid-1", "gone", "the-machine-s-init"])
+    (b"NSpid:\t1\n", (7, 1), False), (b"NSpid:\t900\t20\t1\n", (7, 1), True),
+    (b"NSpid:\t900\t1\t20\n", (7, 1), False)],
+    ids=["pid-1-of-ours", "no-namespace", "another-parent", "not-pid-1", "gone", "the-machine-s-init",
+         "ours-in-a-container", "pid-1-of-the-middle-one"])
 def test_a_namespace_s_pid_1_is_a_helper_only_under_ours(monkeypatch, status, parent, mine):
     proc(monkeypatch, {} if status is None else {"/proc/600/status": status})
     helpers = tree.Helpers()
@@ -244,7 +246,7 @@ def test_helpers_are_known_by_pid_and_start(monkeypatch):
 
 
 def test_a_zombie_leader_with_live_threads_is_alive(monkeypatch):
-    monkeypatch.setattr(tree.os, "listdir", lambda path: ["5", "6", "7"])
+    monkeypatch.setattr(tree.os, "listdir", lambda path: ["5", "6", "7"] if path == "/proc/5/task" else [])
     states = {6: (1, "Z", 1), 7: (1, "R", 1)}
     monkeypatch.setattr(tree, "stat", states.get)
     assert tree._threads(5) is True
@@ -390,3 +392,20 @@ def test_by_default_a_leftover_has_2_seconds_after_sigterm(monkeypatch):
     tree.end(run.scan, run.signal, run.named)
     print(stopped_at)
     assert stopped_at and 2.0 <= stopped_at[0] < 2.06
+
+
+def test_a_parent_loop_in_proc_is_never_under_the_launcher(monkeypatch):
+    """/proc read mid-change can name a process its own parent: the climb
+    gives up, answering no, never yes."""
+    monkeypatch.setattr(tree, "stat", lambda pid: (pid, "S", 1))
+    assert tree._under(30, 10) is False
+
+
+def test_a_process_gone_at_the_signal_is_not_counted_sent(monkeypatch):
+    def gone(pid, number):
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(tree, "still", lambda pid, start: True)
+    monkeypatch.setattr(tree, "_under", lambda pid, root: True)
+    monkeypatch.setattr(tree.os, "kill", gone)
+    assert tree.send(4242, 7, 9) is False
