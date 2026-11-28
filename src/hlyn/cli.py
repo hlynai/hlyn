@@ -677,11 +677,17 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         tmpfs.remove(scratched)
         oomed = None  # why the kernel ended the run for --memory, if it did
         if full is not None and full.cpu is not None and spent is not None:  # --cpu: the whole run's count
-            # The cgroup's count is whole after the run too; hlyn's own adding up
-            # can't see processes once they are gone: its last count while it ran.
+            # The cgroup's count is whole after the run too. hlyn's own adding up:
+            # the most it counted while the run ran, or, now the command is
+            # reaped, what hlyn reaped, whichever is more (a run that ended
+            # between two counts, or whose last count fell between a process's
+            # exit and its wait, is whole only in the second).
             used = full.cpu() if group is not None else full.cpu_used
+            if used is not None and group is None:
+                used = max(used, full.cpu.reaped())
             if used is not None:
-                how = full.cpu.how if group is not None else f"{full.cpu.how}, the last count while it ran"
+                how = (full.cpu.how if group is not None
+                       else f"{full.cpu.how}, the most counted while it ran or reaped after it")
                 if full.cpu.why:  # counts that couldn't be made, said (as --processes does, HL-17.55)
                     how += f"; at times not counted: {full.cpu.why}"
                 spent.run_cpu = {"value": round(used, 3), "method": how}

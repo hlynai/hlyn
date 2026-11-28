@@ -72,7 +72,7 @@ def test_the_count_matches_what_the_run_used(tmp_path):
     said = float(done.stdout)
     assert done.returncode == 0 and said >= 4.0
     assert used["method"] == ("added up by hlyn: the run's processes and what they and hlyn reaped, "
-                              "the last count while it ran")
+                              "the most counted while it ran or reaped after it")
     assert abs(used["value"] - said) <= 0.01 * said, f"{used['value']} against {said}"
 
 
@@ -156,7 +156,7 @@ UNCOUNTED = textwrap.dedent("""
 @pytest.mark.parametrize(("patch", "end"), [
     ('canary.Canary.members = lambda self, *a, **k: "can\'t tell the run\'s processes: a test"',
      "not counted while it ran: can't tell the run's processes: a test"),
-    ("pass", "the last count while it ran")], ids=["untold", "told"])
+    ("pass", "the most counted while it ran or reaped after it")], ids=["untold", "told"])
 def test_a_count_that_couldnt_be_made_is_said_in_the_record(tmp_path, patch, end):
     """A scan that couldn't tell the run's processes left the last count
     standing and said nothing (once on GitHub's macOS runner: 0.011 s for a
@@ -246,3 +246,52 @@ def test_a_process_gone_counts_nothing():
     got = cpu._process(gone.pid)
     print(f"{platform.platform()}: pid {gone.pid}, reaped: {got}")
     assert got == 0.0
+
+
+def test_a_count_below_one_before_never_replaces_it():
+    """The run's CPU only grows. A count that saw less (a process between its
+    exit and its parent's wait is in no scan and in nothing reaped yet:
+    GitHub's macOS runner, 4.046 s then 0.01 s) leaves the most counted, and
+    a count that couldn't be made changes nothing."""
+    import itertools
+
+    from hlyn import full
+
+    counts = iter([3.0, 4.0, 0.01, None, 4.5])
+
+    class Use:
+        how = "a test"
+
+        def __call__(self):
+            return next(counts)
+
+    ticks = itertools.count(0.0, 1.0)
+    watch = full.Full(None, clock=lambda: next(ticks))
+    watch.cpu, watch.cpu_limit = Use(), 3600
+    seen = []
+    for _ in range(5):
+        watch.tick(None, "", os.getpid(), None)
+        seen.append(watch.cpu_used)
+    print(f"counts 3.0, 4.0, 0.01, None, 4.5 -> kept {seen}")
+    assert seen == [3.0, 4.0, 4.0, 4.0, 4.5] and watch.stopped is None
+
+
+def test_a_run_that_ends_between_two_counts_is_counted_whole(tmp_path):
+    """A command that burns 0.6 s and ends before hlyn's second count: only
+    the count at its start was made (0.01 s, before this fix). Once the
+    command is reaped, what hlyn reaped holds all of it; the record says the
+    more of the two."""
+    log = tmp_path / "run.jsonl"
+    code = ("import resource, time\nbegan = time.process_time()\n"
+            "while time.process_time() - began < 0.6:\n    pass\n"
+            "me = resource.getrusage(resource.RUSAGE_SELF)\nprint(f'{me.ru_utime + me.ru_stime:.3f}')\n")
+    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--log", str(log), "--no-report", "--cpu",
+                           "60s", "--", sys.executable, "-c", code],
+                          capture_output=True, text=True, timeout=60, check=False, env=env(False))
+    used = next(json.loads(line) for line in log.read_text().splitlines() if '"usage"' in line)["cpu"]
+    print(f"exit {done.returncode}; the command said {done.stdout!r}; hlyn counted {used}; "
+          f"said {done.stderr[-200:]!r}")
+    said = float(done.stdout)
+    assert done.returncode == 0 and said >= 0.6
+    assert used["method"].endswith("the most counted while it ran or reaped after it")
+    assert said <= used["value"] <= said + 0.1, "the command's own, and hlyn's few helpers"

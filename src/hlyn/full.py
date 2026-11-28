@@ -193,8 +193,14 @@ class Full:
             return
         if self.stopped is None and self.cpu is not None and now - self.cpu_at >= 1.0:
             self.cpu_at = now
-            used = self.cpu()
-            self.cpu_used = used if used is not None else self.cpu_used
+            counted = self.cpu()
+            if counted is not None:
+                # The run's CPU only grows: a count below one before saw less of
+                # it. A process between its exit and its parent's wait is in no
+                # scan and in nothing reaped yet (GitHub's macOS runner, 4.046 s
+                # then 0.01 s, 2026-11-28), so the most counted stands.
+                self.cpu_used = counted if self.cpu_used is None else max(self.cpu_used, counted)
+            used = self.cpu_used
             if used is not None and used >= self.cpu_limit:
                 from .limits import said_time
 

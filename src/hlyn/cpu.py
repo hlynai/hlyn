@@ -89,5 +89,11 @@ class Use:
         if isinstance(found, str):  # can't tell the run's processes now: said, not passed over
             self.why = found
             return None
-        reaped = resource.getrusage(resource.RUSAGE_CHILDREN)
-        return sum(_process(pid) for pid, _ in found) + reaped.ru_utime + reaped.ru_stime
+        return sum(_process(pid) for pid, _ in found) + self.reaped()
+
+    @staticmethod
+    def reaped() -> float:
+        """The CPU of every process hlyn has reaped, and of what they reaped:
+        once the command is reaped, its whole tree's that ended (`cli._wait`)."""
+        got = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return got.ru_utime + got.ru_stime
