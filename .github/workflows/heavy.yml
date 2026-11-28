@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - {module: limits, os: ubuntu-24.04, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_oom.py tests/test_limits_rows.py tests/test_limits_help.py"}
-          - {module: full, os: ubuntu-24.04, tests: "tests/test_time.py tests/test_idle.py tests/test_stops.py tests/test_cpu.py tests/test_disk_floor.py tests/test_memory_watched.py tests/test_watcher.py"}
+          - {module: full, os: ubuntu-24.04, tests: "tests/test_time.py tests/test_idle.py tests/test_stops.py tests/test_cpu.py tests/test_disk_floor.py tests/test_memory_watched.py tests/test_watcher.py tests/test_full_units.py"}
           - {module: watcher, os: ubuntu-24.04, tests: "tests/test_watcher.py tests/test_memory_watched.py tests/test_disk_floor.py"}
           - {module: memory, os: ubuntu-24.04, tests: "tests/test_memory.py tests/test_memory_watched.py tests/test_memory_lock.py tests/test_memory_figure.py"}
           - {module: cpu, os: ubuntu-24.04, tests: "tests/test_cpu.py"}
