@@ -1235,6 +1235,55 @@ def test_listen_skips_a_port_that_is_taken_elsewhere_and_refuses_a_fixed_one():
     assert "in use on another local address" in str(error)
 
 
+def test_a_port_judged_taken_is_held_until_one_is_chosen():
+    """Seen on GitHub's runner: the port judged taken came straight back on
+    the next try (45915 twice), the socket having been closed. Each rejected
+    port is now held while the next is chosen: inside the check, the one
+    rejected before can't be bound again; afterwards every one is let go."""
+    from hlyn import listen
+
+    tried: list[int] = []
+    held: list[str] = []
+
+    def busy(port: int) -> bool:
+        if tried:  # the port rejected just before must still be held
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                probe.bind(("127.0.0.1", tried[-1]))
+                held.append("free")
+            except OSError:
+                held.append("held")
+            finally:
+                probe.close()
+        tried.append(port)
+        return len(tried) <= 3  # the first three are "taken elsewhere"
+
+    import gc
+    import warnings
+
+    with warnings.catch_warnings(record=True) as warned:  # a socket dropped unclosed says so
+        warnings.simplefilter("always", ResourceWarning)
+        bound = listen.bind(0, busy)
+        gc.collect()
+    unclosed = [str(w.message) for w in warned if issubclass(w.category, ResourceWarning)]
+    chosen = bound[0].getsockname()[1]
+    for sock in bound:
+        sock.close()
+    released = []
+    for port in tried[:3]:  # let go once one was chosen: each can be bound again
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as again:
+            try:
+                again.bind(("127.0.0.1", port))
+                released.append(True)
+            except OSError:
+                released.append(False)
+    print(f"tried {tried}, chosen {chosen}; the one before, during each check: {held}; "
+          f"rejected ones free to bind afterwards: {released}; dropped unclosed: {unclosed}")
+    assert len(set(tried)) == 4 and chosen == tried[3]
+    assert held == ["held", "held", "held"]
+    assert all(released) and unclosed == []
+
+
 def test_taken_finds_a_listener_on_an_own_address():
     addresses = [
         a for a in proxy.interfaces() if not a.is_loopback and not a.is_link_local and a.version == 4

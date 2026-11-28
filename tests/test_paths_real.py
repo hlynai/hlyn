@@ -402,7 +402,14 @@ def test_a_grant_swapped_back_and_forth_during_sealing_never_reaches_the_other_t
         def read():
             return open({str(target / "key")!r}).read()
         seen = collections.Counter()
-        for _ in range(300):
+        # Until the race was seen both ways (a seal landed, and one refused),
+        # 300 tries at least, 1,500 at most: on GitHub's runner the swap once
+        # won all 300 (2026-11-28).
+        def both():
+            return seen["read fine"] and any(key.startswith("refused at the seal") for key in seen)
+        tries = 0
+        while tries < 300 or (tries < 1500 and not both()):
+            tries += 1
             try:
                 seen["read " + hlyn.run(read, plan)] += 1
             except PermissionError:
@@ -412,6 +419,7 @@ def test_a_grant_swapped_back_and_forth_during_sealing_never_reaches_the_other_t
             except hlyn.Error as error:
                 seen["refused at the seal: " + str(error).split(":")[0][:40]] += 1
         os.kill(pid, signal.SIGKILL)
+        seen["tries"] = tries
         print(dict(seen))
         """)
     print(done.stdout, done.stderr[-500:])

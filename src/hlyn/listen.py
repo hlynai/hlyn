@@ -34,6 +34,18 @@ def bind(port: int = 0, busy: Callable[[int], bool] | None = None) -> list[socke
     not an error.
     """
     check = taken if busy is None else busy
+    # A port judged taken stays bound until one is chosen: closed at once, the
+    # kernel could hand it straight back (seen on GitHub's runner: the same
+    # port twice in a row), and a try would be spent on it again.
+    rejected: list[socket.socket] = []
+    try:
+        return _bind(port, check, rejected)
+    finally:
+        for sock in rejected:
+            sock.close()
+
+
+def _bind(port: int, check: Callable[[int], bool], rejected: list[socket.socket]) -> list[socket.socket]:
     for _ in range(20):
         first = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -57,13 +69,12 @@ def bind(port: int = 0, busy: Callable[[int], bool] | None = None) -> list[socke
             except OSError as exc:
                 second.close()
                 if exc.errno not in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
-                    first.close()
+                    rejected.append(first)
                     if port:
                         raise
                     continue
         if check(chosen):
-            for sock in bound:
-                sock.close()
+            rejected.extend(bound)
             if port:
                 raise OSError(errno.EADDRINUSE, f"port {port} is in use on another local address")
             continue
