@@ -91,13 +91,14 @@ jobs:
           echo "liveness control: the broken module failed its tests, as it must"
       - name: mutation
         env:
-          # A stale .pyc would hide a mutant (Python reuses one whose source has
-          # the same whole-second mtime and size): none is written, and every
-          # mutant's run starts by removing what tests in other processes wrote.
+          # mutmut 2.5.1 counts only exit 1 as killed: pytest's 2 (a mutant that
+          # breaks collection, a syntax error among them) read as survived, so
+          # every failure is made 1. And no stale .pyc: Python reuses one whose
+          # source has the same whole-second mtime and size.
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           mutmut run --paths-to-mutate src/hlyn/${{ matrix.module }}.py --tests-dir tests \
-            --runner "sh -c 'find src tests -name __pycache__ -prune -exec rm -rf {} +; python -m pytest -x -p no:cacheprovider ${{ matrix.tests }}'" \
+            --runner "sh -c 'find src tests -name __pycache__ -prune -exec rm -rf {} +; python -m pytest -x -p no:cacheprovider ${{ matrix.tests }} || exit 1'" \
             --simple-output 2>&1 | tee mutation.log || true
           mutmut results 2>&1 | tee results.txt || true
           for id in $(mutmut result-ids survived 2>/dev/null); do echo "=== mutant $id"; mutmut show "$id"; done > survivors.txt 2>&1 || true
@@ -115,6 +116,7 @@ jobs:
             timeouts.txt
 
   order:
+    if: ${{ !startsWith(github.ref_name, 'ci/heavy-mut') }}  # a ci/heavy-mut-* branch reruns mutation alone
     strategy:
       fail-fast: false
       matrix:
