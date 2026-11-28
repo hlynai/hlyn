@@ -158,6 +158,7 @@ def test_an_ownerless_folder_is_swept_once_exactly_a_day_old(monkeypatch, tmp_pa
 
 # --- make: where the canary goes ------------------------------------------------
 
+@MAC  # it records who made it, through libproc
 def test_the_canary_is_the_user_s_alone_in_the_first_place_it_can_be(monkeypatch, tmp_path):
     """A place a grant covers, then one that can't be made, then one that
     can: made there, the folder 0700, each file 0600; the places passed over
