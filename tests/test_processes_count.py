@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import resource
 
+import pytest
+
 from hlyn import processes
 
 
@@ -61,3 +63,33 @@ def test_a_run_never_counted_has_no_peak():
     got = count.check(lambda: "can't tell the run's processes: a test")
     print({"got": got, "peak": count.peak, "why": count.why})
     assert got is None and count.peak == 0 and count.why == "can't tell the run's processes: a test"
+
+
+class Libproc:
+    """libproc's proc_listpids as the test says: the sizing call's answer,
+    then the listing's (bytes), the listing filled with that many pids."""
+
+    def __init__(self, sizing: int, listing: int) -> None:
+        self.sizing, self.listing = sizing, listing
+
+    def proc_listpids(self, kind, uid, buffer, size):
+        if buffer is None:
+            return self.sizing
+        for i in range(max(self.listing, 0) // 4):
+            buffer[i] = 100 + i
+        return self.listing
+
+
+@pytest.mark.parametrize(("sizing", "listing", "want"), [
+    (4, 4, 1), (12, 12, 3), (0, 8, None), (-1, 8, None), (8, 0, None), (8, -1, None)],
+    ids=["one", "three", "sizing-says-none", "sizing-fails", "listing-says-none", "listing-fails"])
+def test_the_users_processes_are_counted_or_said_unknown(monkeypatch, sizing, listing, want):
+    """Each pid the listing returns counts once; a call that answers nothing
+    or fails is "can't tell" (None), never 0 processes: the macOS backstop is
+    the user's count plus N, and a 0 would set it below what already runs."""
+    import ctypes
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda path, use_errno=False: Libproc(sizing, listing))
+    got = processes.mine()
+    print(f"sizing {sizing} bytes, listing {listing} bytes: {got}")
+    assert got == want

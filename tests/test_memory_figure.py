@@ -7,6 +7,8 @@ the cap; past it, the dearer, truer one.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from hlyn import memory
@@ -160,3 +162,31 @@ def test_a_processs_share_is_its_pss_line(monkeypatch, tmp_path, rollup, want):
     got = memory._pss(11)
     print(f"{rollup!r}: {got}")
     assert got == want
+
+
+@pytest.mark.parametrize(("text", "want"), [("10 20 30\n", 20), (None, 0), ("10\n", 0), ("10 x 30\n", 0)],
+                         ids=["read", "gone", "short", "not-a-number"])
+def test_a_proc_field_is_its_number_or_0(tmp_path, text, want):
+    """statm's fields for a process gone meanwhile, cut short or garbled:
+    0, never an error and never another field."""
+    path = tmp_path / "statm"
+    if text is not None:
+        path.write_text(text, encoding="ascii")
+    got = memory._field(str(path), 1)
+    print(f"{text!r}: {got}")
+    assert got == want
+
+
+def test_a_process_gone_has_no_footprint():
+    """macOS: proc_pid_rusage fails for a reaped pid: 0, not a figure."""
+    import subprocess
+    import sys
+
+    if sys.platform != "darwin":
+        pytest.skip("phys_footprint is macOS's")
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait(timeout=10)
+    alive = memory._footprint(os.getpid())
+    got = memory._footprint(gone.pid)
+    print(f"this process {alive} bytes; pid {gone.pid}, reaped: {got}")
+    assert alive > 1 << 20 and got == 0
