@@ -380,3 +380,23 @@ def test_the_written_row_counts_what_this_process_and_its_helpers_lost(monkeypat
     usage.Run().write(refusals=4, unlogged=3)
     print(rows)
     assert rows[0][0] == "usage" and (rows[0][1]["refusals"], rows[0][1]["unwritten"]) == (4, 5)
+
+
+@pytest.mark.parametrize(("platform", "peak"), [("darwin", 50_000_000), ("linux", 50_000_000 * 1024)])
+def test_the_row_written_out_whole_on_each_platform(monkeypatch, platform, peak):
+    """The whole row as a person reads it: its version, wall to the
+    millisecond, and ru_maxrss in each platform's own unit (bytes on macOS,
+    KiB on Linux), each figure with its method."""
+    monkeypatch.setattr(usage.sys, "platform", platform)
+    clock = iter([100.0, 101.23456])
+    monkeypatch.setattr(usage.time, "monotonic", lambda: next(clock))
+    run = usage.Run()
+    run.ended(0, _rusage(1.25, 0.5, 50_000_000))
+    row = run.row(3, 0)
+    print(f"{platform}: {row}")
+    method = "the command and the programs it waited for, hlyn's start and gate included"
+    assert row == {"v": usage.VERSION, "status": "exited", "exit": 0, "signal": None, "wall": 1.235,
+                   "cpu": {"value": 1.75, "method": method},
+                   "memory_peak": {"value": peak, "method": "the largest single process of them"},
+                   "refusals": 3, "unwritten": 0}
+    assert usage.VERSION == 1
