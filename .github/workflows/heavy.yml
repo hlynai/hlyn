@@ -8,9 +8,11 @@
 # swaps functions inside the test process, which those tests never see). Each
 # job first runs its tests unmutated and keeps that log: a mutant "survives"
 # only against tests that ran, so the log shows which were skipped on this
-# runner (no user namespaces here: namespace-only tests skip, and their
-# modules' survivors are read with that in mind). Results and every
-# survivor's diff are uploaded.
+# runner (no user namespaces here). A module is scored only where that log
+# shows its deciding tests ran, not skipped. nproc and tmpfs are left out:
+# every test that decides them needs a namespace, so here every mutant
+# would "survive"; they run on tools/sdtest.sh and tools/linuxtest.sh.
+# Results and every survivor's diff are uploaded.
 #
 # Order: pytest-randomly, 31 seeds, the whole suite each; 31 random orders
 # give 95% confidence a test isn't order-dependent (Gruber et al. 2021).
@@ -38,8 +40,6 @@ jobs:
           - {module: memory, os: ubuntu-24.04, tests: "tests/test_memory.py tests/test_memory_watched.py tests/test_memory_lock.py"}
           - {module: cpu, os: ubuntu-24.04, tests: "tests/test_cpu.py"}
           - {module: disk, os: ubuntu-24.04, tests: "tests/test_disk_floor.py"}
-          - {module: tmpfs, os: ubuntu-24.04, tests: "tests/test_scratch.py"}
-          - {module: nproc, os: ubuntu-24.04, tests: "tests/test_nproc.py tests/test_limits_escape.py"}
           - {module: cgroup, os: ubuntu-24.04, tests: "tests/test_cgroup.py tests/test_processes.py tests/test_memory.py tests/test_cgroup_sweep.py tests/test_cpu.py"}
           - {module: usage, os: ubuntu-24.04, tests: "tests/test_usage.py"}
           - {module: tree, os: ubuntu-24.04, tests: "tests/test_tree.py tests/test_stops.py tests/test_leftovers.py"}
