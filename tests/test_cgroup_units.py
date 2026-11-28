@@ -357,7 +357,7 @@ def test_sweep_ends_each_leftover_run_and_counts_them(monkeypatch, tmp_path):
     ended and removed, and said once in all. Left alone: a kept scope, one
     still starting (a process in the scope's own group), one whose hlyn is
     still there, one too deep to be a run's, and a scope not hlyn's."""
-    Clock(monkeypatch)
+    clock = Clock(monkeypatch)
     base = str(tmp_path)
     done = [leftover(base, "app.slice", "hlyn-11-0000000a.scope", run="101 102\n"),
             leftover(base, "app.slice", "hlyn-12-0000000b.scope", run="103\n"),
@@ -368,7 +368,12 @@ def test_sweep_ends_each_leftover_run_and_counts_them(monkeypatch, tmp_path):
              leftover(base, "a/b/c", "hlyn-17-00000010.scope", run="107\n"),
              leftover(base, "app.slice", "other-18.scope", run="108\n")]
     removed = []
-    monkeypatch.setattr(cgroup.os, "rmdir", removed.append)
+
+    def rmdir(path):  # costs time, as the real one does: a loop that never stops ends at its deadline
+        removed.append(path)
+        clock.now += 0.001
+
+    monkeypatch.setattr(cgroup.os, "rmdir", rmdir)
     got = cgroup.sweep(base)
     killed = sorted(f for f in done + alone if os.path.exists(os.path.join(f, "run", "cgroup.kill")))
     print(got, killed, removed)
@@ -377,10 +382,16 @@ def test_sweep_ends_each_leftover_run_and_counts_them(monkeypatch, tmp_path):
 
 
 def test_sweep_says_one_run_and_one_program_in_the_singular(monkeypatch, tmp_path):
-    Clock(monkeypatch)
+    clock = Clock(monkeypatch)
     leftover(str(tmp_path), "app.slice", "hlyn-11-0000000a.scope", run="101\n")
-    monkeypatch.setattr(cgroup.os, "rmdir", lambda path: None)
-    assert cgroup.sweep(str(tmp_path)) == ONE
+    removed = []
+
+    def rmdir(path):  # costs time, as above
+        removed.append(path)
+        clock.now += 0.001
+
+    monkeypatch.setattr(cgroup.os, "rmdir", rmdir)
+    assert cgroup.sweep(str(tmp_path)) == ONE and len(removed) == 1
 
 
 def test_sweep_with_nothing_left_says_nothing(tmp_path):

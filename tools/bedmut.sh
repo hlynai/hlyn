@@ -28,9 +28,34 @@ if python3 -m pytest -x -q -p no:cacheprovider $T > liveness.log 2>&1; then
 fi
 cp module.bak "src/hlyn/$M.py"
 echo "liveness control: the broken module failed its tests, as it must"
-PYTHON=python3 mutmut run --paths-to-mutate "src/hlyn/$M.py" --tests-dir tests \
-    --runner "sh tools/mutant.sh $M $T" --simple-output > mutation.log 2>&1
+# Each mutant's entry streamed out as it is written: a mutant that ends the
+# bed itself (a cgroup mutant ended GitHub's runner twice, 2026-11-28) leaves
+# the entries up to it in the caller's log, the last one named.
+: > mutants.log
+: > mutants.begun
+tail -n +1 -f mutants.log | sed -u 's/^/[mutant] /' &
+streaming=$!
+tail -n +1 -f mutants.begun | sed -u 's/^/[begun] /' &
+begun=$!
+if [ -n "${MUTANTS:-}" ]; then  # only these ids (each run alone), e.g. to find one that ends the bed
+    # mutmut knows ids only from its cache: a first pass makes it, its runner
+    # passing the module as it is and failing any change, so no test runs.
+    mutmut run --paths-to-mutate "src/hlyn/$M.py" --tests-dir tests \
+        --runner "cmp -s module.bak src/hlyn/$M.py" --simple-output > enumerate.log 2>&1
+    tail -c 300 enumerate.log | tr '\r' '\n' | tail -n 2
+    # That pass marked every mutant killed; untested again, so each id runs.
+    python3 -c "import sqlite3; db = sqlite3.connect('.mutmut-cache'); db.execute(\"update Mutant set status = 'untested'\"); db.commit()"
+    for id in $MUTANTS; do
+        PYTHON=python3 mutmut run "$id" --paths-to-mutate "src/hlyn/$M.py" --tests-dir tests \
+            --runner "sh tools/mutant.sh $M $T" --simple-output >> mutation.log 2>&1
+    done
+else
+    PYTHON=python3 mutmut run --paths-to-mutate "src/hlyn/$M.py" --tests-dir tests \
+        --runner "sh tools/mutant.sh $M $T" --simple-output > mutation.log 2>&1
+fi
+kill "$streaming" "$begun"
 echo "== mutation: $(tail -c 200 mutation.log | tr '\r' '\n' | grep KILLED | tail -n 1)"
+grep -vE "^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]" mutation.log | tail -n 20
 echo "== kill check"
 python3 tools/mutant_log.py mutants.log
 echo "check exit $?"
