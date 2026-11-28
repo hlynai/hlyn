@@ -173,7 +173,9 @@ def test_refusals_are_counted(work):
                              "    except OSError:\n        pass")
     outside = [row for row in got if row["kind"] == "deny" and "/outside/" in row["target"]]
     print(len(outside), "refused writes in the log")
-    assert len(outside) == 7
+    # Linux lists every refusal; macOS those its log reported (README: it
+    # drops some of a burst), and the usage row counts exactly those.
+    assert len(outside) == 7 if sys.platform == "linux" else 1 <= len(outside) <= 7
     # Linux also refuses Python listing the folder it starts in.
     assert last["refusals"] == sum(row["kind"] == "deny" for row in got) and last["unwritten"] == 0
 
