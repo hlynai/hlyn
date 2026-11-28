@@ -63,7 +63,12 @@ CORE_BY = "kernel (RLIMIT_CORE)" + (
 @seals
 @NETS
 def test_limits_come_first_and_usage_last_before_the_final_seal(work, net):
-    code, got, _ = run(work, "open('../outside/x', 'w')", "--seal-every", "end", *net)
+    # Five refusals, not one: macOS drops a lone refusal's report now and then
+    # (README; once on GitHub's runner, 2026-11-28), and these rows' order is
+    # the point here, not that one report.
+    tries = ("\nfor n in range(5):\n    try:\n        open(f'../outside/{n}', 'w')\n"
+             "    except OSError:\n        pass\n")
+    code, got, _ = run(work, tries + "raise SystemExit(1)", "--seal-every", "end", *net)
     kinds = [row["kind"] for row in got]
     print(kinds)
     assert code == 1
