@@ -682,7 +682,12 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
             used = full.cpu() if group is not None else full.cpu_used
             if used is not None:
                 how = full.cpu.how if group is not None else f"{full.cpu.how}, the last count while it ran"
+                if full.cpu.why:  # counts that couldn't be made, said (as --processes does, HL-17.55)
+                    how += f"; at times not counted: {full.cpu.why}"
                 spent.run_cpu = {"value": round(used, 3), "method": how}
+            elif full.cpu.why:  # never counted: said, not left to the command's own figure
+                spent.run_cpu = {"value": None,
+                                 "method": f"{full.cpu.how}: not counted while it ran: {full.cpu.why}"}
         if full is not None and full.memory is not None and spent is not None:  # --memory watched: its peak
             spent.memory = {"value": full.memory.peak,
                             "method": "watched by hlyn: the most read; under the cap the run's "

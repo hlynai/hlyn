@@ -137,3 +137,34 @@ def test_a_process_s_reaped_children_s_time_is_read():
         proc.stdin.close()
         proc.wait(timeout=10)
         proc.stdout.close()
+
+
+# `hlyn run --cpu 60s` in a process of its own with one piece of hlyn made to
+# fail (PATCH); prints the record's cpu count.
+UNCOUNTED = textwrap.dedent("""
+    import json, sys
+    from hlyn import canary, cli
+    PATCH
+    log = sys.argv[1]
+    cli.main(["run", "--log", log, "--no-report", "--cpu", "60s", "--", "/bin/sleep", "1.5"])
+    rows = [json.loads(line) for line in open(log)]
+    print(json.dumps(next(r for r in rows if r["kind"] == "usage").get("cpu")))
+""")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the canary's scan is macOS's")
+@pytest.mark.parametrize(("patch", "end"), [
+    ('canary.Canary.members = lambda self, *a, **k: "can\'t tell the run\'s processes: a test"',
+     "not counted while it ran: can't tell the run's processes: a test"),
+    ("pass", "the last count while it ran")], ids=["untold", "told"])
+def test_a_count_that_couldnt_be_made_is_said_in_the_record(tmp_path, patch, end):
+    """A scan that couldn't tell the run's processes left the last count
+    standing and said nothing (once on GitHub's macOS runner: 0.011 s for a
+    run that used 4.05 s, 2026-11-28). "told" is the twin."""
+    script = UNCOUNTED.replace("PATCH", patch)
+    done = subprocess.run([sys.executable, "-c", script, str(tmp_path / "r.jsonl")],
+                          capture_output=True, text=True, timeout=60, check=False, env=env(False))
+    print(f"{patch!r}: printed {done.stdout!r}; said {done.stderr[-300:]!r}")
+    used = json.loads(done.stdout.splitlines()[-1])
+    assert used["method"].endswith(end)
+    assert (used["value"] is None) == (patch != "pass")  # never counted: no figure passed off as the count

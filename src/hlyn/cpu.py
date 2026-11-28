@@ -76,6 +76,7 @@ class Use:
         self.scan = scan
         self.group = group
         self.how = ""  # how the last count was had, for the record: set by each read
+        self.why = ""  # why a count couldn't be made, the last time it couldn't (said in the record)
 
     def __call__(self) -> float | None:
         if self.group is not None:
@@ -87,7 +88,8 @@ class Use:
             return None
         self.how = "added up by hlyn: the run's processes and what they and hlyn reaped"
         found = self.scan()
-        if isinstance(found, str):
+        if isinstance(found, str):  # can't tell the run's processes now: said, not passed over
+            self.why = found
             return None
         reaped = resource.getrusage(resource.RUSAGE_CHILDREN)
         return sum(_process(pid) for pid, _ in found) + reaped.ru_utime + reaped.ru_stime
