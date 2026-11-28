@@ -22,14 +22,14 @@ import sys
 import textwrap
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, cgroup_ok, enforces, nproc_ok
 
 from hlyn import nproc
 
 pytestmark = [pytest.mark.skipif(sys.platform != "linux", reason="Linux's"),
               pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")]
 counted = pytest.mark.skipif(
-    sys.platform != "linux" or os.geteuid() == 0 or nproc.possible() is not None,
+    sys.platform != "linux" or os.geteuid() == 0 or not nproc_ok(),
     reason="no user namespace of an ordinary user's own here (tools/sdtest.sh has one)")
 
 
@@ -201,7 +201,7 @@ def test_root_without_a_cgroup_is_refused():
         pytest.skip("hlyn runs as an ordinary user here: the tests above are this one's twin")
     from hlyn import cgroup
 
-    if cgroup.manager() is None:
+    if cgroup_ok():
         pytest.skip("a cgroup tier is here")
     assert nproc.possible() == "hlyn runs as root, which the kernel holds to no process count"
     argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--processes", "10", "--",

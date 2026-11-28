@@ -25,7 +25,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, namespaces_ok
 from test_claude import CLAUDE, place, session, show  # noqa: F401 - `place` is a fixture
 
 pytestmark = [
@@ -100,9 +100,8 @@ def _look(done_model):
 
 
 def needs_namespaces():
-    from hlyn import procns
 
-    if not procns.possible():
+    if not namespaces_ok():
         pytest.skip("pid and user namespaces can't be made here (Docker's default profile, or a policy "
                     "against them): the command keeps its own /proc/PID only")
 

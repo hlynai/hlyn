@@ -21,12 +21,12 @@ import textwrap
 import time
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, cgroup_ok, enforces, namespaces_ok
 
 from hlyn import cgroup, cli, limits
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
-tier = pytest.mark.skipif(sys.platform != "linux" or cgroup.manager() is not None,
+tier = pytest.mark.skipif(sys.platform != "linux" or not cgroup_ok(),
                           reason="no cgroup tier here (tools/sdtest.sh has one)")
 
 
@@ -263,9 +263,8 @@ def test_the_command_joins_run_from_inside_its_own_namespaces():
     """`hlyn claude` and `hlyn opencode` start the command in pid and user
     namespaces of its own (procns) before it joins `run/`: the write works
     from there too, and procns's pid 1 stays out (it is forked before)."""
-    from hlyn import procns
 
-    if not procns.possible():
+    if not namespaces_ok():
         pytest.skip("no namespaces of the command's own here")
     code = textwrap.dedent(f"""
         import os, sys

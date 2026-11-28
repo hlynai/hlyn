@@ -18,12 +18,12 @@ import sys
 import textwrap
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, cgroup_ok, enforces
 
-from hlyn import cgroup, cli, limits
+from hlyn import cli, limits
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
-tier = pytest.mark.skipif(sys.platform != "linux" or cgroup.manager() is not None,
+tier = pytest.mark.skipif(sys.platform != "linux" or not cgroup_ok(),
                           reason="no cgroup tier here (tools/sdtest.sh has one)")
 
 # Leaves a sleeper in a session of its own (what --keep-running would keep),

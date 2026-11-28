@@ -11,6 +11,7 @@ import os
 import sys
 
 import pytest
+from conftest import namespaces_ok
 
 from hlyn import opencode
 
@@ -333,7 +334,7 @@ def test_the_settings_lookup_sees_only_its_own_processes(home, monkeypatch, real
 
     assert str(os.getpid()) in pids(free["procs"]), "the stand-in can't list /proc even unconfined"
     assert said is not None and said["self"].startswith("Name:"), "no /proc/self: Bun would abort"
-    if procns.possible():
+    if namespaces_ok():
         # A fresh namespace numbers from 1: the stand-in, its shell's pipeline and pid 1 (hlyn's).
         inside = pids(said["procs"])
         assert inside and set(inside) <= {str(n) for n in range(1, 20)} and str(os.getpid()) not in inside

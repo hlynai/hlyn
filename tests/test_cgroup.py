@@ -16,12 +16,12 @@ import subprocess
 import sys
 
 import pytest
-from conftest import SRC
+from conftest import SRC, cgroup_ok
 
 from hlyn import cgroup
 
 linux = pytest.mark.skipif(sys.platform != "linux", reason="cgroups are Linux's")
-managed = pytest.mark.skipif(cgroup.manager() is not None,
+managed = pytest.mark.skipif(not cgroup_ok(),
                              reason=f"no user manager here ({cgroup.manager()}); tools/sdtest.sh has one")
 
 
@@ -138,7 +138,7 @@ def test_here_refuses_what_is_not_a_delegated_scope(tmp_path):
 def test_probe_says_why_not_where_there_is_no_user_manager():
     """The fallback in a row: here (the suite's own Linux bed has no systemd),
     `hlyn probe` says no and why."""
-    if cgroup.manager() is None:
+    if cgroup_ok():
         pytest.skip("a user manager runs here: the other tests are this one's twin")
     done = subprocess.run([sys.executable, "-m", "hlyn.cli", "probe", "--quick"], capture_output=True,
                           text=True, timeout=60, check=False, env={**os.environ, "PYTHONPATH": SRC})

@@ -66,10 +66,52 @@ def enforces() -> bool:
     below it did not.
     """
     if sys.platform not in ("linux", "darwin"):
-        return False
+        return feature("seal", "not Linux or macOS")
     from hlyn.jail import back
 
-    return bool(back().probe().get("enforce"))
+    return feature("seal", None if back().probe().get("enforce") else "hlyn probe says it can't seal")
+
+
+# What this test bed has, as it says (HLYN_BED_HAS, comma-separated: seal,
+# cgroup, nproc, namespaces). Where a bed says it has a feature, hlyn finding
+# it missing fails the run instead of skipping its tests: a change that broke
+# hlyn's own finding of it would otherwise pass as tests skipped (HL-17.52:
+# nproc's mutants that broke `nproc.possible()` "survived" by skipping every
+# test of the namespace count). Unset (a developer's machine), tests skip.
+BED = frozenset(word for word in os.environ.get("HLYN_BED_HAS", "").split(",") if word)
+FEATURES = frozenset({"seal", "cgroup", "nproc", "namespaces"})
+if not BED <= FEATURES:
+    raise RuntimeError(f"HLYN_BED_HAS names {sorted(BED - FEATURES)}: the features are {sorted(FEATURES)}")
+
+
+def feature(name: str, why: str | None) -> bool:
+    """Whether a feature the tests need is here (`why` None), else why not.
+    On a bed that says it has `name`, its absence fails the run."""
+    if why is not None and name in BED:
+        pytest.fail(f"this test bed has {name} (HLYN_BED_HAS), and hlyn finds it missing: {why}",
+                    pytrace=False)
+    return why is None
+
+
+def cgroup_ok() -> bool:
+    """The run's own cgroup can be had here (the user's systemd)."""
+    from hlyn import cgroup
+
+    return feature("cgroup", cgroup.manager())
+
+
+def nproc_ok() -> bool:
+    """--processes can be counted in a user namespace of the run's own here."""
+    from hlyn import nproc
+
+    return feature("nproc", nproc.possible())
+
+
+def namespaces_ok() -> bool:
+    """The run can have pid, user and mount namespaces of its own here."""
+    from hlyn import procns
+
+    return feature("namespaces", None if procns.possible() else "procns.possible() says no")
 
 
 def jail(

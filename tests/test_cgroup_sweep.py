@@ -18,13 +18,13 @@ import sys
 import time
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, cgroup_ok, enforces
 
 from hlyn import cgroup
 
 pytestmark = [pytest.mark.skipif(sys.platform != "linux", reason="Linux's"),
               pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)"),
-              pytest.mark.skipif(sys.platform == "linux" and cgroup.manager() is not None,
+              pytest.mark.skipif(sys.platform == "linux" and not cgroup_ok(),
                                  reason="no user manager here; tools/sdtest.sh has one")]
 
 ENV = {**os.environ, "PYTHONPATH": SRC}

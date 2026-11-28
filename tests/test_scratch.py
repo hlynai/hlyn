@@ -16,14 +16,14 @@ import sys
 import textwrap
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, namespaces_ok
 
 from hlyn import cli, limits, procns, tmpfs
 from hlyn.error import Invalid
 from hlyn.report import BLOCKED_ENV
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
-mounted = pytest.mark.skipif(sys.platform != "linux" or not procns.possible(),
+mounted = pytest.mark.skipif(sys.platform != "linux" or not namespaces_ok(),
                              reason="no mount namespace of the run's own here (tools/linuxtest.sh has one)")
 
 FILL = textwrap.dedent(f"""

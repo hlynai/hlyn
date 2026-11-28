@@ -18,12 +18,10 @@ import sys
 import textwrap
 
 import pytest
-from conftest import SRC, enforces
-
-from hlyn import cgroup
+from conftest import SRC, cgroup_ok, enforces
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
-tier = pytest.mark.skipif(sys.platform != "linux" or cgroup.manager() is not None,
+tier = pytest.mark.skipif(sys.platform != "linux" or not cgroup_ok(),
                           reason="no cgroup tier here (tools/sdtest.sh has one)")
 
 BURN = textwrap.dedent("""

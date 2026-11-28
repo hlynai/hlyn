@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the mutants.log tools/mutant.sh writes: every kill must name the test
-that failed, and every run must have ended as pytest ends (0, 1 or 2).
+that failed, every survivor must have run its tests to pytest's summary, and
+every run must have ended as pytest ends (0, 1 or 2).
 
     python tools/mutant_log.py mutants.log
 
@@ -12,6 +13,7 @@ Mac).
 
 from __future__ import annotations
 
+import re
 import sys
 from collections import Counter
 
@@ -30,7 +32,12 @@ def unproven(code: int, rest: str) -> str | None:
     if code not in (0, 1, 2):
         return f"exit {code} is not how pytest ends"
     if code == 0:
-        return None
+        # A survivor ran every test: pytest's summary says so. Without it the
+        # run was cut short (a mutant calling os._exit(0) in the test process:
+        # nproc, 2026-11-28) and survived nothing.
+        ran = re.search(r"=+ [0-9]+ passed[^=]* in [0-9.]+s", rest)
+        return None if ran and not re.search(r"[0-9]+ (failed|error)", ran.group(0)) else \
+            "exit 0 without pytest's summary of tests passed: the run ended early"
     named = [line for line in rest.splitlines() if line.startswith(("FAILED ", "ERROR "))]
     return None if named else "counted killed, but no test is named as failing"
 

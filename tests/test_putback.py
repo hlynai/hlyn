@@ -14,7 +14,7 @@ import os
 import sys
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, namespaces_ok
 from ptystate import run as on_a_terminal
 from smalldisk import disk
 from test_record_full import DEAF, FILES, OWN, ROOM, STOPPED, THEN
@@ -62,11 +62,8 @@ def stopped(tmp_path, code, typed=(), way="plain"):
 def test_a_stopped_tui_leaves_the_terminal_as_it_was(tmp_path, way):
     """The terminal answers that the alternate screen is on: hlyn leaves it,
     and the settings, cursor and paste mode are as before the run."""
-    if way == "namespace":
-        from hlyn import procns
-
-        if not procns.possible():
-            pytest.skip("pid and user namespaces can't be made here")
+    if way == "namespace" and not namespaces_ok():
+        pytest.skip("pid and user namespaces can't be made here")
     seen = stopped(tmp_path, DEAF + TUI + FILES + THEN, typed=[(ASKED, ON)], way=way)
     assert seen.exit == STOPPED
     assert not seen.raw and seen.echo and seen.changed == []

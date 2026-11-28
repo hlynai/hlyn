@@ -17,7 +17,7 @@ import textwrap
 import time
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, namespaces_ok
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 
@@ -86,9 +86,8 @@ def run(tmp_path, how: str, *flags: str, own: bool = False) -> tuple[subprocess.
 def namespaced():
     if sys.platform != "linux":
         pytest.skip("the agent's own process view is Linux's")
-    from hlyn import procns
 
-    if not procns.possible():
+    if not namespaces_ok():
         pytest.skip("pid and user namespaces can't be made here")
 
 

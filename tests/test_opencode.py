@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import SRC, enforces, skip_if_too_old
+from conftest import SRC, enforces, namespaces_ok, skip_if_too_old
 from opencodemodel import Model, config
 
 OPENCODE = shutil.which("opencode")
@@ -228,7 +228,7 @@ def test_on_linux_opencode_sees_only_its_own_processes(place):
     listing = model.results()[0]
     print("namespaces here:", procns.possible())
     assert "cpuinfo" not in listing and "buddyinfo" not in listing, "the whole /proc is visible"
-    if procns.possible():
+    if namespaces_ok():
         assert "Name:" in listing, "the command couldn't read its own /proc/self"
     else:
         assert "cannot open directory '/proc'" in listing and "Name:" not in listing

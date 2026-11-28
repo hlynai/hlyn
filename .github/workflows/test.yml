@@ -38,6 +38,8 @@ jobs:
   suite:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      HLYN_BED_HAS: seal,cgroup  # what this runner has: missing, the run fails (tests/conftest.py)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,6 +89,8 @@ jobs:
     # Seatbelt is on every Mac, so the sealed tests enforce here as on Linux.
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      HLYN_BED_HAS: seal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

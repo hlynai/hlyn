@@ -21,7 +21,7 @@ import textwrap
 import time
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, namespaces_ok
 
 from hlyn import tree
 
@@ -282,9 +282,8 @@ os.kill(c, 9)
 @LINUX
 @pytest.mark.parametrize("way", ["children", "ppid"])
 def test_hlyns_namespace_processes_are_not_members_but_the_command_is(way):
-    from hlyn import procns
 
-    if not procns.possible():
+    if not namespaces_ok():
         pytest.skip("pid and user namespaces can't be made here")
     done = subprocess.run([sys.executable, "-c", NAMESPACED, way], env={**os.environ, "PYTHONPATH": SRC},
                           capture_output=True, text=True, timeout=60, check=False)

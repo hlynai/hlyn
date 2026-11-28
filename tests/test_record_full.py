@@ -22,7 +22,7 @@ import time
 
 import pytest
 import smalldisk
-from conftest import SRC, enforces
+from conftest import SRC, enforces, namespaces_ok
 from smalldisk import disk
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
@@ -667,11 +667,8 @@ def test_a_process_whose_first_thread_has_exited_is_ended(tmp_path, way):
     namespace when its pid 1 exits, so the stop is not what is tested there
     (removing its check for live threads fails `plain` alone, FINDINGS)."""
     name = f"hl-left-{os.getpid() % 100000}"
-    if way == "namespace":
-        from hlyn import procns
-
-        if not procns.possible():
-            pytest.skip("pid and user namespaces can't be made here")
+    if way == "namespace" and not namespaces_ok():
+        pytest.skip("pid and user namespaces can't be made here")
     with disk(str(tmp_path)) as small:
         log = small.record(ROOM)
         command = LEADERLESS + FILES + THEN
@@ -706,11 +703,9 @@ OWN = ("import sys\nfrom hlyn import cli\nfrom hlyn.policy import Policy\n"
 def test_a_stop_hlyn_makes_is_not_a_stop_the_shell_sees(tmp_path, way):
     from ptystate import run as on_a_terminal
 
-    if way == "namespace":
-        from hlyn import procns
+    if way == "namespace" and not namespaces_ok():
 
-        if not procns.possible():
-            pytest.skip("pid and user namespaces can't be made here")
+        pytest.skip("pid and user namespaces can't be made here")
     with disk(str(tmp_path)) as small:
         log = small.record(ROOM)
         code = DEAF + FILES + THEN

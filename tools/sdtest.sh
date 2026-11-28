@@ -30,10 +30,18 @@ box=$(docker run -d --label hlyn-sdtest --pids-limit 4096 --privileged --cgroupn
       hlyn-sdtest)
 trap 'docker rm -f "$box" >/dev/null' EXIT INT TERM
 
+# Each root exec first leaves the container's root cgroup (OUT): a process
+# there keeps systemd from turning controllers on below it (cgroup v2: a
+# namespace's root is not exempt from "no internal processes"), and an exec
+# waiting for systemd's boot sat there just as systemd did it, so now and then
+# the user manager got no memory or pids (found 2026-11-28: with an exec held
+# there through boot, 6 of 6 got none; moved out, 3 of 3 got them at once).
+OUT='mkdir -p /sys/fs/cgroup/bed-exec && echo $$ > /sys/fs/cgroup/bed-exec/cgroup.procs'
 # systemd up (degraded is fine: some units can't start in a container).
-docker exec "$box" sh -c 'systemctl is-system-running --wait >/dev/null 2>&1 || true'
+docker exec "$box" sh -c "$OUT; systemctl is-system-running --wait >/dev/null 2>&1 || true"
 docker exec "$box" sh -c "
 set -e
+$OUT
 mkdir /w && (cd /work && tar --exclude=./.git --exclude=./OpenAPPA-main -cf - .) | tar -xf - -C /w
 cd /w && rm -rf native/target native/report/target src/hlyn/core/*.so
 (cd native && cargo build -q --release) && (cd native/report && cargo build -q --release)
@@ -48,11 +56,12 @@ runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-syste
 U=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service
 ready() { grep -q memory \$U/cgroup.controllers && grep -q pids \$U/cgroup.controllers; }
 for _ in \$(seq 100); do ready && break; sleep 0.1; done
-# Measured 2026-11-27: now and then they never came ([] for the whole run, and
-# every cgroup test failed). Once more from a fresh user manager; still none:
-# the bed refuses to run, rather than run the tests where they can't pass.
+# If they still didn't come (the cause above, or another), systemd is asked to
+# apply its tree again, from a fresh user manager; still none: the bed refuses
+# to run, rather than run the tests where they can't pass.
 if ! ready; then
-    echo \"sdtest: the user manager came without memory and pids [\$(cat \$U/cgroup.controllers)]; restarting it\" >&2
+    echo \"sdtest: the user manager came without memory and pids [\$(cat \$U/cgroup.controllers)]; reloading systemd, restarting it\" >&2
+    systemctl daemon-reload
     systemctl restart user@1000.service
     for _ in \$(seq 100); do ready && break; sleep 0.1; done
 fi
@@ -66,7 +75,10 @@ runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemd-run --user --quie
 # Not exec: the trap above must run to remove the container (an exec
 # skipped it, and every run left a container behind: 2026-11-27).
 status=0
+# What the bed has (tests/conftest.py): an ordinary user with systemd's user
+# manager, so the cgroup tier, the namespace count and namespaces.
 docker exec -u agent -w /w -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 \
+    -e HLYN_BED_HAS="${HLYN_BED_HAS-seal,cgroup,nproc,namespaces}" \
     -e XDG_RUNTIME_DIR=/run/user/1000 -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$box" sh -c "
 echo \"== kernel \$(uname -r), \$(python3 -V), \$(systemctl --version | head -1), uid \$(id -u), \
 user manager \$(systemctl --user is-system-running 2>&1), \
