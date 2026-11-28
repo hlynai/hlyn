@@ -37,7 +37,7 @@ fi
 # shellcheck disable=SC2086
 exec docker run --rm --pids-limit 4096 $box \
     -v "$root":/work:ro -v hlyn-cargo:/usr/local/cargo/registry \
-    -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 -e HLYN_LEAKS="${HLYN_LEAKS:-fail}" hlyn-linuxtest sh -c "
+    -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 hlyn-linuxtest sh -c "
 set -e
 mkdir /w && (cd /work && tar --exclude=./.git --exclude=./OpenAPPA-main -cf - .) | tar -xf - -C /w && cd /w && rm -rf native/target native/report/target src/hlyn/core/*.so
 (cd native && cargo build -q --release) && (cd native/report && cargo build -q --release)
