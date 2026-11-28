@@ -72,7 +72,7 @@ docstrings, and in the error messages:
   margin.** No limit applies by default. Where the kernel can't hold one (no
   cgroup of the run's own, and on macOS), hlyn watches it: a run growing fast
   can pass `--memory` by up to about 50 MB on an idle machine; on a busy one by
-  as much as it grows before the machine lets hlyn look (measured: 250 MB under a
+  as much as it grows before the machine lets hlyn look (measured: 309 MB under a
   test suite, 579 MB, a whole 1 GB burst, on a runner busy with other work), so
   where memory must hold, use Linux with a cgroup of the run's own (`hlyn probe`). It can fall
   4-8 MB below `--disk-floor`,

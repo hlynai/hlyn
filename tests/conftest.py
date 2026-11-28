@@ -73,13 +73,15 @@ def enforces() -> bool:
 
 
 # What this test bed has, as it says (HLYN_BED_HAS, comma-separated: seal,
-# cgroup, nproc, namespaces). Where a bed says it has a feature, hlyn finding
-# it missing fails the run instead of skipping its tests: a change that broke
-# hlyn's own finding of it would otherwise pass as tests skipped (HL-17.52:
-# nproc's mutants that broke `nproc.possible()` "survived" by skipping every
-# test of the namespace count). Unset (a developer's machine), tests skip.
+# cgroup, nproc, namespaces; and quiet: nothing else loads it, so timed
+# bounds hold, which no shared CI runner can say). Where a bed says it has a
+# feature, hlyn finding it missing fails the run instead of skipping its
+# tests: a change that broke hlyn's own finding of it would otherwise pass as
+# tests skipped (HL-17.52: nproc's mutants that broke `nproc.possible()`
+# "survived" by skipping every test of the namespace count). Unset (a
+# developer's machine), tests skip.
 BED = frozenset(word for word in os.environ.get("HLYN_BED_HAS", "").split(",") if word)
-FEATURES = frozenset({"seal", "cgroup", "nproc", "namespaces"})
+FEATURES = frozenset({"seal", "cgroup", "nproc", "namespaces", "quiet"})
 if not BED <= FEATURES:
     raise RuntimeError(f"HLYN_BED_HAS names {sorted(BED - FEATURES)}: the features are {sorted(FEATURES)}")
 

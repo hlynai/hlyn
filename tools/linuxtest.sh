@@ -20,11 +20,11 @@ docker build -q -f "$root/tools/Dockerfile.linuxtest" -t hlyn-linuxtest "$root/t
 # What the bed has (tests/conftest.py): where hlyn finds one missing, the run
 # fails instead of skipping. Root, privileged: namespaces; stock: neither.
 box="--privileged --security-opt seccomp=unconfined"
-has="seal,namespaces"
+has="seal,namespaces,quiet"
 if [ "${1:-}" = "--stock" ]; then
     shift
     box="--sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.lo.disable_ipv6=1"
-    has="seal"
+    has="seal,quiet"
 fi
 
 if [ "${1:-}" = "--sh" ]; then

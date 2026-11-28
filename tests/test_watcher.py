@@ -20,7 +20,7 @@ import threading
 import time
 
 import pytest
-from conftest import SRC, enforces
+from conftest import BED, SRC, enforces
 
 from hlyn import watcher
 
@@ -30,20 +30,38 @@ from hlyn import watcher
 # after 265 MB had grown, measured 2026-11-28).
 HOG = ("import sys, time\nsys.stdin.readline()\nkeep = []\nfor _ in range({blocks}):\n"
        "    keep.append(b'\\x01' * (8 << 20))\nprint('done', flush=True)\ntime.sleep(30)\n")
-# Past the cap when frozen, with a thread spinning beside the watcher:
-# measured at most 23 MB (macOS, 8 CPUs) and 47 MB (Linux, 4 CPUs) over 15
-# runs each at about 8 GB/s; unpaced it went to 1037 MB, and with the GIL's
-# 5 ms switch up to 391 MB.
-# On GitHub's loaded macOS runner (a shared 3-core VM) the same run went 154
-# MB past (3 reads) and later 208 MB past (2 reads: the second began about
-# 40 ms after the first; 2026-11-28): the watcher shares the GIL with the busy
-# thread and a loaded VM schedules it late. The bound is the figure SECURITY.md
-# gives for a test suite's load (250 MB; busier, it says, there is no bound:
-# 579 MB measured during a mutation sweep); it still fails a
-# watcher that isn't paced (1037 MB). The 5 ms switch interval (391 MB) is
-# now only 7 MB past it: that bug is pinned by the set-and-restore tests
-# below, not by this one.
-MARGIN = 256 << 20
+# Past the cap when frozen, with a thread spinning beside the watcher, on a
+# quiet machine: measured at most 23 MB (macOS, 8 CPUs) and 47 MB (Linux, 4
+# CPUs) over 15 runs each at about 8 GB/s; unpaced it went to 1037 MB, and
+# with the GIL's 5 ms switch up to 391 MB. Asserted only on a bed that says it
+# is quiet (HLYN_BED_HAS=quiet): on GitHub's loaded macOS runner (a shared
+# 3-core VM) a read came about 40 ms late and the same run went 154, 208 and
+# 309 MB past (2026-11-28, 2026-11-29); a loaded machine puts no fixed bound
+# on it (SECURITY.md) until the watcher stops sharing the GIL (HL-17.56). What
+# holds under any load is tested by itself: each wait is paced by the
+# headroom, the first read past the cap stops the run, and it is frozen there.
+QUIET = 64 << 20
+# Past the read that passed, frozen within 0.1 ms of it (2026-11-29): macOS
+# 0-11 MB over 20 runs (a block in flight and the allocator's own pages);
+# Linux 0-27 MB over 30 (its resident count is kept per CPU and added up in
+# batches, so it trails the pages touched). Not frozen at all: about 880 MB.
+IN_FLIGHT = 64 << 20
+quiet = pytest.mark.skipif("quiet" not in BED, reason="a timed bound: only on a bed that says it is quiet "
+                                                       "(HLYN_BED_HAS=quiet; linuxtest and sdtest do)")
+
+
+class _Asked(threading.Event):
+    """The watcher's stop event, recorded: each wait asked is kept, then
+    really waited."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[float] = []
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if timeout is not None:
+            self.asked.append(timeout)
+        return super().wait(timeout)
 
 
 class _Rusage(ctypes.Structure):
@@ -66,11 +84,21 @@ def memory_of(pid: int):
     return read
 
 
-def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher, int]:
+class Grown:
+    """What `grow` saw: the watcher, each figure it read (with when), each
+    wait it asked for, and the hog's memory when frozen (or done)."""
+
+    def __init__(self, watch: watcher.Watcher, figures: list[tuple[float, int | None]],
+                 asked: list[float], final: int, froze: list[float], later: int) -> None:
+        self.watch, self.figures, self.asked, self.final = watch, figures, asked, final
+        self.froze = froze  # when the hog was frozen, if it was
+        self.later = later  # its memory 50 ms after `final`
+
+
+def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> Grown:
     """A hog growing to `upto_mb`, watched against `cap_mb` with (`busy`) a
     thread spinning beside the watcher, as a busy launcher would: frozen the
-    moment the watcher says it passed. The watcher, and the hog's memory
-    when it was frozen (or when it finished, under the cap)."""
+    moment the watcher says it passed."""
     stop = threading.Event()
 
     def spin() -> None:
@@ -85,15 +113,29 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
                            stdin=subprocess.PIPE, text=True)
     passed = threading.Event()  # frozen past the cap, or done growing
 
+    froze: list[float] = []
+
     def over(_used: int) -> None:
         os.kill(hog.pid, signal.SIGSTOP)
+        froze.append(time.monotonic())
         passed.set()
 
     def finished() -> None:  # the hog says "done" once grown, under the cap
         if hog.stdout is not None and hog.stdout.readline():
             passed.set()
 
-    watch = watcher.Watcher(memory_of(hog.pid), cap_mb << 20, watcher.MEMORY_RATE, over).start()
+    figures: list[tuple[float, int | None]] = []
+    reading = memory_of(hog.pid)
+
+    def read() -> int | None:
+        got = reading()
+        figures.append((time.monotonic(), got))
+        return got
+
+    watch = watcher.Watcher(read, cap_mb << 20, watcher.MEMORY_RATE, over)
+    asked = _Asked()
+    watch._done = asked
+    watch.start()
     reader = threading.Thread(target=finished, daemon=True)
     reader.start()
     try:
@@ -107,6 +149,8 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
         if watch.passed is None:  # done growing: the watcher reads once more at most SLOWEST later
             threading.Event().wait(watcher.SLOWEST + 0.05)
         final = memory_of(hog.pid)() or 0
+        time.sleep(0.05)
+        later = memory_of(hog.pid)() or 0
     finally:
         watch.stop()
         stop.set()
@@ -120,7 +164,12 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
     print(f"cap {cap_mb} MB, grown to {upto_mb} MB at most{' with a busy thread' if busy else ''}: "
           f"passed at {None if watch.passed is None else watch.passed >> 20} MB, {final >> 20} MB when "
           f"frozen or done, peak {watch.peak >> 20} MB, {watch.reads} reads")
-    return watch, final
+    # One wait fewer than reads when the last read passed the cap (no wait after it).
+    late = [round((b[0] - a[0] - wait) * 1000, 1)
+            for a, b, wait in zip(figures, figures[1:], asked.asked, strict=False)]
+    print(f"each read (MB): {[None if got is None else got >> 20 for _, got in figures]}; "
+          f"waits asked (ms): {[round(w * 1000, 3) for w in asked.asked]}; late by (ms): {late}")
+    return Grown(watch, figures, asked.asked, final, froze, later)
 
 
 @pytest.mark.parametrize(("headroom", "rate", "want"), [
@@ -134,19 +183,46 @@ def test_the_wait_is_half_the_headroom_at_the_fastest_rate(headroom, rate, want)
     assert watcher.interval(headroom, rate) == pytest.approx(want)
 
 
-def test_a_fast_grower_is_stopped_near_the_cap_with_the_launcher_busy():
+def test_a_fast_grower_is_stopped_at_its_first_read_past_the_cap_with_the_launcher_busy():
     """T19: 1 GB at about 8 GB/s against 128 MB, a thread spinning beside the
-    watcher: frozen within MARGIN of the cap (unpaced, it went to 1037 MB)."""
-    watch, final = grow(128, 1024)
-    assert watch.passed is not None and 128 << 20 < watch.passed <= (128 << 20) + MARGIN
-    assert final <= (128 << 20) + MARGIN
+    watcher. Under any load: each wait asked was half the headroom of the
+    figure just read, every read but the last was under the cap, the last
+    stopped the run, and the hog was frozen: past that read by no more than
+    how far the figure trails (IN_FLIGHT) and what the fastest grower
+    (MEMORY_RATE) adds between the read and the freeze, and not growing
+    after (it may shrink: the machine can reclaim a frozen process's pages).
+    How late the machine let the watcher look is printed."""
+    cap = 128 << 20
+    seen = grow(128, 1024)
+    figures = [got for _, got in seen.figures if got is not None]
+    passed = seen.watch.passed
+    assert len(figures) == len(seen.figures) >= 2  # every read answered; one before the hog grew
+    assert passed is not None and figures[-1] == passed > cap
+    assert all(got <= cap for got in figures[:-1])
+    # Stated here, not asked of watcher.interval: a broken interval would agree with itself.
+    assert seen.asked == [min(0.25, max(0.001, (cap - got) / (2 * 16e9))) for got in figures[:-1]]
+    assert len(seen.froze) == 1
+    between = seen.froze[0] - seen.figures[-1][0]
+    print(f"frozen {between * 1000:.1f} ms after the read that passed; {seen.final >> 20} MB then, "
+          f"{seen.later >> 20} MB 50 ms later")
+    assert passed <= seen.final <= passed + IN_FLIGHT + between * watcher.MEMORY_RATE
+    assert seen.later <= seen.final
+
+
+@quiet
+def test_on_a_quiet_machine_a_fast_grower_is_stopped_near_the_cap():
+    """The same run on a bed that says it is quiet: frozen within 64 MB of
+    the cap (SECURITY.md: about 50 MB on an idle machine; unpaced 1037 MB,
+    with the GIL's 5 ms switch 391 MB)."""
+    seen = grow(128, 1024)
+    assert seen.watch.passed is not None and seen.final <= (128 << 20) + QUIET
 
 
 def test_under_the_cap_it_is_never_stopped():
     """The allowed twin: grown to 256 MB under 512 MB, it is never stopped,
     and the watcher saw it grow."""
-    watch, final = grow(512, 256)
-    assert watch.passed is None and 200 << 20 <= watch.peak <= 300 << 20 and final >= 200 << 20
+    seen = grow(512, 256)
+    assert seen.watch.passed is None and 200 << 20 <= seen.watch.peak <= 300 << 20 and seen.final >= 200 << 20
 
 
 

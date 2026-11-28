@@ -78,7 +78,7 @@ status=0
 # What the bed has (tests/conftest.py): an ordinary user with systemd's user
 # manager, so the cgroup tier, the namespace count and namespaces.
 docker exec -u agent -w /w -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 \
-    -e HLYN_BED_HAS="${HLYN_BED_HAS-seal,cgroup,nproc,namespaces}" \
+    -e HLYN_BED_HAS="${HLYN_BED_HAS-seal,cgroup,nproc,namespaces,quiet}" \
     -e XDG_RUNTIME_DIR=/run/user/1000 -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$box" sh -c "
 echo \"== kernel \$(uname -r), \$(python3 -V), \$(systemctl --version | head -1), uid \$(id -u), \
 user manager \$(systemctl --user is-system-running 2>&1), \

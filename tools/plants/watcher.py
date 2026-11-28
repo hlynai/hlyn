@@ -7,7 +7,11 @@ ARGS = ["tests/test_watcher.py"]
 
 WATCHER = "src/hlyn/watcher.py"
 WAIT = "test_the_wait_is_half_the_headroom_at_the_fastest_rate"
-OVER = "test_a_fast_grower_is_stopped_near_the_cap_with_the_launcher_busy"
+OVER = "test_a_fast_grower_is_stopped_at_its_first_read_past_the_cap_with_the_launcher_busy"
+QUIET = "test_on_a_quiet_machine_a_fast_grower_is_stopped_near_the_cap"  # run where HLYN_BED_HAS has quiet
+PACED = "test_the_wait_between_reads_is_paced_by_the_headroom"
+OFTEN = "test_near_the_limit_it_reads_often"
+LOOP_WAIT = "            self._done.wait(interval(self.limit - used, self.rate))\n"
 CLI = "src/hlyn/cli.py"
 ENDS = "test_a_run_ends_its_watchers_whatever_they_watch"
 CLOSE = "        if full is not None:  # the watchers started here end here, whatever limits they watch,\n"
@@ -15,10 +19,20 @@ CLOSE = "        if full is not None:  # the watchers started here end here, wha
 PLANTS = [
     {"name": "a fixed 250 ms, not paced", "file": WATCHER,
      "old": "    return min(SLOWEST, max(FASTEST, headroom / (2 * rate)))\n", "new": "    return SLOWEST\n",
-     "expect": [OVER, f"{WAIT}[0-16000000000.0-0.001]", f"{WAIT}[1048576-16000000000.0-0.001]",
+     "expect": [OVER, QUIET, OFTEN, f"{PACED}[just-under]", f"{PACED}[1-GiB-under]",
+                f"{WAIT}[0-16000000000.0-0.001]", f"{WAIT}[1048576-16000000000.0-0.001]",
                 f"{WAIT}[1000000000.0-16000000000.0-0.03125]", f"{WAIT}[1000000000.0-8000000000.0-0.0625]"]},
+    {"name": "paced by the cap, not the headroom", "file": WATCHER, "old": LOOP_WAIT,
+     "new": "            self._done.wait(interval(self.limit, self.rate))\n",
+     "expect": [OVER, OFTEN, f"{PACED}[just-under]", f"{PACED}[1-GiB-under]"]},  # OFTEN: 9 reads at most
     {"name": "passing the limit never told", "file": WATCHER,
-     "old": "                self.over(used)\n", "new": "", "expect": [OVER]},
+     "old": "                self.over(used)\n", "new": "",
+     "expect": [OVER, QUIET, "test_at_the_limit_is_not_past_it_and_one_more_byte_is"]},
+    {"name": "the first read past the cap let by", "file": WATCHER,
+     "old": "            self.peak = max(self.peak, used)\n            if used > self.limit:\n",
+     "new": "            first = self.peak <= self.limit\n            self.peak = max(self.peak, used)\n"
+            "            if used > self.limit and not first:\n",
+     "expect": [OVER]},
     # Found 2026-11-28: closed only when --memory was set.
     {"name": "watchers ended only with --memory", "file": CLI, "old": CLOSE,
      "new": "        if full is not None and full.memory is not None:\n", "expect": [f"{ENDS}[disk-floor]"]},
