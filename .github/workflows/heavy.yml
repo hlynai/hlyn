@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The heavy round, by hand (push a `ci/heavy-*` branch, or run it): mutation
+# testing over the resource-limits code and the suite in 31 shuffled orders.
+#
+# Mutation: mutmut 2.5.1, which edits the source file in place, so the many
+# tests that start `hlyn` in a process of its own run the mutant too (mutmut 3
+# swaps functions inside the test process, which those tests never see). Each
+# job first runs its tests unmutated and keeps that log: a mutant "survives"
+# only against tests that ran, so the log shows which were skipped on this
+# runner (no user namespaces here: namespace-only tests skip, and their
+# modules' survivors are read with that in mind). Results and every
+# survivor's diff are uploaded.
+#
+# Order: pytest-randomly, 31 seeds, the whole suite each; 31 random orders
+# give 95% confidence a test isn't order-dependent (Gruber et al. 2021).
+# Installed only in this job's environment.
+
+name: heavy
+
+on:
+  push:
+    branches: ["ci/heavy-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutation:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {module: limits, os: ubuntu-24.04, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_oom.py"}
+          - {module: full, os: ubuntu-24.04, tests: "tests/test_time.py tests/test_idle.py tests/test_stops.py tests/test_cpu.py tests/test_disk_floor.py tests/test_memory_watched.py tests/test_watcher.py"}
+          - {module: watcher, os: ubuntu-24.04, tests: "tests/test_watcher.py tests/test_memory_watched.py tests/test_disk_floor.py"}
+          - {module: memory, os: ubuntu-24.04, tests: "tests/test_memory.py tests/test_memory_watched.py tests/test_memory_lock.py"}
+          - {module: cpu, os: ubuntu-24.04, tests: "tests/test_cpu.py"}
+          - {module: disk, os: ubuntu-24.04, tests: "tests/test_disk_floor.py"}
+          - {module: tmpfs, os: ubuntu-24.04, tests: "tests/test_scratch.py"}
+          - {module: nproc, os: ubuntu-24.04, tests: "tests/test_nproc.py tests/test_limits_escape.py"}
+          - {module: cgroup, os: ubuntu-24.04, tests: "tests/test_cgroup.py tests/test_processes.py tests/test_memory.py tests/test_cgroup_sweep.py tests/test_cpu.py"}
+          - {module: usage, os: ubuntu-24.04, tests: "tests/test_usage.py"}
+          - {module: tree, os: ubuntu-24.04, tests: "tests/test_tree.py tests/test_stops.py tests/test_leftovers.py"}
+          - {module: processes, os: macos-15, tests: "tests/test_processes_mac.py tests/test_limits_escape.py"}
+          - {module: canary, os: macos-15, tests: "tests/test_canary.py tests/test_sweep.py tests/test_idle.py"}
+          - {module: memory, os: macos-15, tests: "tests/test_memory_mac.py tests/test_watcher.py"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        if: runner.os == 'Linux'
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libseccomp2 libseccomp-dev gcc libc6-dev iproute2 procps
+      - name: test dependencies
+        run: python -m pip install pytest pytest-timeout hypothesis aiohttp urllib3 mutmut==2.5.1
+      - name: native libraries
+        if: runner.os == 'Linux'
+        run: |
+          (cd native && cargo build --release)
+          (cd native/report && cargo build --release)
+      - name: what this runner can enforce
+        run: |
+          uname -srm
+          PYTHONPATH=src python -m hlyn.cli probe || true
+      - name: the tests, unmutated (the validity gate; skips listed with their reasons)
+        run: python -m pytest -vv -rA -p no:cacheprovider ${{ matrix.tests }} 2>&1 | tee baseline.log
+      - name: mutation
+        run: |
+          mutmut run --paths-to-mutate src/hlyn/${{ matrix.module }}.py --tests-dir tests \
+            --runner "python -m pytest -x -p no:cacheprovider ${{ matrix.tests }}" --simple-output 2>&1 | tee mutation.log || true
+          mutmut results 2>&1 | tee results.txt || true
+          for id in $(mutmut result-ids survived 2>/dev/null); do echo "=== mutant $id"; mutmut show "$id"; done > survivors.txt 2>&1 || true
+          for id in $(mutmut result-ids timeout 2>/dev/null); do echo "=== mutant $id"; mutmut show "$id"; done > timeouts.txt 2>&1 || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: mutation-${{ matrix.module }}-${{ runner.os }}
+          path: |
+            baseline.log
+            mutation.log
+            results.txt
+            survivors.txt
+            timeouts.txt
+
+  order:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: system packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libseccomp2 libseccomp-dev gcc libc6-dev iproute2 procps
+      - name: test dependencies
+        run: python -m pip install pytest pytest-timeout hypothesis aiohttp urllib3 pytest-randomly==3.16.0
+      - name: the real Claude Code and OpenCode (pinned)
+        run: sudo npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.286 opencode-ai@1.19.6
+      - name: native libraries
+        run: |
+          (cd native && cargo build --release)
+          (cd native/report && cargo build --release)
+      - name: the suite in seed ${{ matrix.seed }}'s order
+        run: python -m pytest -vv -rA -p no:cacheprovider --randomly-seed=${{ matrix.seed }} 2>&1 | tee order.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: order-${{ matrix.seed }}
+          path: order.log
