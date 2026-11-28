@@ -186,3 +186,91 @@ def test_a_run_ends_its_watchers_whatever_they_watch(tmp_path, limit):
                           env={**os.environ, "PYTHONPATH": SRC}, cwd=tmp_path, timeout=60)
     print(f"{limit}: printed {done.stdout!r}; said {done.stderr!r}")
     assert done.stdout == "0 True []\n"
+
+
+def _wait_for(check, seconds: float = 5.0) -> None:
+    end = time.monotonic() + seconds
+    while not check() and time.monotonic() < end:
+        time.sleep(0.005)
+
+
+def test_the_first_watcher_lowers_the_switch_interval_alone():
+    """The test above starts two watchers before it looks; lowered only on
+    the second start passed it (mutation, 2026-11-28). Here, after one."""
+    sys.setswitchinterval(0.005)
+    one = watcher.Watcher(lambda: 0, 1 << 30, watcher.MEMORY_RATE, lambda _used: None).start()
+    during = sys.getswitchinterval()
+    one.stop()
+    after = sys.getswitchinterval()
+    print({"during, one watcher": during, "after": after, "running": watcher._running})
+    assert during == watcher.SWITCH and after == 0.005 and watcher._running == 0
+
+
+def test_a_reader_that_fails_is_said_and_read_again():
+    """A read that raises OSError is no figure: the watcher keeps why, waits
+    and reads again; every read is counted once; a daemon thread (a hung
+    reader never keeps the process alive)."""
+    calls = []
+
+    def read():
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("the run's processes can't be told: a test")
+        return 10
+
+    watch = watcher.Watcher(read, 1 << 30, watcher.MEMORY_RATE, lambda _used: None)
+    daemon = watch._thread.daemon
+    watch.start()
+    _wait_for(lambda: len(calls) >= 3, watcher.SLOWEST * 6)
+    watch.stop()
+    print({"calls": len(calls), "reads": watch.reads, "why": watch.why, "peak": watch.peak, "daemon": daemon})
+    assert len(calls) >= 3 and watch.reads == len(calls)
+    assert watch.why == "the run's processes can't be told: a test" and watch.peak == 10 and daemon
+
+
+def test_a_reader_that_never_reads_leaves_no_peak():
+    watch = watcher.Watcher(lambda: (_ for _ in ()).throw(OSError("never")), 1 << 30, watcher.MEMORY_RATE,
+                            lambda _used: None).start()
+    _wait_for(lambda: watch.reads >= 1)
+    watch.stop()
+    print({"reads": watch.reads, "peak": watch.peak, "why": watch.why})
+    assert watch.reads >= 1 and watch.peak == 0 and watch.why == "never"
+
+
+def test_at_the_limit_is_not_past_it_and_one_more_byte_is():
+    told: list[int] = []
+    at = watcher.Watcher(lambda: 1000, 1000, watcher.MEMORY_RATE, told.append).start()
+    _wait_for(lambda: at.reads >= 5)
+    at.stop()
+    past = watcher.Watcher(lambda: 1001, 1000, watcher.MEMORY_RATE, told.append).start()
+    _wait_for(lambda: bool(told))
+    past.stop()
+    print({"told": told, "at the limit": at.passed, "one byte past": past.passed, "why at": at.why})
+    assert at.passed is None and told == [1001] and past.passed == 1001 and at.why == ""
+
+
+def test_near_the_limit_it_reads_often():
+    """A figure just under the cap: the wait is half the headroom at the
+    fastest rate, so reads come about every millisecond, not every quarter
+    second (paced by the headroom, not the cap plus the figure)."""
+    limit = 1 << 30
+    watch = watcher.Watcher(lambda: limit - 1, limit, watcher.MEMORY_RATE, lambda _used: None).start()
+    time.sleep(0.3)
+    watch.stop()
+    print({"reads in 0.3 s": watch.reads})
+    assert watch.reads >= 30
+
+
+def test_stopping_twice_or_before_starting_counts_once():
+    """The count of running watchers, which decides when the switch interval
+    goes back, moves once per watcher whatever is called."""
+    sys.setswitchinterval(0.005)
+    never = watcher.Watcher(lambda: 0, 1 << 30, watcher.MEMORY_RATE, lambda _used: None)
+    never.stop()
+    running_after_never = watcher._running
+    twice = watcher.Watcher(lambda: 0, 1 << 30, watcher.MEMORY_RATE, lambda _used: None).start()
+    twice.stop()
+    twice.stop()
+    print({"after a stop never started": running_after_never, "after two stops": watcher._running,
+           "switch": sys.getswitchinterval()})
+    assert running_after_never == 0 and watcher._running == 0 and sys.getswitchinterval() == 0.005
