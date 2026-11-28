@@ -139,3 +139,67 @@ def test_the_record_says_the_cap(given, row):
             if r["limit"] == "memory"]
     print(given, rows)
     assert rows == ([row] if row else [])
+
+
+SWAPS_HEADER = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+
+
+@pytest.mark.parametrize(("content", "said"), [
+    (SWAPS_HEADER, False),  # the header alone: no swap
+    (SWAPS_HEADER + "/swapfile                               file\t\t2097148\t\t0\t\t-2\n", True),
+    (None, True)], ids=["none", "a swap file", "unreadable"])
+def test_swap_is_read_from_proc_swaps(tmp_path, monkeypatch, content, said):
+    """Whether the machine swaps decides if swap that can't be turned off for
+    the run refuses --memory. (Mutation, 2026-11-28: nothing tested it.)"""
+    import builtins
+
+    from hlyn import memory
+
+    fake = tmp_path / "swaps"
+    if content is not None:
+        fake.write_text(content)
+    real = builtins.open
+
+    def opened(path, *args, **kwargs):
+        return real(fake if path == "/proc/swaps" else path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", opened)
+    got = memory.swapping()
+    print(f"/proc/swaps {content!r}: swapping {got}")
+    assert got is said
+
+
+class _Group:
+    """A run group whose writes fail where told."""
+
+    run = "/sys/fs/cgroup/hlyn-1.scope/run"
+
+    def __init__(self, failing: set[str]) -> None:
+        self.failing, self.written = failing, []
+
+    def limit(self, name: str, value: str) -> None:
+        if name in self.failing:
+            raise PermissionError(13, "Permission denied")
+        self.written.append((name, value))
+
+
+@pytest.mark.parametrize(("failing", "swaps", "said"), [
+    ({"memory.swap.max"}, True, "swap couldn't be turned off for the run (Permission denied), and it "
+                                "could stay under the cap by swapping"),
+    ({"memory.swap.max"}, False, None),  # nothing to swap into: the cap still holds
+    ({"memory.oom.group"}, False, "the cap couldn't be written in /sys/fs/cgroup/hlyn-1.scope/run: "
+                                  "Permission denied"),
+    (set(), False, None)], ids=["swap stays, swapping", "swap stays, none", "cap refused", "all written"])
+def test_a_cap_that_cant_be_written_says_why(monkeypatch, failing, swaps, said):
+    """Each failure of set_cap, said with the reason (the twin: every write
+    goes through). (Mutation, 2026-11-28: the messages were never checked.)"""
+    from hlyn import memory
+
+    monkeypatch.setattr(memory, "swapping", lambda: swaps)
+    group = _Group(failing)
+    got = memory.set_cap(group, 64 << 20)
+    print(f"failing {failing}, swaps {swaps}: {got!r}; written {group.written}")
+    assert got == said
+    if said is None and not failing:
+        assert group.written == [("memory.swap.max", "0"), ("memory.oom.group", "1"),
+                                 ("memory.max", str(64 << 20))]
