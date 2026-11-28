@@ -86,7 +86,7 @@ def test_systemd_is_given_15_seconds_and_a_timeout_is_said(monkeypatch):
 
 
 @pytest.mark.parametrize(("stderr", "said"), [
-    ("Call failed: here\nFailed to start transient scope: Access denied\n",
+    ("Call failed: here\nAnd here\nFailed to start transient scope: Access denied\n",
      "systemd would not make a scope: Failed to start transient scope: Access denied"),
     ("", "systemd would not make a scope: busctl exit 1")], ids=["its-words", "no-words"])
 def test_a_refused_scope_says_systemd_s_last_words(monkeypatch, stderr, said):
@@ -286,8 +286,10 @@ def test_controllers_are_handed_down_once_the_kernel_lets_them(monkeypatch):
     each millisecond; another error at once; still EBUSY after 1000 tries: said."""
     Clock(monkeypatch)
     group = cgroup.Group("/s.scope")
+    clock = cgroup.time.monotonic()
     writes = Writes(monkeypatch, [errno.EBUSY] * 3)
     group._enable()
+    assert cgroup.time.monotonic() - clock == pytest.approx(0.003), "1 ms between tries"
     assert writes.tries == 4 and writes.written == [("/s.scope/cgroup.subtree_control", "+memory +pids")]
     writes = Writes(monkeypatch, [errno.EACCES])
     with pytest.raises(PermissionError):
@@ -323,7 +325,9 @@ def test_close_removes_run_and_says_what_kept_it(monkeypatch, tmp_path):
         return fake
 
     monkeypatch.setattr(cgroup.os, "rmdir", rmdir([errno.EBUSY, errno.EBUSY]))
+    began = clock.now
     assert group.close() is None and len(tries) == 3
+    assert clock.now - began == pytest.approx(0.02), "10 ms between tries"
     monkeypatch.setattr(cgroup.os, "rmdir", rmdir([errno.EACCES]))
     assert group.close() == f"its group {group.run} was left: Permission denied"
     tries.clear()
@@ -424,3 +428,64 @@ def test_sweep_waits_for_a_killed_run_to_empty_then_removes_it(monkeypatch, tmp_
     monkeypatch.setattr(cgroup.os, "rmdir", denied)
     cgroup.sweep(str(tmp_path))
     assert len(tries) == 1
+
+
+def test_off_linux_there_is_no_cgroup_tier(monkeypatch):
+    monkeypatch.setattr(cgroup.sys, "platform", "darwin")
+    assert cgroup.manager({}, lambda tool: "/x") == "cgroups are Linux's"
+
+
+def test_a_scope_without_its_controllers_is_never_divided(monkeypatch, tmp_path):
+    monkeypatch.setattr(cgroup, "manager", lambda: None)
+    monkeypatch.setattr(cgroup, "attach", lambda pid: None)
+    scope = {"ok": True, "path": "/s.scope", "controllers": ["cpu"], "offered": ""}
+    monkeypatch.setattr(cgroup, "_settled", lambda: scope)
+    monkeypatch.setattr(cgroup, "ROOT", str(tmp_path))
+    monkeypatch.setattr(cgroup.os, "mkdir", lambda *a: pytest.fail("divided a scope that can't hold limits"))
+    assert cgroup.Group.make() == ("the scope was delegated without memory, pids "
+                                   "(its slice hands down: nothing)")
+
+
+def test_sweep_goes_past_each_scope_it_must_leave(monkeypatch, tmp_path):
+    """The scopes it must leave come first (sorted that way here): a kept one,
+    one starting, one whose hlyn is there, one whose run can't be read, one
+    whose cgroup.kill can't be written; and a branch too deep, walked before
+    them all. The leftover after them is still swept."""
+    Clock(monkeypatch)
+    base = str(tmp_path)
+    leftover(base, "app.slice", "hlyn-19-00000019.scope", run="101\n", kept=True)
+    leftover(base, "app.slice", "hlyn-18-00000018.scope", run="102\n", scope="9\n")
+    leftover(base, "app.slice", "hlyn-17-00000017.scope", run="103\n", hlyn="8\n")
+    unreadable = leftover(base, "app.slice", "hlyn-16-00000016.scope", run="104\n")
+    os.remove(os.path.join(unreadable, "run", "cgroup.procs"))
+    unkillable = leftover(base, "app.slice", "hlyn-15-00000015.scope", run="105\n")
+    os.mkdir(os.path.join(unkillable, "run", "cgroup.kill"))
+    leftover(base, "z/y/x", "hlyn-12-00000012.scope", run="107\n")  # too deep, and walked first
+    swept = leftover(base, "app.slice", "hlyn-11-00000011.scope", run="106\n")
+    real = os.walk
+
+    def walk(top):
+        for folder, folders, files in real(top):
+            folders.sort(reverse=True)  # in place: the sweep's own pruning still holds
+            yield folder, folders, files
+
+    monkeypatch.setattr(cgroup.os, "walk", walk)
+    monkeypatch.setattr(cgroup.os, "rmdir", lambda path: None)
+    got = cgroup.sweep(base)
+    print(got)
+    with open(os.path.join(swept, "run", "cgroup.kill")) as fh:
+        assert got == ONE and fh.read() == "1"
+
+
+def test_a_run_group_already_gone_ends_the_wait_at_once(monkeypatch, tmp_path):
+    clock = Clock(monkeypatch)
+    leftover(str(tmp_path), "app.slice", "hlyn-11-0000000a.scope", run="101\n")
+    tries = []
+
+    def gone(path):  # costs time, as the real one does: see the sweep tests
+        tries.append(path)
+        clock.now += 0.001
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(cgroup.os, "rmdir", gone)
+    assert cgroup.sweep(str(tmp_path)) == ONE and len(tries) == 1
