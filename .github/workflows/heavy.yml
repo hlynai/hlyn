@@ -42,7 +42,7 @@ jobs:
           - {module: disk, os: ubuntu-24.04, tests: "tests/test_disk_floor.py"}
           - {module: cgroup, os: ubuntu-24.04, tests: "tests/test_cgroup.py tests/test_processes.py tests/test_memory.py tests/test_cgroup_sweep.py tests/test_cpu.py tests/test_cgroup_units.py"}
           - {module: usage, os: ubuntu-24.04, tests: "tests/test_usage.py"}
-          - {module: tree, os: ubuntu-24.04, tests: "tests/test_tree.py tests/test_stops.py tests/test_leftovers.py"}
+          - {module: tree, os: ubuntu-24.04, tests: "tests/test_tree.py tests/test_stops.py tests/test_leftovers.py tests/test_tree_units.py"}
           - {module: processes, os: macos-15, tests: "tests/test_processes_mac.py tests/test_limits_escape.py tests/test_processes_count.py"}
           - {module: processes, os: ubuntu-24.04, tests: "tests/test_processes_count.py tests/test_processes.py"}
           - {module: canary, os: macos-15, tests: "tests/test_canary.py tests/test_sweep.py tests/test_idle.py tests/test_canary_send.py"}
