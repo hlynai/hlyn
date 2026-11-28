@@ -77,10 +77,28 @@ jobs:
         run: |
           set -o pipefail  # a failing test fails the step (the default shell has no pipefail)
           python -m pytest -vv -rA -p no:cacheprovider ${{ matrix.tests }} 2>&1 | tee baseline.log
+      - name: liveness control (a module broken on purpose must fail its tests, or no mutant would be seen)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          cp src/hlyn/${{ matrix.module }}.py module.bak
+          echo "raise SystemExit('liveness control: this module is broken on purpose')" >> src/hlyn/${{ matrix.module }}.py
+          find src tests -name __pycache__ -prune -exec rm -rf {} +
+          if python -m pytest -x -q -p no:cacheprovider ${{ matrix.tests }} > liveness.log 2>&1; then
+            cat liveness.log; echo "liveness control: the tests passed with the module broken"; exit 1
+          fi
+          cp module.bak src/hlyn/${{ matrix.module }}.py
+          echo "liveness control: the broken module failed its tests, as it must"
       - name: mutation
+        env:
+          # A stale .pyc would hide a mutant (Python reuses one whose source has
+          # the same whole-second mtime and size): none is written, and every
+          # mutant's run starts by removing what tests in other processes wrote.
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
           mutmut run --paths-to-mutate src/hlyn/${{ matrix.module }}.py --tests-dir tests \
-            --runner "python -m pytest -x -p no:cacheprovider ${{ matrix.tests }}" --simple-output 2>&1 | tee mutation.log || true
+            --runner "sh -c 'find src tests -name __pycache__ -prune -exec rm -rf {} +; python -m pytest -x -p no:cacheprovider ${{ matrix.tests }}'" \
+            --simple-output 2>&1 | tee mutation.log || true
           mutmut results 2>&1 | tee results.txt || true
           for id in $(mutmut result-ids survived 2>/dev/null); do echo "=== mutant $id"; mutmut show "$id"; done > survivors.txt 2>&1 || true
           for id in $(mutmut result-ids timeout 2>/dev/null); do echo "=== mutant $id"; mutmut show "$id"; done > timeouts.txt 2>&1 || true
@@ -90,6 +108,7 @@ jobs:
           name: mutation-${{ matrix.module }}-${{ runner.os }}
           path: |
             baseline.log
+            liveness.log
             mutation.log
             results.txt
             survivors.txt
