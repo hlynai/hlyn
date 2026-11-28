@@ -206,6 +206,23 @@ def test_the_first_watcher_lowers_the_switch_interval_alone():
     assert during == watcher.SWITCH and after == 0.005 and watcher._running == 0
 
 
+def test_an_interval_already_lower_is_never_raised():
+    """A program that set a shorter switch interval than the watcher's keeps
+    it, during and after."""
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(watcher.SWITCH / 5)
+    lower = sys.getswitchinterval()  # as Python keeps it: 9.999e-05, not 0.0001
+    try:
+        one = watcher.Watcher(lambda: 0, 1 << 30, watcher.MEMORY_RATE, lambda _used: None).start()
+        during = sys.getswitchinterval()
+        one.stop()
+        after = sys.getswitchinterval()
+    finally:
+        sys.setswitchinterval(before)
+    print({"set": lower, "during": during, "after": after})
+    assert lower < watcher.SWITCH and during == after == lower
+
+
 def test_a_reader_that_fails_is_said_and_read_again():
     """A read that raises OSError is no figure: the watcher keeps why, waits
     and reads again; every read is counted once; a daemon thread (a hung
