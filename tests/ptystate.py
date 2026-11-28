@@ -47,7 +47,13 @@ before = settings()
 go_r, go_w = os.pipe()
 pid = os.fork()
 if pid == 0:
-    os.setpgid(0, 0)
+    try:  # both sides set the group, whichever runs first; macOS may refuse the second (EPERM)
+        os.setpgid(0, 0)
+    except OSError:
+        pass
+    if os.getpgrp() != os.getpid():
+        os.write(2, b"ptystate: the job is not in a group of its own\n")
+        os._exit(126)
     os.close(go_w)
     os.read(go_r, 1)  # until the terminal is handed over
     # A suite started in the background passes these on as ignored.
