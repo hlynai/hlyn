@@ -73,3 +73,16 @@ def test_a_parents_own_hlyn_limits_does_not_reach_the_command():
     told, _, _ = seen("--no-log", "--env", "HLYN_LIMITS", "--time", "2h",
                       env={"HLYN_LIMITS": '{"deadline": 0}'})
     assert told["deadline"] != 0 and told["limits"]["time"] == "2h"
+
+
+def test_without_scratch_tmpdir_is_the_agents_own_folder():
+    """No --scratch: TMPDIR is the agent's own scratch folder (hlyn-…), never
+    a tmpfs path and never something a default stood in for."""
+    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-report", "--no-log", "--",
+                           sys.executable, "-c", "import os\nprint(os.environ.get('TMPDIR'))\n"],
+                          capture_output=True, text=True, timeout=60, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC})
+    tmpdir = done.stdout.strip()
+    print(f"exit {done.returncode}; TMPDIR {tmpdir!r}; said {done.stderr[-300:]!r}")
+    assert done.returncode == 0 and os.path.isabs(tmpdir)
+    assert os.path.basename(tmpdir).startswith("hlyn-") and not tmpdir.endswith("/scratch")

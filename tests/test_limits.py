@@ -257,3 +257,20 @@ def test_most_files_on_macos_is_capped_by_kern_maxfilesperproc():
     got = limits._most_files()
     print(f"kern.maxfilesperproc {cap}, hard {hard}: {got}")
     assert got == min(cap, 1 << 20, hard if hard != resource.RLIM_INFINITY else 1 << 20)
+
+
+@pytest.mark.parametrize(("flag", "word", "said"), [
+    ("--time", "30", "--time 30 needs a unit."), ("--idle", "5", "--idle 5 needs a unit."),
+    ("--cpu", "30", "--cpu 30 needs a unit."), ("--processes", "1k", "--processes 1k isn't a whole number."),
+    ("--memory", "512", "--memory 512 needs a unit."), ("--disk-floor", "1", "--disk-floor 1 needs a unit."),
+    ("--scratch", "64", "--scratch 64 needs a unit."), ("--files", "x", "--files x isn't a whole number."),
+    ("--file-size", "9", "--file-size 9 needs a unit.")])
+def test_each_flags_refusal_names_that_flag(flag, word, said):
+    """Read from the command line: the refusal names the flag typed, so the
+    person knows which one to change."""
+    from hlyn.error import Invalid
+
+    with pytest.raises(Invalid) as refused:
+        limits.read(cli.build().parse_args(["run", flag, word, "--", "true"]))
+    print(refused.value)
+    assert str(refused.value).split("\n")[0] == said

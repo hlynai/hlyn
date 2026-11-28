@@ -158,3 +158,63 @@ def test_processes_inside_it_is_set_and_the_backstop_only_on_macos(monkeypatch):
     Limits(backstop=300, core_dumps=True).apply()
     print(f"set {kernel.set}; backstops laid {laid}")
     assert laid == [300]
+
+
+def test_the_watched_limits_rows_say_how_each_is_held(monkeypatch):
+    """--time, --idle, --disk-floor and --cpu: each row's value as typed and
+    what holds it."""
+    got = rows(monkeypatch, "linux", Limits(time=7200, idle=300, disk_floor=1 << 30, cpu=90))
+    assert got == [*HEAD,
+                   {"limit": "time", "value": "2h", "by": "watched by hlyn"},
+                   {"limit": "idle", "value": "5m", "by": "watched by hlyn"},
+                   {"limit": "disk-floor", "value": "1GB",
+                    "by": "watched by hlyn (statvfs on the filesystems it writes to), stopped at once"},
+                   {"limit": "cpu", "value": "90s",
+                    "by": "watched by hlyn every 1 s (the whole run's CPU), stopped past it"},
+                   OOM, CORE_LINUX]
+
+
+@pytest.mark.parametrize(("value", "want"), [
+    (4 << 30, "4GB"), (1536 << 20, "1536MB"), (1024, "1KB"), (1000, "1000 bytes"), (3 << 40, "3072GB")])
+def test_a_size_is_said_in_the_largest_unit_it_is_whole_in(value, want):
+    print(f"{value} -> {limits.said(value)}")
+    assert limits.said(value) == want
+
+
+@pytest.mark.parametrize(("value", "want"),
+                         [(7200, "2h"), (5400, "90m"), (300, "5m"), (90, "90s"), (1, "1s")])
+def test_a_time_is_said_in_the_largest_unit_it_is_whole_in(value, want):
+    print(f"{value} -> {limits.said_time(value)}")
+    assert limits.said_time(value) == want
+
+
+def test_processes_outside_its_namespace_is_refused_in_two_rows(monkeypatch):
+    from hlyn import nproc, procns
+
+    Kernel(monkeypatch, resource.RLIM_INFINITY)
+    monkeypatch.setattr(procns, "inside", False)
+    monkeypatch.setattr(nproc, "own", lambda: True)
+    with pytest.raises(Error) as refused:
+        Limits(nproc=5, core_dumps=True).apply()
+    print(refused.value)
+    assert str(refused.value) == ("--processes is counted in the run's own user namespace, and the command "
+                                  "isn't in one.\n      Run without --processes")
+
+
+def test_the_agent_not_made_first_to_go_is_said(monkeypatch, capsys):
+    """Linux: /proc/self/oom_score_adj refused: said, the run goes on."""
+    import builtins
+
+    real = builtins.open
+
+    def refuse(path, *a, **k):
+        if path == "/proc/self/oom_score_adj":
+            raise PermissionError(13, "Permission denied")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(limits.sys, "platform", "linux")
+    monkeypatch.setattr(builtins, "open", refuse)
+    Limits.first()
+    said = capsys.readouterr().err
+    print(said)
+    assert said == "hlyn: couldn't make the agent the first to go when memory runs out: Permission denied\n"
