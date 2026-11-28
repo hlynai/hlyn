@@ -74,7 +74,8 @@ PROMISES: list[dict[str, object]] = [
                     "test_oom.py::test_unconfined_the_same_write_works",
                     "test_leftovers.py::test_keep_running_leaves_the_daemon_and_names_it"],
         "gap": ("run on macOS, Linux aarch64 (7.0, Docker Desktop) and x86_64 (GitHub, Ubuntu 24.04, "
-                "Linux 7.0); Fedora, the 6.12 floor on x86_64 and a desktop systemd session not yet: HL-103"),
+                "Linux 7.0), the root cases as root on both Linux; Fedora, the 6.12 floor on x86_64 and a "
+                "desktop systemd session not yet: HL-103"),
     },
     {
         "says": "reaching another agent's process, memory, signals, or descriptors",

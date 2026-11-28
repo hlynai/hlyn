@@ -84,6 +84,14 @@ jobs:
           PYTHONPATH=src python -m hlyn.cli probe || true  # non-zero where the kernel is below the floor
       - name: tests
         run: python -m pytest -vv -rA -p no:cacheprovider
+      - name: the root tests, as root (x86_64 here; tools/linuxtest.sh runs them on aarch64)
+        # As an ordinary user they skip; a skip here fails the step
+        # (tools/baseline_ran.py), so they can't pass by not running. Last:
+        # what root leaves behind can't trouble a later step.
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" python -m pytest -vv -rA -p no:cacheprovider tests/test_limits_escape.py -k as_root 2>&1 | tee root.log
+          python tools/baseline_ran.py root.log tests/test_limits_escape.py::test_as_root_the_command_cant_raise_its_limits_back tests/test_limits_escape.py::test_as_root_the_command_has_no_cap_sys_resource
 
   macos:
     # Seatbelt is on every Mac, so the sealed tests enforce here as on Linux.
