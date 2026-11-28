@@ -31,8 +31,8 @@ PLANTS = [
      "new": "        if not code or \"refused\" not in uncounted", "expect": [BOMB], "on": "darwin"},
     # HL-17.55: the row claimed a backstop never set; a missed count never said.
     {"name": "the row claims the backstop whatever", "file": LIMITS,
-     "old": "if self.backstop is not None else f\"no kernel backstop: {self.backstop_why}",
-     "new": "if True else f\"no kernel backstop: {self.backstop_why}",
+     "old": "                    if self.backstop is not None else\n",
+     "new": "                    if True else\n",
      "expect": [f"{ROW}[unlisted]"], "on": "darwin"},
     {"name": "a missed count not said", "file": "src/hlyn/cli.py",
      "old": "f\"; at times not counted: {missed}\" if missed else \"\")}",

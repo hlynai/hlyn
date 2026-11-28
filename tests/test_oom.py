@@ -124,6 +124,8 @@ except OSError as exc:
 
 @pytest.mark.parametrize("flags", [[], ["--read", "/proc"]], ids=["default", "read /proc"])
 def test_the_agent_cant_lower_it(flags):
+    with open("/proc/self/oom_score_adj") as fh:
+        before = fh.read().strip()  # 0 on a desktop, 500 on GitHub's runner: what hlyn started with
     done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", *flags, "--",
                            sys.executable, "-c", LOWERS], capture_output=True, text=True, timeout=60,
                           check=False, env={**os.environ, "PYTHONPATH": SRC})
@@ -134,7 +136,7 @@ def test_the_agent_cant_lower_it(flags):
     assert said["writes"].startswith("refused")
     if flags:
         assert said["reads"] == "1000"
-    assert mine == "0"
+    assert mine == before  # hlyn (this side) left as it was; only the command was raised
 
 
 def test_unconfined_the_same_write_works():

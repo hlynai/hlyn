@@ -245,8 +245,15 @@ def test_a_write_grant_over_the_cgroup_files_is_refused():
                              "watched by hlyn every 1 s, stopped past it; kernel backstop near it "
                              "(RLIMIT_NPROC), shared with the user's other processes"})])
 def test_the_record_says_the_cap(given, row):
-    rows = [r for r in limits.read(cli.build().parse_args(["run", *given, "--", "true"])).rows()
-            if r["limit"] == "processes"]
+    chosen = limits.read(cli.build().parse_args(["run", *given, "--", "true"]))
+    if sys.platform == "darwin" and chosen.processes is not None:  # the backstop as the launcher plans it
+        from dataclasses import replace
+
+        from hlyn import processes
+
+        cap, why = processes.plan(chosen.processes)
+        chosen = replace(chosen, backstop=cap, backstop_why=why)
+    rows = [r for r in chosen.rows() if r["limit"] == "processes"]
     print(given, rows)
     assert rows == ([row] if row else [])
 

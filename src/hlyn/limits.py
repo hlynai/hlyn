@@ -186,7 +186,8 @@ class Limits:
             if sys.platform == "darwin":
                 by = ("watched by hlyn every 1 s, stopped past it; " + (
                     "kernel backstop near it (RLIMIT_NPROC), shared with the user's other processes"
-                    if self.backstop is not None else f"no kernel backstop: {self.backstop_why}"))
+                    if self.backstop is not None else
+                    f"no kernel backstop: {self.backstop_why or 'not worked out for this run'}"))
             rows.append({"limit": "processes", "value": str(self.processes), "by": by})
         if self.memory is not None:
             by = "kernel (cgroup memory.max, swap off: the whole run ended together past it)"

@@ -168,7 +168,9 @@ def test_log_full_refuses_anything_else_naming_the_flag(capsys):
     said = capsys.readouterr().err
     print(said)
     assert stopped.value.code == 2
-    assert "argument --log-full: invalid choice: 'maybe' (choose from stop, continue)" in said
+    # Python 3.12 lists the choices bare, 3.13 quotes them ('stop', 'continue').
+    assert "argument --log-full: invalid choice: 'maybe' (choose from " in said
+    assert "stop" in said.rsplit("choose from", 1)[1] and "continue" in said.rsplit("choose from", 1)[1]
 
 
 def test_a_run_given_no_limit_gets_the_defaults():

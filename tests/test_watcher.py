@@ -17,14 +17,19 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 from conftest import SRC, enforces
 
 from hlyn import watcher
 
-HOG = ("import time\nkeep = []\nfor _ in range({blocks}):\n    keep.append(b'\\x01' * (8 << 20))\n"
-       "print('done', flush=True)\ntime.sleep(30)\n")
+# Grows once told to go (a line on its stdin): the watcher has read once by
+# then, so what is measured is its pacing near the cap, not how long its
+# thread takes to start (on GitHub's loaded macOS runner the first read came
+# after 265 MB had grown, measured 2026-11-28).
+HOG = ("import sys, time\nsys.stdin.readline()\nkeep = []\nfor _ in range({blocks}):\n"
+       "    keep.append(b'\\x01' * (8 << 20))\nprint('done', flush=True)\ntime.sleep(30)\n")
 # Past the cap when frozen, with a thread spinning beside the watcher:
 # measured at most 23 MB (macOS, 8 CPUs) and 47 MB (Linux, 4 CPUs) over 15
 # runs each at about 8 GB/s; unpaced it went to 1037 MB, and with the GIL's
@@ -68,7 +73,7 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
     if busy:
         spinner.start()
     hog = subprocess.Popen([sys.executable, "-c", HOG.format(blocks=upto_mb // 8)], stdout=subprocess.PIPE,
-                           text=True)
+                           stdin=subprocess.PIPE, text=True)
     passed = threading.Event()  # frozen past the cap, or done growing
 
     def over(_used: int) -> None:
@@ -83,6 +88,12 @@ def grow(cap_mb: int, upto_mb: int, busy: bool = True) -> tuple[watcher.Watcher,
     reader = threading.Thread(target=finished, daemon=True)
     reader.start()
     try:
+        end = time.monotonic() + 10
+        while watch.reads == 0 and time.monotonic() < end:  # its first read made, then the hog grows
+            time.sleep(0.001)
+        assert hog.stdin is not None
+        hog.stdin.write("go\n")
+        hog.stdin.close()
         passed.wait(20)
         if watch.passed is None:  # done growing: the watcher reads once more at most SLOWEST later
             threading.Event().wait(watcher.SLOWEST + 0.05)

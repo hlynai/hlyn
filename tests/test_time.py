@@ -16,6 +16,7 @@ import pytest
 from conftest import SRC, enforces
 
 from hlyn import cli, limits
+from hlyn.full import GRACE
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 
@@ -78,7 +79,9 @@ def test_a_run_under_its_time_runs_to_its_end(tmp_path):
 def test_a_program_trapping_sigterm_saves_its_work(tmp_path):
     done, took = run(tmp_path, SAVES, "--time", "2s")
     assert done.returncode == 124 and (tmp_path / "out" / "saved").read_text() == "saved"
-    assert took < 6, "it ended when asked, not after the grace"
+    # Asked at 2 s, saved 1.5 s later (6.4 s in all on GitHub's slower runner);
+    # ended after the grace would be 2 s + GRACE.
+    assert took < 2 + GRACE, "it was ended after the grace, not when asked"
 
 
 def test_one_that_ignores_being_asked_is_ended_after_the_grace(tmp_path):

@@ -44,6 +44,10 @@ TOKEN = b"hlyn-tree-launch-7c1e"
 
 # The command: leaves a program of its own (detached: setsid and a double
 # fork), which says its pid and, a moment later, its parent; then exits.
+# The process name the kernel gives the interpreter this test runs (the last
+# part of the path it was started by, 15 bytes at most): "python3" here,
+# "python" on GitHub's runner.
+NAME = os.path.basename(sys.executable)[:15]
 LEAVES = """
 import os, sys, time
 out = sys.argv[1]
@@ -118,7 +122,7 @@ def test_a_detached_program_comes_to_hlyn_and_is_counted_as_left_running(tmp_pat
     try:
         assert code == exit_code, err
         assert parent == launcher
-        assert usage["left_running"] == {"value": 1, "names": ["python3"], "pids": [left], "method": METHOD,
+        assert usage["left_running"] == {"value": 1, "names": [NAME], "pids": [left], "method": METHOD,
                                          "kept": True}
         assert not gone(left, within=0.5), "kept running"
     finally:

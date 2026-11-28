@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -98,4 +99,13 @@ def disk(folder: str) -> Iterator[Disk]:
     try:
         yield Disk(at)
     finally:
-        _run(end)
+        # A disk image still busy a moment after the run (hdiutil exit 16, seen
+        # once on GitHub's macOS runner) is tried again; still busy after 5 s,
+        # the failure names what holds it.
+        for _ in range(10):
+            if _run(end, check=False).returncode == 0:
+                break
+            time.sleep(0.5)
+        else:
+            held = subprocess.run(["lsof", "+D", at], capture_output=True, text=True, check=False).stdout
+            raise AssertionError(f"{' '.join(end)} still failed after 5 s; open there:\n{held}")
