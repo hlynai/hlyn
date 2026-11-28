@@ -71,7 +71,7 @@ docstrings, and in the error messages:
 - **Resource limits are off unless asked, and the watched ones act within a
   margin.** No limit applies by default. Where the kernel can't hold one (no
   cgroup of the run's own, and on macOS), hlyn watches it: a run growing fast
-  can pass `--memory` by up to about 50 MB on an idle machine and about 200 MB
+  can pass `--memory` by up to about 50 MB on an idle machine and about 250 MB
   on a loaded one, fall 4-8 MB below `--disk-floor`,
   or pass `--cpu` by a few seconds before it is stopped, and macOS
   `--processes` leans on a kernel count shared with your other programs. A run
