@@ -153,3 +153,35 @@ def test_a_run_without_it_after_one_with_it_in_the_same_process_gets_no_tmpfs(tm
     assert first[0].endswith("/scratch") and first[1] == "bytes No space left on device"
     assert not second[0].endswith("/scratch") and second[1:3] == ["bytes ok", "files ok 3"]
     assert lines[2:] == ["second run exit 0"]
+
+
+@pytest.mark.parametrize(("size", "inodes"), [(1024, 1), (4096, 1), (64 << 20, 16384)],
+                         ids=["1KB", "4KB", "64MB"])
+def test_the_folder_is_the_users_alone_and_holds_one_file_a_page(monkeypatch, tmp_path, size, inodes):
+    """The scratch folder made 0700 (no other user may even pass through it),
+    and the tmpfs given one inode per 4 KB page, at least one."""
+    from hlyn.policy import Policy
+
+    monkeypatch.setattr(tmpfs.sys, "platform", "linux")
+    monkeypatch.setattr(procns, "possible", lambda: True)
+    monkeypatch.setattr(procns, "scratch", None)
+    old = os.umask(0o002)
+    try:
+        policy = Policy(log=False, tmp=str(tmp_path))
+        _, chosen, own, folder = tmpfs.prepare(policy, limits.Limits(scratch=size), False)
+    finally:
+        os.umask(old)
+    mode = os.stat(folder).st_mode & 0o777
+    print(f"--scratch {size}: {folder} mode {oct(mode)}, mount {procns.scratch}, own {own}")
+    assert mode == 0o700 and own and chosen.scratch_at == folder
+    assert procns.scratch == (folder, size, inodes)
+
+
+def test_macos_refuses_it_naming_the_flag(monkeypatch):
+    from hlyn.policy import Policy
+
+    monkeypatch.setattr(tmpfs.sys, "platform", "darwin")
+    with pytest.raises(Invalid) as refused:
+        tmpfs.prepare(Policy(log=False), limits.Limits(scratch=64 << 20), False)
+    print(refused.value)
+    assert str(refused.value) == "--scratch isn't available on macOS yet.\n      Run without --scratch"
