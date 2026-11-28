@@ -72,6 +72,7 @@ def test_a_runs_log_is_finished_closed_and_forgotten_before_its_close_is_answere
     assert w not in sinks.seen
     os.set_blocking(r, False)
     assert os.read(r, 10) == b""  # the run's write end was closed: end of file
+    sinks.finish()  # the writer ends, as at the proxy's exit: no thread outlives the test
 
 
 def test_finishing_a_run_never_waits_on_a_stalled_log():
@@ -91,7 +92,8 @@ def test_finishing_a_run_never_waits_on_a_stalled_log():
     took = time.monotonic() - began
     print(f"remove took {took * 1000:.1f} ms; queued past the limit: {sinks.dropped}")
     assert took < 0.1 and done is not None
-    os.close(r)
+    os.close(r)  # the stalled log's reader goes: the writer gives up its records and ends
+    sinks.finish()
 
 
 def failing(monkeypatch, fd, after: int):
