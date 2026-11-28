@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 from conftest import SRC, cgroup_ok, enforces, nproc_ok
@@ -265,3 +266,20 @@ def test_where_neither_tier_exists_the_refusal_says_why_and_what_would_allow_it(
         f"      namespace:  {why}\n                  allowed by: {allowed}\n"
         "      Run without --processes (hlyn probe shows what this machine allows)")
     assert all(len(line) <= 100 for line in f"hlyn: {said.value}".splitlines())  # as printed
+
+
+@counted
+def test_the_real_try_answers_quickly_and_leaves_no_child():
+    """The try itself, here where the kernel counts: None, in well under the
+    5 s its children sleep (a child that went its parent's way waited them
+    out), and nothing of it left to reap."""
+    began = time.monotonic()
+    got = nproc.possible()
+    took = time.monotonic() - began
+    time.sleep(0.2)
+    try:
+        left = os.waitpid(-1, os.WNOHANG)
+    except ChildProcessError:
+        left = None
+    print(f"possible() -> {got!r} in {took:.3f} s; left to reap: {left}")
+    assert got is None and took < 2.0 and left is None
