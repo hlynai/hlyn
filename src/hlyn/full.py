@@ -63,7 +63,7 @@ class Full:
         self.cpu_at = 0.0
 
     def watch_memory(self, read: Callable[[], int | None], cap: int, wake: int,
-                     how: Callable[[], str] = lambda: "") -> None:
+                     how: Callable[[], str]) -> None:
         """Watch the run's memory against `cap` in a thread (`watcher`):
         passing it wakes the launcher's loop (`wake`, its pipe), whose next
         `tick` ends the run at once. `how` says how the figure was had."""

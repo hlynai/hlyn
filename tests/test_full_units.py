@@ -249,6 +249,25 @@ def test_memory_with_no_stop_procedure_kills_the_command_s_group(world, capsys):
     assert world.signals == [("killpg", GATE, signal.SIGKILL)]
 
 
+def test_memory_with_no_stop_procedure_and_no_gate_kills_the_child(world, capsys):
+    """No command behind a gate (None): the launcher's child is killed, not
+    a group named None (that raised TypeError and the stop never came)."""
+    watch = full.Full(None, clock=world.clock)
+    watch.memory = Over(512 << 20, 600 << 20)
+    watch.tick(None, "", PID, None, end=None)
+    print(world.signals)
+    assert world.signals == [("kill", PID, signal.SIGKILL)] and watch.killed
+
+
+def test_what_an_emergency_stop_could_not_end_is_named(world, capsys):
+    watch = full.Full(None, clock=world.clock)
+    watch.memory = Over(512 << 20, 600 << 20)
+    watch.tick(None, "", PID, None, end=lambda: Ended(left=["sleep (pid 5)", "cat (pid 6)"]))
+    out = said(capsys)
+    print(out)
+    assert out.splitlines()[-1] == "hlyn: these could not be ended: sleep (pid 5), cat (pid 6)."
+
+
 class Floor:
     def __init__(self, hung: list[str], where: str = "/work") -> None:
         self.hung, self.where = hung, where
@@ -329,6 +348,20 @@ def test_cpu_at_exactly_the_limit_stops(world, capsys):
     watch.tick(None, "", PID, None, ask=world.ask)
     assert watch.stopped is not None
     assert world.rows == [("stopped", "cpu", "30s", 30.0, "watched by hlyn (a test)")]
+
+
+def test_a_helper_s_record_waiting_part_of_a_second_is_counted(world, capsys):
+    """Half a second waited, told by a helper: the stop comes 4.5 s later,
+    not 5 s after the next word (a wait under a second is still a wait)."""
+    watch = full.Full("/x/run.jsonl", clock=world.clock)
+    watch.hear("seal", 0.5)
+    world.now += 4.499
+    watch.tick(None, "", PID, None, ask=world.ask)
+    assert watch.stopped is None
+    world.now += 0.001
+    watch.tick(None, "", PID, None, ask=world.ask)
+    print(world.rows)
+    assert world.rows == [("stopped", "log-full", "5s", 5.0, "watched by hlyn")]
 
 
 def test_a_record_waiting_exactly_5_seconds_stops(world, capsys):
