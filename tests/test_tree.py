@@ -394,3 +394,44 @@ def test_each_process_is_told_before_its_children_are_read(monkeypatch):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
         family.wait(5)
+
+
+@pytest.mark.parametrize(("chain", "root", "under"), [
+    ({30: 20, 20: 10}, 10, True), ({30: 20, 20: 1}, 10, False), ({30: 1}, 1, True), ({30: 0}, 10, False),
+    ({}, 10, False)], ids=["grandchild", "orphan-to-init", "hlyn-is-init", "kernel-thread", "gone"])
+def test_a_process_is_signalled_only_if_it_descends_from_the_launcher(monkeypatch, chain, root, under):
+    """By its parents in /proc (fake here): the run's processes all descend
+    from the launcher, a subreaper; anything else is never signalled."""
+    monkeypatch.setattr(tree, "stat", lambda pid: (chain[pid], "S", 7) if pid in chain else None)
+    got = tree._under(30, root)
+    print(f"{chain}, root {root}: {got}")
+    assert got is under
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/proc is Linux's")
+def test_send_reaches_its_own_child_but_never_an_orphan_elsewhere():
+    """Real processes: a child of this process is signalled; a sleep left by a
+    shell that exited (an orphan, now another process's) is not, though it is
+    who it was."""
+    child = subprocess.Popen(["sleep", "30"])
+    shell = subprocess.run(["sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"], capture_output=True,
+                           text=True, check=True)
+    orphan = int(shell.stdout)
+    try:
+        time.sleep(0.1)
+        mine, theirs = tree.stat(child.pid), tree.stat(orphan)
+        assert mine is not None and theirs is not None
+        assert theirs[0] != os.getpid(), "this process is a subreaper: the orphan came to it"
+        refused = tree.send(orphan, theirs[2], signal.SIGTERM)
+        sent = tree.send(child.pid, mine[2], signal.SIGTERM)
+        code = child.wait(5)
+        print(f"orphan {orphan} (parent {theirs[0]}): sent {refused}; "
+              f"child {child.pid}: sent {sent}, exit {code}")
+        assert refused is False and tree.stat(orphan) is not None
+        assert sent is True and code == -signal.SIGTERM
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(orphan, signal.SIGKILL)
+        if child.poll() is None:
+            child.kill()
+            child.wait()

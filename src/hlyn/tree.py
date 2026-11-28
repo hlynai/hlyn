@@ -174,14 +174,32 @@ def still(pid: int, start: int) -> bool:
 
 
 def send(pid: int, start: int, number: int) -> bool:
-    """Signal `pid` only while it is the process that started at `start`."""
-    if not still(pid, start):
+    """Signal `pid` only while it is the process that started at `start`,
+    and only while it descends from this process (the launcher, a subreaper:
+    every process of the run does), checked again here, apart from how
+    `members` chose it, so no fault there can reach a process outside the
+    run (the macOS canary's twin of this, 2026-11-28)."""
+    if not still(pid, start) or not _under(pid, os.getpid()):
         return False
     try:
         os.kill(pid, number)
     except ProcessLookupError:
         return False
     return True
+
+
+def _under(pid: int, root: int) -> bool:
+    """Whether `pid` descends from `root`, by its parents in /proc."""
+    for _ in range(4096):  # a chain longer than any real one: a loop, or a race
+        got = stat(pid)
+        if got is None:
+            return False
+        if got[0] == root:  # first: hlyn may be pid 1 itself (a container's init)
+            return True
+        if got[0] <= 1:
+            return False
+        pid = got[0]
+    return False
 
 
 @dataclass
