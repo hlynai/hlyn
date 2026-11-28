@@ -37,8 +37,9 @@ HOG = ("import sys, time\nsys.stdin.readline()\nkeep = []\nfor _ in range({block
 # On GitHub's loaded macOS runner (a shared 3-core VM) the same run went 154
 # MB past (3 reads) and later 208 MB past (2 reads: the second began about
 # 40 ms after the first; 2026-11-28): the watcher shares the GIL with the busy
-# thread and a loaded VM schedules it late. The bound is the promise
-# SECURITY.md makes, about 250 MB on a loaded machine; it still fails a
+# thread and a loaded VM schedules it late. The bound is the figure SECURITY.md
+# gives for a test suite's load (250 MB; busier, it says, there is no bound:
+# 579 MB measured during a mutation sweep); it still fails a
 # watcher that isn't paced (1037 MB). The 5 ms switch interval (391 MB) is
 # now only 7 MB past it: that bug is pinned by the set-and-restore tests
 # below, not by this one.

@@ -71,8 +71,11 @@ docstrings, and in the error messages:
 - **Resource limits are off unless asked, and the watched ones act within a
   margin.** No limit applies by default. Where the kernel can't hold one (no
   cgroup of the run's own, and on macOS), hlyn watches it: a run growing fast
-  can pass `--memory` by up to about 50 MB on an idle machine and about 250 MB
-  on a loaded one, fall 4-8 MB below `--disk-floor`,
+  can pass `--memory` by up to about 50 MB on an idle machine; on a busy one by
+  as much as it grows before the machine lets hlyn look (measured: 250 MB under a
+  test suite, 579 MB, a whole 1 GB burst, on a runner busy with other work), so
+  where memory must hold, use Linux with a cgroup of the run's own (`hlyn probe`). It can fall
+  4-8 MB below `--disk-floor`,
   or pass `--cpu` by a few seconds before it is stopped, and macOS
   `--processes` leans on a kernel count shared with your other programs. A run
   without `--memory` can still use memory the machine needs. The record says
