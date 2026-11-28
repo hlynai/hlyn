@@ -9,9 +9,12 @@
 # job first runs its tests unmutated and keeps that log: a mutant "survives"
 # only against tests that ran, so the log shows which were skipped on this
 # runner (no user namespaces here). A module is scored only where that log
-# shows its deciding tests ran, not skipped. nproc and tmpfs are left out:
-# every test that decides them needs a namespace, so here every mutant
-# would "survive"; they run on tools/sdtest.sh and tools/linuxtest.sh.
+# shows its deciding tests ran, not skipped: each row's `ran` names them, and
+# tools/baseline_ran.py fails the job before any mutant runs if one didn't.
+# nproc and tmpfs are left out: every test that decides them needs a
+# namespace, so here every mutant would "survive"; disk too, whose deciding
+# tests mount a tmpfs (root). They run on tools/sdtest.sh and
+# tools/linuxtest.sh (tools/bedmut.sh).
 # Results and every survivor's diff are uploaded.
 #
 # Order: pytest-randomly, 31 seeds, the whole suite each; 31 random orders
@@ -34,21 +37,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {module: limits, os: ubuntu-24.04, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_oom.py tests/test_limits_rows.py tests/test_limits_help.py"}
-          - {module: full, os: ubuntu-24.04, tests: "tests/test_time.py tests/test_idle.py tests/test_stops.py tests/test_cpu.py tests/test_disk_floor.py tests/test_memory_watched.py tests/test_watcher.py tests/test_full_units.py"}
-          - {module: watcher, os: ubuntu-24.04, tests: "tests/test_watcher.py tests/test_memory_watched.py tests/test_disk_floor.py"}
-          - {module: memory, os: ubuntu-24.04, tests: "tests/test_memory.py tests/test_memory_watched.py tests/test_memory_lock.py tests/test_memory_figure.py"}
-          - {module: cpu, os: ubuntu-24.04, tests: "tests/test_cpu.py"}
-          - {module: disk, os: ubuntu-24.04, tests: "tests/test_disk_floor.py"}
-          - {module: cgroup, os: ubuntu-24.04, tests: "tests/test_cgroup.py tests/test_processes.py tests/test_memory.py tests/test_cgroup_sweep.py tests/test_cpu.py tests/test_cgroup_units.py"}
-          - {module: usage, os: ubuntu-24.04, tests: "tests/test_usage.py"}
-          - {module: tree, os: ubuntu-24.04, tests: "tests/test_tree.py tests/test_stops.py tests/test_leftovers.py tests/test_tree_units.py"}
-          - {module: processes, os: macos-15, tests: "tests/test_processes_mac.py tests/test_limits_escape.py tests/test_processes_count.py"}
-          - {module: processes, os: ubuntu-24.04, tests: "tests/test_processes_count.py tests/test_processes.py"}
-          - {module: canary, os: macos-15, tests: "tests/test_canary.py tests/test_sweep.py tests/test_idle.py tests/test_canary_send.py tests/test_canary_units.py"}
-          - {module: memory, os: macos-15, tests: "tests/test_memory_mac.py tests/test_watcher.py tests/test_memory_figure.py"}
-          - {module: cpu, os: macos-15, tests: "tests/test_cpu.py"}
-          - {module: limits, os: macos-15, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_limits_rows.py tests/test_limits_help.py"}
+          - {module: limits, os: ubuntu-24.04, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_oom.py tests/test_limits_rows.py tests/test_limits_help.py", ran: "tests/test_limits_env.py tests/test_file_size.py tests/test_files.py tests/test_limits_rows.py tests/test_limits_help.py"}
+          - {module: full, os: ubuntu-24.04, tests: "tests/test_time.py tests/test_idle.py tests/test_stops.py tests/test_cpu.py tests/test_disk_floor.py tests/test_memory_watched.py tests/test_watcher.py tests/test_full_units.py", ran: "tests/test_time.py tests/test_stops.py tests/test_memory_watched.py tests/test_watcher.py tests/test_full_units.py -tests/test_watcher.py::test_on_a_quiet_machine_a_fast_grower_is_stopped_near_the_cap"}
+          - {module: watcher, os: ubuntu-24.04, tests: "tests/test_watcher.py tests/test_memory_watched.py tests/test_disk_floor.py", ran: "tests/test_watcher.py tests/test_memory_watched.py -tests/test_watcher.py::test_on_a_quiet_machine_a_fast_grower_is_stopped_near_the_cap"}
+          - {module: memory, os: ubuntu-24.04, tests: "tests/test_memory.py tests/test_memory_watched.py tests/test_memory_lock.py tests/test_memory_figure.py", ran: "tests/test_memory.py tests/test_memory_watched.py"}
+          - {module: cpu, os: ubuntu-24.04, tests: "tests/test_cpu.py", ran: "tests/test_cpu.py::test_the_count_matches_what_the_run_used tests/test_cpu.py::test_past_the_limit_it_is_stopped tests/test_cpu.py::test_with_a_cgroup_the_kernels_count_is_used tests/test_cpu.py::test_what_hlyn_reaped_before_the_command_is_not_the_runs"}
+          - {module: cgroup, os: ubuntu-24.04, tests: "tests/test_cgroup.py tests/test_processes.py tests/test_memory.py tests/test_cgroup_sweep.py tests/test_cpu.py tests/test_cgroup_units.py", ran: "tests/test_cgroup_units.py tests/test_cgroup_sweep.py tests/test_memory.py tests/test_cpu.py::test_with_a_cgroup_the_kernels_count_is_used"}
+          - {module: usage, os: ubuntu-24.04, tests: "tests/test_usage.py", ran: "tests/test_usage.py -tests/test_usage.py::test_a_stop_is_in_the_record_once_there_is_room"}
+          - {module: tree, os: ubuntu-24.04, tests: "tests/test_tree.py tests/test_stops.py tests/test_leftovers.py tests/test_tree_units.py", ran: "tests/test_tree_units.py tests/test_stops.py"}
+          - {module: processes, os: macos-15, tests: "tests/test_processes_mac.py tests/test_limits_escape.py tests/test_processes_count.py", ran: "tests/test_processes_mac.py tests/test_processes_count.py"}
+          - {module: processes, os: ubuntu-24.04, tests: "tests/test_processes_count.py tests/test_processes.py", ran: "tests/test_processes_count.py"}
+          - {module: canary, os: macos-15, tests: "tests/test_canary.py tests/test_sweep.py tests/test_idle.py tests/test_canary_send.py tests/test_canary_units.py", ran: "tests/test_canary.py tests/test_sweep.py tests/test_idle.py tests/test_canary_send.py tests/test_canary_units.py"}
+          - {module: memory, os: macos-15, tests: "tests/test_memory_mac.py tests/test_watcher.py tests/test_memory_figure.py", ran: "tests/test_memory_mac.py tests/test_watcher.py tests/test_memory_figure.py -tests/test_watcher.py::test_on_a_quiet_machine_a_fast_grower_is_stopped_near_the_cap"}
+          - {module: cpu, os: macos-15, tests: "tests/test_cpu.py", ran: "tests/test_cpu.py::test_the_count_matches_what_the_run_used tests/test_cpu.py::test_past_the_limit_it_is_stopped tests/test_cpu.py::test_what_hlyn_reaped_before_the_command_is_not_the_runs tests/test_cpu.py::test_a_count_that_couldnt_be_made_is_said_in_the_record"}
+          - {module: limits, os: macos-15, tests: "tests/test_limits.py tests/test_limits_env.py tests/test_limits_escape.py tests/test_core.py tests/test_file_size.py tests/test_files.py tests/test_limits_rows.py tests/test_limits_help.py", ran: "tests/test_limits.py tests/test_limits_env.py tests/test_file_size.py tests/test_files.py tests/test_limits_rows.py tests/test_limits_help.py"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
     env:
@@ -84,6 +86,8 @@ jobs:
         run: |
           set -o pipefail  # a failing test fails the step (the default shell has no pipefail)
           python -m pytest -vv -rA -p no:cacheprovider ${{ matrix.tests }} 2>&1 | tee baseline.log
+      - name: its deciding tests ran (tools/baseline_ran.py), or this module isn't scored here
+        run: python tools/baseline_ran.py baseline.log ${{ matrix.ran }}
       - name: liveness control (a module broken on purpose must fail its tests, or no mutant would be seen)
         env:
           PYTHONDONTWRITEBYTECODE: "1"
