@@ -91,18 +91,16 @@ jobs:
           echo "liveness control: the broken module failed its tests, as it must"
       - name: mutation
         env:
-          # mutmut 2.5.1 counts only exit 1 as killed: pytest's 2 (a mutant that
-          # breaks collection, a syntax error among them) read as survived, so
-          # every failure is made 1. And no stale .pyc: Python reuses one whose
-          # source has the same whole-second mtime and size.
-          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONDONTWRITEBYTECODE: "1"  # see tools/mutant.sh
         run: |
           mutmut run --paths-to-mutate src/hlyn/${{ matrix.module }}.py --tests-dir tests \
-            --runner "sh -c 'find src tests -name __pycache__ -prune -exec rm -rf {} +; python -m pytest -x -p no:cacheprovider ${{ matrix.tests }} || exit 1'" \
+            --runner "sh tools/mutant.sh ${{ matrix.module }} ${{ matrix.tests }}" \
             --simple-output 2>&1 | tee mutation.log || true
           mutmut results 2>&1 | tee results.txt || true
           for id in $(mutmut result-ids survived 2>/dev/null); do echo "=== mutant $id"; mutmut show "$id"; done > survivors.txt 2>&1 || true
           for id in $(mutmut result-ids timeout 2>/dev/null); do echo "=== mutant $id"; mutmut show "$id"; done > timeouts.txt 2>&1 || true
+      - name: every kill names its test (tools/mutant_log.py)
+        run: python tools/mutant_log.py mutants.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -111,6 +109,7 @@ jobs:
             baseline.log
             liveness.log
             mutation.log
+            mutants.log
             results.txt
             survivors.txt
             timeouts.txt
