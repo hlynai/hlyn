@@ -356,8 +356,11 @@ def test_a_twin_removed_while_the_run_lasts_tells_nothing(tmp_path):
 @MAC
 def test_a_signal_goes_only_to_the_process_it_was_meant_for():
     """A pid the kernel gave to another process is never signalled: who it is
-    (uid, start, unique id) is checked first."""
-    sleeper = subprocess.Popen(["/bin/sleep", "30"])
+    (uid, start, unique id) is checked first. The sleeper is confined, as a
+    run's processes are (an unconfined one is never signalled: the next test)."""
+    sleeper = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)",
+                                "/bin/sleep", "30"])
+    time.sleep(0.2)  # sandbox-exec has applied the profile and exec'd sleep
     try:
         who = canary.ident(sleeper.pid)
         other = who._replace(unique=who.unique + 1)
@@ -374,6 +377,23 @@ def test_a_signal_goes_only_to_the_process_it_was_meant_for():
     finally:
         if sleeper.poll() is None:
             sleeper.kill()
+
+
+@MAC
+def test_an_unconfined_process_is_never_signalled_even_as_itself():
+    """The user's own programs aren't confined, a run's always are: an
+    unconfined sleeper with its true identity is refused, and lives."""
+    sleeper = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        who = canary.ident(sleeper.pid)
+        sent = canary.send(sleeper.pid, who, 15)
+        time.sleep(0.2)
+        alive = sleeper.poll() is None
+        print(f"{who}: sent {sent}, alive {alive}")
+        assert sent is False and alive
+    finally:
+        sleeper.kill()
+        sleeper.wait()
 
 
 @MAC

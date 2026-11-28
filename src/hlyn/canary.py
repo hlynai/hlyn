@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import functools
 import os
 import secrets
 import shutil
@@ -115,9 +116,23 @@ def _covered(folder: str, grants: Iterable[str] | bool) -> str | None:
     return None
 
 
-def send(pid: int, was: Ident, number: int, api: ctypes.CDLL | None = None) -> bool:
-    """Signal `pid` only while it is the process `was` described; whether it was sent."""
+def send(pid: int, was: Ident, number: int, api: ctypes.CDLL | None = None,
+         member: Callable[[int], bool] | None = None) -> bool:
+    """Signal `pid` only while it is the process `was` described and, given
+    `member`, while the run's canary still tells it as the run's: asked again
+    at the signal, so no mistake in choosing the targets can reach a process
+    outside the run (2026-11-28: a mutant of `sweep`'s test killed every
+    process of the user, GitHub's runner agent among them), and never one
+    that isn't confined. Whether it was sent."""
     if not same(pid, was, api):
+        return False
+    if member is not None and not member(pid):
+        return False
+    # And never an unconfined process: every process of a run is confined,
+    # the user's own programs (a terminal, an editor, a CI runner's agent)
+    # aren't. Asked here on its own, not through `member`, so that one fault
+    # there can't open both checks.
+    if (api or _api()).sandbox_check(pid, None, _CHECK_NONE) != 1:
         return False
     try:
         os.kill(pid, number)
@@ -173,7 +188,8 @@ def sweep(api: ctypes.CDLL | None = None) -> list[str]:
                         # is made before the file is written, HL-99) or an older
                         # hlyn's whose run may still be going. Left until stale.
                         continue
-            ended = [f"{who.name} (pid {pid})" for pid, who in told if send(pid, who, 9, lib)]
+            ended = [f"{who.name} (pid {pid})" for pid, who in told
+                     if send(pid, who, 9, lib, member=functools.partial(left.member, api=lib))]
             left.remove()
             runs += 1
             done.extend(ended)
@@ -197,10 +213,9 @@ class Canary:
         self.tested: list[str | None] = []  # the self-test's answer, once asked
         self.told: dict[tuple[int, int], Ident | None] = {}  # (pid, unique id): who, if the run's
 
-    @staticmethod
-    def send(pid: int, was: object, number: int) -> bool:
-        """`send`, for `tree.stop`."""
-        return isinstance(was, Ident) and send(pid, was, number)
+    def send(self, pid: int, was: object, number: int) -> bool:
+        """`send`, for `tree.stop`: only to a process this canary still tells."""
+        return isinstance(was, Ident) and send(pid, was, number, member=self.member)
 
     @staticmethod
     def named(pid: int) -> str:
