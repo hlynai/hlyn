@@ -31,6 +31,11 @@ Anything that lets a confined process reach past its policy:
 - reaching another agent's process, memory, signals, or descriptors when the
   policy did not allow it,
 - removing, weakening, or escaping the confinement after it has been applied,
+- undoing a resource limit the run was given: raising its rlimits back
+  (`--processes`, `--file-size`, `--files`, crash dumps), leaving the run's
+  cgroup or writing its limits, lowering its `oom_score_adj`, resetting its
+  process count in a namespace of its own, or keeping a program running after
+  the command ends without `--keep-running`,
 - `seal` returning success when the kernel applied less than the whole policy.
 
 That last one matters as much as the rest. Reporting a boundary that is not
@@ -63,6 +68,14 @@ docstrings, and in the error messages:
   in (its path and the names in it, not the files), because macOS reports a
   folder's path only to a program that may read it.
 - **Linux before 7.2: a confined program can signal its own process group.** A kernel flaw lets some signals pass Landlock's signal scope. `hlyn.run(fn)` and runs through the gate keep the command in a group of its own; `hlyn.on()`, and a direct `hlyn run` with no gate, leave it in the caller's, so anything else in that group can be signalled. Fixed in the kernel from 7.2; until then use `hlyn.run(fn)` for code you don't trust.
+- **Resource limits are off unless asked, and the watched ones act within a
+  margin.** No limit applies by default. Where the kernel can't hold one (no
+  cgroup of the run's own, and on macOS), hlyn watches it: a run growing fast
+  can pass `--memory` by up to about 140 MB, fall 4-8 MB below `--disk-floor`,
+  or pass `--cpu` by a few seconds before it is stopped, and macOS
+  `--processes` leans on a kernel count shared with your other programs. A run
+  without `--memory` can still use memory the machine needs. The record says
+  how each limit was held.
 - **A kernel below Landlock ABI 6 cannot be used.** hlyn refuses to seal rather
   than enforcing part of the policy.
 - **A policy that grants something dangerous is doing as it was told.**
@@ -108,7 +121,7 @@ maintainers' design notes, which are private.
 3. **Unix sockets in three corners.** On Linux 7.1 and newer with the network off or limited to ports, no gate runs, and Landlock allows every socket file inside a write-granted folder: a refused socket (a resolver's, D-Bus, `docker.sock`) that sits in one is reachable. `hlyn show` warns when a grant holds one. And before 7.1, a unix datagram socket handed to the agent by a process outside (`SCM_RIGHTS`, over a socket the policy already lets it reach) can send to any socket file by name. And before 7.1 with the network limited to ports, where hlyn's gate can't take a copy of a program's socket (a stock `docker run` refuses `pidfd_getfd`; `hlyn probe` says so), it lets each TCP `connect()` run for Landlock to check its port, and a program that races its own threads can have such a call reach a socket file instead (found by reading the kernel's source, not measured). Everything else is checked without a race. Every unix `connect()` and `sendto()` naming a path: the gate connects the socket file it checked itself (0 races won in 10 million tries, against 611-781 in 3,000 before). Every other `connect()` while the gate checks socket files: the gate answers it without letting it run. Unix datagram sockets, whose `sendmsg` can name any socket file where no filter can read it: while the network is limited on Linux before 7.1 none can be made, and `hlyn.on()` refuses to seal while one is open (5.3). From 7.1 the kernel checks each datagram's path against the write grants (built, not yet run on a 7.1 kernel). TCP is unaffected.
 4. **Other programs on the same Mac.** On macOS, `localhost:P` also matches the machine's own network addresses. A process outside the environment that listens on P at the Mac's LAN address could receive agent traffic.
 5. **Behind a corporate proxy.** The address checks are skipped when chaining to a corporate proxy (5.5).
-6. **Kernel bugs, side channels, and denial of service against the machine.** These are the same as for the rest of hlyn. For tenants who may be hostile to each other, use a microVM outer boundary; nono and Sandlock both say the same.
+6. **Kernel bugs, side channels, and denial of service against the machine.** These are the same as for the rest of hlyn. Resource limits narrow the last when you ask for them (`--processes`, `--memory`, `--cpu`, `--time`, `--disk-floor`, `--file-size`, `--files`, `--scratch`): a run that passes one is stopped, and the record says how each was held. They are off by default. For tenants who may be hostile to each other, use a microVM outer boundary; nono and Sandlock both say the same.
 7. **Services you allow on this machine.** An address or `localhost:PORT` entry makes that service part of the boundary. A local HTTP or SOCKS proxy, Tor (9050), Docker's API (2375, 2376), the Kubernetes API (6443) or a kubelet (10250) each give full onward reach. hlyn warns when an entry names one of those ports:
    ```
    hlyn: localhost:2375 is Docker's API port. An agent that reaches it controls this
