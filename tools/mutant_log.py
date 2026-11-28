@@ -35,7 +35,8 @@ def unproven(code: int, rest: str) -> str | None:
         # A survivor ran every test: pytest's summary says so. Without it the
         # run was cut short (a mutant calling os._exit(0) in the test process:
         # nproc, 2026-11-28) and survived nothing.
-        ran = re.search(r"=+ [0-9]+ passed[^=]* in [0-9.]+s", rest)
+        # pytest frames it in "=" only on a terminal: "59 passed, 9 skipped in 9.85s".
+        ran = re.search(r"^=* ?[0-9]+ passed[^\n]* in [0-9.]+s", rest, re.MULTILINE)
         return None if ran and not re.search(r"[0-9]+ (failed|error)", ran.group(0)) else \
             "exit 0 without pytest's summary of tests passed: the run ended early"
     named = [line for line in rest.splitlines() if line.startswith(("FAILED ", "ERROR "))]
