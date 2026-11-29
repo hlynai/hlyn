@@ -1224,8 +1224,11 @@ def _spawn(
     `keep` lists descriptors to pass on (fds.py); the caller adds its own.
     `last` runs after the seal, just before exec: the run's rlimits, which
     sealing itself must not be held to (it opens files)."""
-    from . import fds
+    from . import caps, fds
 
+    # Root's capabilities go just before exec (caps.py, HL-104); the C library
+    # is loaded now, as nothing can be read once the run is sealed.
+    libc = caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
     run, argv, plan = _prepare(cmd, plan)
     closed = _neutral(plan)
     fds.shut((*keep, *_usable()))
@@ -1235,6 +1238,8 @@ def _spawn(
         log.leave(plan.log)
     if last is not None:
         last()
+    if libc is not None:
+        caps.drop(libc)  # root starts with no capabilities
     # No shell, deliberately: the command is executed as given, so nothing in
     # it is ever interpreted as shell syntax.
     os.execv(run, argv)  # noqa: S606

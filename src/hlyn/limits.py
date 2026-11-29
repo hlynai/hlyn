@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass
@@ -257,8 +256,6 @@ class Limits:
         import resource
         import signal
 
-        if sys.platform == "linux" and os.geteuid() == 0:
-            _without_sys_resource()
         if self.file_size is not None:
             resource.setrlimit(resource.RLIMIT_FSIZE, (self.file_size, self.file_size))
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -290,26 +287,6 @@ class Limits:
             _, hard = resource.getrlimit(resource.RLIMIT_CORE)
             least = 1 if hard == resource.RLIM_INFINITY or hard >= 1 else 0
             resource.setrlimit(resource.RLIMIT_CORE, (least, least))
-
-
-def _without_sys_resource() -> None:
-    """Linux, as root, just before exec: CAP_SYS_RESOURCE out of the command's
-    bounding set. With it a process raises its own hard limits, so a command
-    run as root undid --file-size, --files and the core limit (measured on the
-    root test bed, 2026-11-28: raised (524288, 1048576) to unlimited). After
-    exec, root's capabilities are what the bounding set allows
-    (capabilities(7)), so the command never has it. Refused, the command
-    doesn't start: its limits would be its own to lift."""
-    import ctypes
-    import ctypes.util
-
-    from .error import Error
-
-    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
-    if libc.prctl(24, 24, 0, 0, 0) != 0:  # PR_CAPBSET_DROP, CAP_SYS_RESOURCE
-        err = ctypes.get_errno()
-        raise Error(f"couldn't take CAP_SYS_RESOURCE from the command ({os.strerror(err)}): as root it "
-                    "could raise its own limits.\n      Run hlyn as an ordinary user")
 
 
 DEFAULT = Limits()  # what a run gets with no limit flag

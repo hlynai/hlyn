@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Linux: a command run as root starts with no capabilities (HL-104).
+
+Root keeps every capability under Landlock and seccomp, and some reach past
+them: measured on the root test bed (2026-11-29; the probes are in
+tests/test_caps.py), a root command under hlyn could set the host clock
+(CAP_SYS_TIME), change the network it shares (CAP_NET_ADMIN), reprioritise
+processes outside the run (CAP_SYS_NICE), make files undeletable
+(CAP_LINUX_IMMUTABLE), give files away (CAP_CHOWN), leave a file capability
+on a binary (CAP_SETFCAP) and raise its own limits (CAP_SYS_RESOURCE).
+
+So all of them go, as bubblewrap does by default ("By default no caps are
+left in the sandboxed process", bwrap(1)) and as `setpriv --inh-caps=-all
+--bounding-set=-all` does, in setpriv's order: every capability out of the
+bounding set (CAP_SETPCAP, which each drop needs, last), then the ambient
+and inheritable sets cleared. After exec, root's permitted and effective
+sets are what the bounding and inheritable sets allow (capabilities(7)):
+none. Refused at any step, the command doesn't start: it would keep powers
+the run was meant to have taken away.
+
+Raw prctl(2) and capset(2), as the rest of hlyn calls the kernel: the last
+capability is found by asking PR_CAPBSET_READ until EINVAL, since /proc is
+closed once the run is sealed.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+
+from .error import Error
+
+_CAPBSET_READ, _CAPBSET_DROP = 23, 24
+_CAP_AMBIENT, _AMBIENT_CLEAR_ALL = 47, 4
+_SETPCAP = 8
+_VERSION_3 = 0x20080522
+_MOST = 64  # far past any kernel's last capability (40 on Linux 7.0)
+
+
+def libc() -> ctypes.CDLL:
+    """The C library, loaded (before the run is sealed: it reads files)."""
+    return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+
+
+def bounding(lib: ctypes.CDLL | None = None) -> list[int]:
+    """The capabilities in this process's bounding set."""
+    lib = lib or libc()
+    held = []
+    for cap in range(_MOST):
+        got = lib.prctl(_CAPBSET_READ, cap, 0, 0, 0)
+        if got < 0:  # EINVAL: past the kernel's last capability
+            break
+        if got == 1:
+            held.append(cap)
+    return held
+
+
+def drop(lib: ctypes.CDLL) -> None:
+    """Every capability out of this process before it execs (Linux, root).
+    `lib` is the C library, loaded before the seal (`libc`)."""
+
+    def refused(what: str) -> Error:
+        err = ctypes.get_errno()
+        return Error(f"couldn't take the command's capabilities away ({what}: {os.strerror(err)}): as root "
+                     "it could undo what hlyn confines.\n      Run hlyn as an ordinary user")
+
+    held = bounding(lib)
+    for cap in [c for c in held if c != _SETPCAP] + [c for c in held if c == _SETPCAP]:
+        if lib.prctl(_CAPBSET_DROP, cap, 0, 0, 0) != 0:
+            raise refused(f"capability {cap}")
+    if lib.prctl(_CAP_AMBIENT, _AMBIENT_CLEAR_ALL, 0, 0, 0) != 0:
+        raise refused("the ambient set")
+    header = (ctypes.c_uint32 * 2)(_VERSION_3, 0)
+    data = (ctypes.c_uint32 * 6)()  # two {effective, permitted, inheritable}: low words, then high
+    if lib.capget(header, data) != 0:
+        raise refused("reading its sets")
+    data[2] = data[5] = 0  # inheritable
+    if lib.capset(header, data) != 0:
+        raise refused("the inheritable set")
