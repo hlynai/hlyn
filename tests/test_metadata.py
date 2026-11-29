@@ -21,7 +21,7 @@ import sys
 import textwrap
 
 import pytest
-from conftest import ROOT, SRC, enforces
+from conftest import ROOT, SRC, enforces, outer_seccomp
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="the gate is Linux's"),
@@ -272,8 +272,21 @@ def test_a_libseccomp_that_does_not_know_a_newer_call_still_builds_the_filter_an
     import platform
 
     major, minor = (int(part) for part in platform.release().split(".")[:2])
-    # Left out exactly when this kernel has the call (6.13 and newer).
-    assert left == (["setxattrat"] if (major, minor) >= (6, 13) else [])
+    # Left out exactly when this kernel has the call (6.13 and newer), as this
+    # process sees it: under an outer filter (Docker's stock profile) the call
+    # may answer ENOSYS whatever the version says, and then there is nothing
+    # to filter. There the kernel's own answer is the reference.
+    has = (major, minor) >= (6, 13)
+    if outer_seccomp():
+        import ctypes
+        import errno
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        ctypes.set_errno(0)
+        libc.syscall(ctypes.c_long(463), ctypes.c_long(-1), *(ctypes.c_long(0),) * 5)
+        has = ctypes.get_errno() != errno.ENOSYS
+        print(f"outer seccomp filter: setxattrat answers errno {ctypes.get_errno()}")
+    assert left == (["setxattrat"] if has else [])
 
 
 FLAGS = """

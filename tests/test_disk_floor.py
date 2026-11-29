@@ -19,7 +19,7 @@ import textwrap
 import time
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, has_cap
 
 from hlyn import disk
 
@@ -69,6 +69,9 @@ def small():
     """A 300 MB tmpfs, mounted for the test (root, Linux)."""
     if sys.platform != "linux" or os.geteuid() != 0:
         pytest.skip("mounting a tmpfs needs root on Linux (tools/linuxtest.sh)")
+    if not has_cap(21):
+        pytest.skip("this root can't mount: no CAP_SYS_ADMIN (Docker's stock capabilities; "
+                    "tools/linuxtest.sh)")
     where = "/mnt/hlyn-floor-test"
     os.makedirs(where, exist_ok=True)
     subprocess.run(["mount", "-t", "tmpfs", "-o", "size=300m", "tmpfs", where], check=True)

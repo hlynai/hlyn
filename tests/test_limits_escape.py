@@ -21,7 +21,7 @@ import sys
 import textwrap
 
 import pytest
-from conftest import SRC, enforces, nproc_ok
+from conftest import SRC, enforces, has_cap, nproc_ok
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 MAC_BACKSTOP = pytest.mark.skipif(sys.platform != "darwin",
@@ -189,5 +189,8 @@ def caps(confined: bool) -> tuple[int, int]:
 def test_as_root_the_command_has_no_cap_sys_resource():
     """Under hlyn the command has CAP_SYS_RESOURCE in neither set; the same
     program run as root without hlyn has it in both (the twin)."""
+    if not has_cap(24, "CapBnd"):
+        pytest.skip("this root has no CAP_SYS_RESOURCE to take (Docker's stock capabilities; "
+                    "tools/linuxtest.sh)")
     assert caps(confined=False) == (1, 1)
     assert caps(confined=True) == (0, 0)

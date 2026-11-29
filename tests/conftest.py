@@ -86,6 +86,30 @@ if not BED <= FEATURES:
     raise RuntimeError(f"HLYN_BED_HAS names {sorted(BED - FEATURES)}: the features are {sorted(FEATURES)}")
 
 
+def has_cap(bit: int, field: str = "CapEff") -> bool:
+    """Linux: whether this process holds capability `bit` in `field` (CapEff,
+    CapBnd) of /proc/self/status. Docker's stock root lacks CAP_SYS_ADMIN (21)
+    and CAP_SYS_RESOURCE (24); its privileged root has both."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith(field + ":"):
+                    return bool(int(line.split()[1], 16) >> bit & 1)
+    except OSError:
+        pass
+    return False
+
+
+def outer_seccomp() -> bool:
+    """Linux: whether a seccomp filter already holds this process (Docker's
+    stock profile: Seccomp 2), which may answer calls the kernel has."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            return any(line.split() == ["Seccomp:", "2"] for line in fh)
+    except OSError:
+        return False
+
+
 def feature(name: str, why: str | None) -> bool:
     """Whether a feature the tests need is here (`why` None), else why not.
     On a bed that says it has `name`, its absence fails the run."""
