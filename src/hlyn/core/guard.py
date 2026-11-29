@@ -1101,6 +1101,11 @@ class Guard:
                 mode = word(1 if name in ("chmod", "fchmod") else 2)
                 if where.parent is not None:
                     return errno.EOPNOTSUPP  # fchmodat2 on a link: the kernel's answer
+                # No set-ID file is left behind (HL-104): set-user-ID never (the
+                # seal's filter refuses it first), set-group-ID only on a folder,
+                # which is ordinary group sharing; the filter can't tell the two.
+                if mode & 0o4000 or (mode & 0o2000 and not stat.S_ISDIR(os.stat(where.path).st_mode)):
+                    return errno.EPERM
                 os.chmod(where.path, mode & 0o7777)
             elif "chown" in name:
                 first = 1 if name in ("chown", "lchown", "fchown") else 2

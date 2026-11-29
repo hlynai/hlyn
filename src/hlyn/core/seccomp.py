@@ -539,6 +539,58 @@ def unfiltered() -> list[str]:
     return out
 
 
+SETUID, SETGID = 0o4000, 0o2000
+_OPENAT2 = 437  # the same number on every architecture
+
+
+def setid() -> None:
+    """Add a filter that refuses the set-user-ID bit, and on a created file
+    the set-group-ID bit too (EPERM), on top of the seal (HL-104).
+
+    A file the run leaves in a writable grant with these bits runs, for
+    whoever starts it later, as the file's owner: as root's, a way back in
+    to root. No capability is needed to set them on a file one owns, so
+    dropping root's (caps.py) doesn't stop it: measured on the root bed,
+    2026-11-29, chmod 4755 kept the bit. The modes are plain arguments, so
+    the kernel's own filter checks them: chmod, fchmod, fchmodat and
+    fchmodat2 (set-user-ID; set-group-ID on a folder is ordinary group
+    sharing and stays), open, openat and creat that create a file, and
+    mknod(at) (either bit). openat2 keeps its mode in a struct no filter can
+    read: refused as a kernel without it refuses it (ENOSYS), and programs
+    fall back to openat. Filters stack, and the strictest answer wins (as
+    `alone`); loaded last in the seal, after hlyn's own openat2."""
+    api = lib()
+    ctx = api.seccomp_init(ALLOW)
+    if not ctx:
+        raise Failed("libseccomp could not create a filter context")
+    tmpfile = getattr(os, "O_TMPFILE", 0) & ~os.O_DIRECTORY
+    try:
+        for name, mode in (("chmod", 1), ("fchmod", 1), ("fchmodat", 2)):
+            _rule(ctx, ERROR | EPERM, name, [Arg(mode, MASKED, SETUID, SETUID)])
+        if _nr("fchmodat2") != BAD:
+            _rule(ctx, ERROR | EPERM, "fchmodat2", [Arg(2, MASKED, SETUID, SETUID)])
+        else:  # a libseccomp that doesn't know it by name: by number, else the seal refuses it already
+            arg = (Arg * 1)(Arg(2, MASKED, SETUID, SETUID))
+            if api.seccomp_rule_add_array(ctx, ERROR | EPERM, LATE["fchmodat2"], 1, arg) != 0 \
+                    and LATE["fchmodat2"] not in _missed:
+                raise Failed("could not add a seccomp rule for 'fchmodat2'")
+        for bit in (SETUID, SETGID):
+            for name, flags, mode in (("open", 1, 2), ("openat", 2, 3)):
+                for made in (os.O_CREAT, tmpfile):
+                    if made:
+                        _rule(ctx, ERROR | EPERM, name,
+                              [Arg(flags, MASKED, made, made), Arg(mode, MASKED, bit, bit)])
+            _rule(ctx, ERROR | EPERM, "creat", [Arg(1, MASKED, bit, bit)])
+            _rule(ctx, ERROR | EPERM, "mknod", [Arg(1, MASKED, bit, bit)])
+            _rule(ctx, ERROR | EPERM, "mknodat", [Arg(2, MASKED, bit, bit)])
+        if api.seccomp_rule_add_array(ctx, ERROR | ENOSYS, _OPENAT2, 0, None) != 0:
+            raise Failed("could not add a seccomp rule for 'openat2'")
+        if api.seccomp_load(ctx) != 0:
+            raise Failed("the kernel refused the filter that keeps set-user-ID files from being made")
+    finally:
+        api.seccomp_release(ctx)
+
+
 def alone() -> None:
     """Add a filter that refuses every `connect` and every send with an
     address (EPERM), on top of whatever this process is already sealed with.

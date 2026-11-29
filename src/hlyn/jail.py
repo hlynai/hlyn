@@ -629,6 +629,10 @@ def _seal(
         if closed:
             more["closed"] = closed
 
+    if sys.platform == "linux":
+        from .core import seccomp
+
+        seccomp.setid()  # last: no set-user-ID file is made, the seal's own opens done (HL-104)
     _sealed = True
     log.seal(plan, back().__name__, level, box, **more)
 
