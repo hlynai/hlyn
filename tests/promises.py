@@ -61,8 +61,9 @@ PROMISES: list[dict[str, object]] = [
                     "test_caps.py::test_ordinary_modes_and_group_shared_folders_still_work"],
         "gap": ("Linux, as root on the aarch64 bed (7.0) and on x86_64 (GitHub's root step); each refusal "
                 "is checked against root unconfined in the same test. macOS drops set-ID bits itself "
-                "(Seatbelt); root's powers there are not covered. An ordinary user's run can still make "
-                "a set-user-ID file of its own user with openat2 (kept for a nested hlyn). Fedora and older "
+                "(Seatbelt); root's powers there are not covered. openat2 is refused only to a root command "
+                "(an exec): an ordinary user's run, and hlyn.on() or hlyn.run(fn) as root (hlyn's own code "
+                "uses it after the seal), can still make a set-user-ID file with it. Fedora and older "
                 "kernels not yet: HL-103"),
     },
     {
