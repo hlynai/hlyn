@@ -152,7 +152,13 @@ def become(
     """
     import resource  # noqa: F401 - loaded now: relay() needs it, and nothing may be imported after fork
 
-    from . import helpers
+    from . import caps, helpers
+    from .error import Error
+
+    # A root run's gate serves it with no capabilities either (caps.py,
+    # HL-104): it does metadata calls for the command, and with root's own it
+    # gave files away and set file capabilities the command no longer could.
+    lib = caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
 
     global _handoff, pid
 
@@ -203,6 +209,14 @@ def become(
         # Both sides set the group, as shells do, so neither order loses.
         with contextlib.suppress(OSError):
             os.setpgid(child, child)
+    if lib is not None:
+        try:
+            caps.drop(lib, keep=(caps.SYS_PTRACE,))
+        except Error as exc:  # the gate keeps nothing it shouldn't: the run ends here, said
+            print(f"hlyn: {exc}", file=sys.stderr)
+            with contextlib.suppress(OSError):
+                os.kill(child, signal.SIGKILL)
+            os._exit(1)
     for fd in close:
         with contextlib.suppress(OSError):
             os.close(fd)

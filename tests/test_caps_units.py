@@ -24,7 +24,6 @@ class Libc:
         self.last, self.refuse = last, refuse
         self.held = set(range(last + 1))
         self.calls: list[tuple] = []
-        self.inheritable = (0xFFFFFFFF, 0xFF)
 
     def prctl(self, option, arg, *rest):
         if option == 23:  # PR_CAPBSET_READ
@@ -38,24 +37,34 @@ class Libc:
 
     def capget(self, header, data):
         self.calls.append(("capget",))
-        data[2], data[5] = self.inheritable
+        for word in range(6):  # every set held (low words all 32 capabilities, high words the rest)
+            data[word] = 0xFFFFFFFF if word < 3 else 0x1FF
         return -1 if self.refuse == ("capget",) else 0
 
     def capset(self, header, data):
-        self.calls.append(("capset", data[2], data[5]))
+        self.calls.append(("capset", *data))
         if self.refuse == ("capset",):
             return -1
-        self.inheritable = (data[2], data[5])
         return 0
 
 
-def test_every_capability_goes_setpcap_last_then_ambient_and_inheritable():
+def test_every_capability_goes_setpcap_last_then_ambient_and_the_rest():
     lib = Libc()
     caps.drop(lib)
     drops = [arg for kind, *rest in lib.calls if kind == "prctl" and rest[0] == 24 for arg in rest[1:]]
     print(lib.calls[-4:], "dropped", len(drops))
     assert sorted(drops) == list(range(41)) and drops[-1] == SETPCAP and lib.held == set()
-    assert lib.calls[-3:] == [("prctl", 47, 4), ("capget",), ("capset", 0, 0)] and lib.inheritable == (0, 0)
+    assert lib.calls[-3:] == [("prctl", 47, 4), ("capget",), ("capset", 0, 0, 0, 0, 0, 0)]
+
+
+def test_the_gate_keeps_sys_ptrace_alone():
+    """The gate's drop: every capability but SYS_PTRACE (19) out of the
+    bounding set, and 19 alone left effective and permitted, none
+    inheritable."""
+    lib = Libc()
+    caps.drop(lib, keep=(caps.SYS_PTRACE,))
+    print(lib.calls[-1], sorted(lib.held))
+    assert lib.held == {19} and lib.calls[-1] == ("capset", 1 << 19, 1 << 19, 0, 0, 0, 0)
 
 
 def test_the_last_capability_is_asked_of_the_kernel_not_assumed():
@@ -70,7 +79,7 @@ def test_the_last_capability_is_asked_of_the_kernel_not_assumed():
 @pytest.mark.parametrize(("refuse", "what"), [
     (("prctl", 24, 21), "capability 21"), (("prctl", 24, SETPCAP), "capability 8"),
     (("prctl", 47), "the ambient set"), (("capget",), "reading its sets"),
-    (("capset",), "the inheritable set")],
+    (("capset",), "its own sets")],
     ids=["a-capability", "setpcap", "ambient", "capget", "capset"])
 def test_a_refusal_at_any_step_stops_the_command_naming_it(monkeypatch, refuse, what):
     monkeypatch.setattr(caps.ctypes, "get_errno", lambda: errno.EPERM)

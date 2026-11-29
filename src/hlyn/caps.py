@@ -15,7 +15,8 @@ left in the sandboxed process", bwrap(1)) and as `setpriv --inh-caps=-all
 bounding set (CAP_SETPCAP, which each drop needs, last), then the ambient
 and inheritable sets cleared. After exec, root's permitted and effective
 sets are what the bounding and inheritable sets allow (capabilities(7)):
-none. Refused at any step, the command doesn't start: it would keep powers
+none; the effective and permitted sets are cleared as well, for a process
+that goes on without an exec (the gate). Refused at any step, the command doesn't start: it would keep powers
 the run was meant to have taken away.
 
 Raw prctl(2) and capset(2), as the rest of hlyn calls the kernel: the last
@@ -56,16 +57,23 @@ def bounding(lib: ctypes.CDLL | None = None) -> list[int]:
     return held
 
 
-def drop(lib: ctypes.CDLL) -> None:
-    """Every capability out of this process before it execs (Linux, root).
-    `lib` is the C library, loaded before the seal (`libc`)."""
+SYS_PTRACE = 19  # the gate's one: it reads the command's memory and takes its descriptors
+
+
+def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = ()) -> None:
+    """Every capability out of this process but `keep` (Linux, root): the
+    command's before it execs (keeps none), the gate's before it serves
+    (keeps SYS_PTRACE: after exec a root command whose capabilities changed
+    is not dumpable, and reading its memory or taking its descriptors then
+    needs it: without it every metadata call failed, EFAULT and EBADF,
+    2026-11-29). `lib` is the C library, loaded before the seal (`libc`)."""
 
     def refused(what: str) -> Error:
         err = ctypes.get_errno()
         return Error(f"couldn't take the command's capabilities away ({what}: {os.strerror(err)}): as root "
                      "it could undo what hlyn confines.\n      Run hlyn as an ordinary user")
 
-    held = bounding(lib)
+    held = [cap for cap in bounding(lib) if cap not in keep]
     for cap in [c for c in held if c != _SETPCAP] + [c for c in held if c == _SETPCAP]:
         if lib.prctl(_CAPBSET_DROP, cap, 0, 0, 0) != 0:
             raise refused(f"capability {cap}")
@@ -75,6 +83,9 @@ def drop(lib: ctypes.CDLL) -> None:
     data = (ctypes.c_uint32 * 6)()  # two {effective, permitted, inheritable}: low words, then high
     if lib.capget(header, data) != 0:
         raise refused("reading its sets")
-    data[2] = data[5] = 0  # inheritable
+    kept = sum(1 << cap for cap in keep)
+    for word in range(3):  # effective, permitted, inheritable: only `keep`, exec or not (none inheritable)
+        data[word] = kept & 0xFFFFFFFF if word < 2 else 0
+        data[word + 3] = kept >> 32 if word < 2 else 0
     if lib.capset(header, data) != 0:
-        raise refused("the inheritable set")
+        raise refused("its own sets")
