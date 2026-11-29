@@ -1118,6 +1118,7 @@ def test_a_slow_head_is_cut_off_at_the_wait_limit():
 
     got, took = run(scenario())
     print(f"closed after {took:.2f} s with {got!r}")
+    # timed: wait=0.5 s; not cut off, the slow head holds the connection for ever
     assert got == b"" and 0.4 < took < 2.5
 
 
@@ -1205,6 +1206,7 @@ def test_an_idle_tunnel_is_closed():
 
     end, took = run(scenario())
     print(f"idle tunnel closed after {took:.2f} s ({end!r})")
+    # timed: an idle tunnel left open stays open for ever
     assert end == b"" and took < 7
 
 

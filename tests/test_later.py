@@ -153,6 +153,7 @@ def test_a_wide_tree_is_bounded_and_fast(tmp_path):
     spent = time.monotonic() - start
     print(f"{spent:.2f}s over 801 folders")
     assert names(hits, work) == [".git/hooks"]
+    # timed: an unbounded walk of the wide tree takes minutes
     assert spent < 10
 
 

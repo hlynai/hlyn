@@ -282,4 +282,5 @@ def test_the_real_try_answers_quickly_and_leaves_no_child():
     except ChildProcessError:
         left = None
     print(f"possible() -> {got!r} in {took:.3f} s; left to reap: {left}")
+    # timed: a child that went the parent's way waits out its 5 s sleep
     assert got is None and took < 2.0 and left is None

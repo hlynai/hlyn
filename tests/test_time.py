@@ -65,6 +65,7 @@ CHILD = textwrap.dedent("""
 
 def test_a_run_past_its_time_is_stopped_with_124_and_the_flag_named(tmp_path):
     done, took = run(tmp_path, SLEEPS, "--time", "2s")
+    # timed: --time 2s against a sleep that outlasts it by far: late or never is far past 6 s
     assert done.returncode == 124 and 2 <= took < 6
     assert done.stderr.startswith("hlyn: ✗ stopping the command: it ran for --time 2s.\n"
                                   "      Give it longer with --time, e.g. --time 4s\n")
@@ -81,11 +82,13 @@ def test_a_program_trapping_sigterm_saves_its_work(tmp_path):
     assert done.returncode == 124 and (tmp_path / "out" / "saved").read_text() == "saved"
     # Asked at 2 s, saved 1.5 s later (6.4 s in all on GitHub's slower runner);
     # ended after the grace would be 2 s + GRACE.
+    # timed: ended after the grace is 2 s + GRACE or more: the bound is that line
     assert took < 2 + GRACE, "it was ended after the grace, not when asked"
 
 
 def test_one_that_ignores_being_asked_is_ended_after_the_grace(tmp_path):
     done, took = run(tmp_path, DEAF, "--time", "2s")
+    # timed: asked at 2 s, ended after the 10 s grace; not ended is for ever
     assert done.returncode == 124 and 12 <= took < 20
 
 

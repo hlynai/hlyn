@@ -335,6 +335,7 @@ def test_a_run_whose_record_stays_full_is_stopped(tmp_path):
     with disk(str(tmp_path)) as small:
         log = small.record(ROOM)
         status, err, took = run(log, LONG, [])
+        # timed: not stopped, the run goes on for ever
         assert status == STOPPED and took < 30
         assert lost(err) > 0 and "--log-full continue" in err
         lines(log)
@@ -368,6 +369,7 @@ def test_whichever_writer_is_stuck_the_run_is_stopped(tmp_path, code, flags):
         status, out, err, took = hlyn("run", "--log", log, *flags, "--", sys.executable, "-c",
                                       SAVES + code + THEN)
         print(f"exit {status} after {took:.1f} s\n{out}{err}")
+        # timed: the stop comes at 5 s; not stopped is for ever
         assert status == STOPPED and 4.5 < took < 9
         assert "stopping the command" in err and "--log-full continue" in err and lost(err) > 0
         assert "the command finished" not in err and "before it was stopped" in err
@@ -402,6 +404,7 @@ def test_a_command_that_ignores_being_asked_is_killed(tmp_path, flags):
         status, out, err, took = hlyn("run", "--log", log, *flags, "--", sys.executable, "-c",
                                       DEAF + FILES + THEN)
         print(f"exit {status} after {took:.1f} s\n{out}{err}")
+        # timed: asked at 5 s, killed after the 10 s grace; not killed is for ever
         assert status == STOPPED and 14 < took < 20
         assert gone(int(out.split("pid ")[1].split()[0]))
 
@@ -475,6 +478,7 @@ def test_a_disk_command_that_hangs_fails_named_and_in_time(monkeypatch):
         smalldisk._run(["sleep", "30"])
     took = time.monotonic() - began
     print(f"{stuck.value} after {took:.1f}s;", smalldisk._run(["echo", "fine"]).stdout.strip())
+    # timed: WAIT is 1 s against a 30 s sleep
     assert str(stuck.value) == "sleep 30 did not finish in 1 s" and took < 5
     assert smalldisk._run(["echo", "fine"]).stdout == "fine\n"
 
@@ -531,6 +535,7 @@ def test_a_stopped_run_ends_what_the_command_left_running(tmp_path, flags, deaf)
         if not ended:
             os.kill(left, 9)
         assert status == STOPPED and ended
+        # timed: asked at 5 s, killed after the 10 s grace; not killed is for ever
         assert 14 < took < 20
         assert "may still run" not in err and "could not be ended" not in err
 

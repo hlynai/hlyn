@@ -202,6 +202,7 @@ def test_an_interpreter_that_hangs_is_given_up_on(tmp_path, monkeypatch):
     slow = fake(tmp_path, "sleep 30\n")
     began = time.monotonic()
     assert interpreter.ask(slow, os.path.realpath(slow)) == Answer()
+    # timed: the interpreter sleeps 30 s; given up on after WAIT (0.5 s)
     assert time.monotonic() - began < 5
 
 

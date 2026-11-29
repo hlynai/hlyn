@@ -453,6 +453,7 @@ def test_killing_hlyn_stops_the_command_and_still_reports(tmp_path):
     found = TOO_OLD.search(err)
     if found:
         pytest.skip(f"this kernel cannot fully seal (see `hlyn probe`): {found.group()}")
+    # timed: the command sleeps 60 s: not stopped, the run takes 60 s
     assert time.monotonic() - began < 10
     assert proc.returncode == 128 + signal.SIGTERM, err
 
@@ -481,6 +482,7 @@ def test_a_background_child_does_not_hold_the_run_open(tmp_path):
     except ProcessLookupError:
         alive = False
     print(f"returned after {took:.1f} s; the child {left} alive after: {alive}")
+    # timed: a background child holding the run open keeps it for its whole sleep
     assert took < 15
     assert done.returncode == 0, done.stderr
     assert not alive

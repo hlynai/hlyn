@@ -813,6 +813,8 @@ def test_a_program_left_running_keeps_its_network_after_the_command_exits(servic
         print("background process wrote:", out.exists())
         assert done.returncode == 4 and not out.exists()
     else:
+        # timed: waiting for the background process takes past 2.5 s (it connects then);
+        # 1.5 s is 1.7x under it
         assert done.returncode == 4 and took < 1.5, "hlyn run waited for the background process"
     end = time.monotonic() + (15 if kept else 0)
     while not out.exists() and time.monotonic() < end:

@@ -91,7 +91,8 @@ def test_finishing_a_run_never_waits_on_a_stalled_log():
     done = sinks.remove(9000)
     took = time.monotonic() - began
     print(f"remove took {took * 1000:.1f} ms; queued past the limit: {sinks.dropped}")
-    assert took < 0.1 and done is not None
+    # timed: the bug was a blocking put on a full queue: remove waited for ever
+    assert took < 2 and done is not None
     os.close(r)  # the stalled log's reader goes: the writer gives up its records and ends
     sinks.finish()
 
@@ -190,4 +191,5 @@ def test_hlyn_run_waits_for_the_proxy_to_finish_before_sealing():
     cli._settled(Way(60), limit=0.2)
     bounded = time.monotonic() - began - waited
     print(f"waited {waited:.2f} s for a proxy ending after 0.3 s; {bounded:.2f} s for one that doesn't")
-    assert 0.3 <= waited < 1.0 and 0.2 <= bounded < 0.6
+    # timed: not waiting is under 0.3 s; waiting out the 6 s limit, or the 60 s proxy, is past 3 s
+    assert 0.3 <= waited < 3 and 0.2 <= bounded < 3

@@ -68,6 +68,7 @@ def test_a_test_that_hangs_fails_by_the_deadline_and_its_cleanup_runs(tmp_path, 
     summary = [row for row in out.splitlines() if row.startswith(("FAILED", "PASSED"))]
     print(f"deadline {deadline}: ended by itself {ended} after {took:.1f} s; {summary}; child left {left}")
     if deadline:
+        # timed: the deadline is 2 s; without it the test hangs (cut at 6 s by the twin)
         assert ended and took < 6
         assert summary and summary[0].startswith("FAILED") and "Timeout" in out
         assert not left, "the test's own cleanup ran"

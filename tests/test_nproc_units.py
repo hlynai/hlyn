@@ -53,6 +53,7 @@ def test_the_try_s_answer_is_said_exactly_and_leaves_no_child(monkeypatch, tried
     took = time.monotonic() - began
     print(f"{got!r} in {took:.3f} s")
     assert got == want
+    # timed: a child that went the parent's way waits out its 5 s sleep
     assert took < 2.0
     assert no_child_left()
 

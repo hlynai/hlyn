@@ -142,6 +142,7 @@ def test_a_command_that_never_ends_fails_with_what_it_showed():
     with pytest.raises(AssertionError, match=r"(?s)still running after 1.*I am stuck"):
         run(py("import time\nprint('I am stuck', flush=True)\ntime.sleep(60)"), env=env(), timeout=1)
     print(f"failed after {time.monotonic() - began:.1f} s")
+    # timed: the command never ends: unbounded, the helper waits for ever
     assert time.monotonic() - began < 10
 
 
@@ -206,6 +207,7 @@ def test_a_program_left_holding_the_terminal_does_not_hang_the_helper():
     seen = run(py("import os, signal, time\nsignal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
                   "if os.fork() == 0:\n    time.sleep(5)\n    os._exit(0)\n"), env=env())
     print(seen, f"{time.monotonic() - began:.1f} s")
+    # timed: a held terminal would hang the helper for ever
     assert seen.exit == 0 and time.monotonic() - began < 4
 
 

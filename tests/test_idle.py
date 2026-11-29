@@ -44,6 +44,7 @@ SAID = ("hlyn: ✗ stopping the command: nothing in it ran for --idle 2s.\n"
 
 def test_a_stuck_script_is_stopped_with_124_and_the_flag_named():
     done, took = run("import time\ntime.sleep(30)\n", "--idle", "2s")
+    # timed: --idle 2s against a 30 s sleep: stopped late or never is 30 s
     assert done.returncode == 124 and 2 <= took < 6
     assert done.stderr.startswith(SAID)
 

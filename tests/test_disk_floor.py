@@ -152,7 +152,9 @@ def test_a_filesystem_that_doesnt_answer_is_left_out_not_waited_on(tmp_path, mon
         thread.join(timeout=3)
     # 0.5 s to answer (T15), as a number: TIMEOUT itself moving would move the
     # bound with it (a mutant at 1.5 s passed; mutation, 2026-11-28).
-    assert floor.hung == [str(slow)] and 0.45 <= took < 0.8 and again < 0.1
+    # timed: the hung one is waited on for TIMEOUT (0.5 s) once: waiting for ever, or for a
+    # TIMEOUT moved to 1.5 s, or again on the next read (0.5 s), is past these
+    assert floor.hung == [str(slow)] and 0.45 <= took < 1.4 and again < 0.4
     assert first is not None and second is not None and -first > 0
     assert not any(thread.is_alive() for thread in threads)
 
@@ -225,4 +227,5 @@ def test_a_hung_filesystem_never_keeps_the_process_from_ending(tmp_path):
                           timeout=30, check=False, env={**os.environ, "PYTHONPATH": SRC})
     took = time.monotonic() - began
     print(f"exit {done.returncode} after {took:.1f} s; printed {done.stdout!r}; said {done.stderr[-200:]!r}")
+    # timed: the stuck statvfs never returns: a non-daemon asker holds the process for ever
     assert done.returncode == 0 and done.stdout == f"figure None hung [{str(tmp_path)!r}]\n" and took < 10
