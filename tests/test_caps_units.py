@@ -100,7 +100,7 @@ def test_bounding_lists_what_is_held():
 
 
 @pytest.mark.parametrize(("given", "want"), [
-    ([], ()), (["owners"], (0, 3)), (["read-all"], (2,)), (["write-all"], (1, 2)),
+    ([], ()), (["owners"], (0, 3)), (["read-all"], (2,)), (["write-all"], (1,)),
     (["CAP_CHOWN", "fowner", "owners"], (0, 3)), (["net_bind_service"], (10,)),
     (["checkpoint_restore"], (40,))],
     ids=["none", "owners", "read-all", "write-all", "names-and-words-once", "by-name", "the-last"])

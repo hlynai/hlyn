@@ -69,7 +69,7 @@ NAMES = ("chown", "dac_override", "dac_read_search", "fowner", "fsetid", "kill",
 kept: tuple[int, ...] | None = ()  # what --root keeps (None: --root-any, all of root's), set by `hlyn run`
 # Plain words for what people need back (each a set of capabilities(7) names).
 WORDS = {"owners": ("chown", "fowner"), "read-all": ("dac_read_search",),
-         "write-all": ("dac_override", "dac_read_search")}
+         "write-all": ("dac_override",)}  # dac_override reads, writes and searches past permissions
 
 
 def flags(p: argparse.ArgumentParser) -> None:

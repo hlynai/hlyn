@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, has_cap
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 
@@ -48,7 +48,10 @@ def test_the_row_says_whether_the_watcher_is_locked(tmp_path):
     desktop, GitHub's runner: 8 MB, measured 2026-11-28) the next test is
     the case that applies, so this one says why it doesn't run."""
     soft = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
-    if sys.platform != "darwin" and soft != resource.RLIM_INFINITY and os.geteuid() != 0:
+    # Root locks past the limit only with CAP_IPC_LOCK, which Docker's stock
+    # root lacks (it said not locked, 8 MB: rightly, GitHub's stock job, 2026-11-29).
+    may = soft == resource.RLIM_INFINITY or (os.geteuid() == 0 and has_cap(14))
+    if sys.platform != "darwin" and not may:
         pytest.skip(f"memlock here is {soft >> 20} MB, below what hlyn holds: "
                     "test_under_a_desktops_8_mb_memlock_it_says_why_not is this machine's case")
     watcher = rows(tmp_path, "--memory", "512MB")
@@ -59,7 +62,7 @@ def test_the_row_says_whether_the_watcher_is_locked(tmp_path):
         assert watcher == [{"limit": "watcher", "value": "locked in memory", "by": "mlockall"}]
 
 
-@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0,
+@pytest.mark.skipif(sys.platform != "linux" or (os.geteuid() == 0 and has_cap(14)),
                     reason="as an ordinary user on Linux (root's CAP_IPC_LOCK ignores RLIMIT_MEMLOCK)")
 def test_under_a_desktops_8_mb_memlock_it_says_why_not(tmp_path):
     watcher = rows(tmp_path, "--memory", "512MB", memlock=8 << 20)
