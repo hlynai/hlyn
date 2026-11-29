@@ -59,6 +59,17 @@ WHY = {
 }
 
 
+def _said(got: int) -> str:
+    """WHY's words for `got`; as root, a refused openat2 may be hlyn's own
+    (seccomp.setid refuses it to a root run), which is said too."""
+    said = WHY.get(got, f"unknown failure ({got})")
+    if got == EOPEN and os.geteuid() == 0:
+        said += (". Or this runs as root under hlyn already, which refuses openat2 to a root run (a "
+                 "set-user-ID file could be made with it): to confine inside a confined run, run the outer "
+                 "hlyn as an ordinary user")
+    return said
+
+
 class Plan(ctypes.Structure):
     """Mirror of `struct Plan` in the shim. Field order is load-bearing."""
 
@@ -214,7 +225,7 @@ def _open(path: str) -> int:
         return pin(path)
     except OSError as exc:
         if exc.errno in (errno.ENOSYS, errno.EPERM):
-            raise Unsupported("landlock: " + WHY[EOPEN] + ".") from None
+            raise Unsupported("landlock: " + _said(EOPEN) + ".") from None
         raise
 
 
@@ -428,7 +439,7 @@ def load(policy: Policy) -> int:
             "confinement is unavailable, so the process is NOT confined by "
             "this layer. Landlock needs Linux 5.13 or newer with the LSM enabled."
         )
-    said = "landlock: " + WHY.get(got, f"unknown failure ({got})")
+    said = "landlock: " + _said(got)
     if got == ERULE:
         said += _blame([("read", reads), ("write", writes), ("exec", runs)])
     raise Failed(said)

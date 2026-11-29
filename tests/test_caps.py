@@ -246,7 +246,10 @@ SETID = [("chmod_setuid", "kept 0o4000", "EPERM"), ("chmod_setgid_file", "kept 0
 @pytest.mark.parametrize(("name", "free", "held"), SETID, ids=[p[0] for p in SETID])
 def test_no_set_id_file_is_made_any_way(here, name, free, held):
     """Unconfined, the same user's file keeps the bit (the twin: hlyn is what
-    refuses it); under hlyn, refused."""
+    refuses it); under hlyn, refused. openat2 is refused for a root run only:
+    an ordinary user's keeps it, for a nested hlyn (seccomp.setid)."""
+    if name == "openat2_setuid" and os.geteuid() != 0:
+        pytest.skip("openat2 is refused for a root run only (a nested hlyn needs it); not promised here")
     assert probe(name, here, confined=False) == free
     assert probe(name, here, confined=True) == held
 

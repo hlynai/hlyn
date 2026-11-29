@@ -61,7 +61,9 @@ PROMISES: list[dict[str, object]] = [
                     "test_caps.py::test_ordinary_modes_and_group_shared_folders_still_work"],
         "gap": ("Linux, as root on the aarch64 bed (7.0) and on x86_64 (GitHub's root step); each refusal "
                 "is checked against root unconfined in the same test. macOS drops set-ID bits itself "
-                "(Seatbelt); root's powers there are not covered. Fedora and older kernels not yet: HL-103"),
+                "(Seatbelt); root's powers there are not covered. An ordinary user's run can still make "
+                "a set-user-ID file of its own user with openat2 (kept for a nested hlyn). Fedora and older "
+                "kernels not yet: HL-103"),
     },
     {
         "says": "undoing a resource limit the run was given",

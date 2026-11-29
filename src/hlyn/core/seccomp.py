@@ -556,8 +556,11 @@ def setid() -> None:
     fchmodat2 (set-user-ID; set-group-ID on a folder is ordinary group
     sharing and stays), open, openat and creat that create a file, and
     mknod(at) (either bit). openat2 keeps its mode in a struct no filter can
-    read: refused as a kernel without it refuses it (ENOSYS), and programs
-    fall back to openat. Filters stack, and the strictest answer wins (as
+    read: for a root run refused as a kernel without it refuses it (ENOSYS),
+    and programs fall back to openat; an ordinary user's run keeps it (a
+    nested hlyn needs it, 2026-11-29: refused, row 21 of test_hostmode
+    failed), so there a set-user-ID file of its own user can still be made
+    that way. Filters stack, and the strictest answer wins (as
     `alone`); loaded last in the seal, after hlyn's own openat2."""
     api = lib()
     ctx = api.seccomp_init(ALLOW)
@@ -583,7 +586,10 @@ def setid() -> None:
             _rule(ctx, ERROR | EPERM, "creat", [Arg(1, MASKED, bit, bit)])
             _rule(ctx, ERROR | EPERM, "mknod", [Arg(1, MASKED, bit, bit)])
             _rule(ctx, ERROR | EPERM, "mknodat", [Arg(2, MASKED, bit, bit)])
-        if api.seccomp_rule_add_array(ctx, ERROR | ENOSYS, _OPENAT2, 0, None) != 0:
+        # openat2 for a root run only: an ordinary user's nested hlyn opens
+        # its grants with it and won't fall back (landlock.py), and the set-
+        # user-ID file it could make there is its own user's, not root's.
+        if os.geteuid() == 0 and api.seccomp_rule_add_array(ctx, ERROR | ENOSYS, _OPENAT2, 0, None) != 0:
             raise Failed("could not add a seccomp rule for 'openat2'")
         if api.seccomp_load(ctx) != 0:
             raise Failed("the kernel refused the filter that keeps set-user-ID files from being made")

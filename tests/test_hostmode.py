@@ -917,6 +917,13 @@ print(hlyn.run(nested, net={outer_net!r}, exec=[sys.executable], read=[{os.path.
     finally:
         other.close()
     print(f"[outer: {outer} mode, inner: {inner}(net={policy!r})]", done.stdout, done.stderr[-800:], sep="\n")
+    if os.geteuid() == 0:
+        # A root run is refused openat2 (seccomp.setid: a set-user-ID file
+        # could be made with it), which a nested seal opens its grants with:
+        # refused, and said what to do (HL-104; an ordinary user's nests).
+        assert "inner: SEALED" not in done.stdout
+        assert "run the outer hlyn as an ordinary user" in done.stdout + done.stderr
+        return
     assert "inner: SEALED" in done.stdout
     assert "can't restrict hosts here" not in done.stdout
     refused = f"REFUSED errno {errno.EACCES} (EACCES)"
