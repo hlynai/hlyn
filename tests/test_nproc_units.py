@@ -73,3 +73,45 @@ def test_own_namespace_is_told_from_uid_map(monkeypatch, tmp_path, text, own):
     got = nproc.own()
     print(f"{text!r}: own {got}")
     assert got is own
+
+
+class _Exited(Exception):
+    """os._exit, stood in: the child's side ends here instead."""
+
+
+def test_a_try_s_child_only_sleeps_and_exits(monkeypatch):
+    """On the child's side of the fork (0), it sleeps and exits and forks
+    nothing more: a child that went on forking raced the try for the count,
+    and only its parent's kill, usually first, kept the answer right (mutant
+    57 of the systemd bed's sweep, 2026-11-29)."""
+    calls: list = []
+    monkeypatch.setattr(nproc.os, "fork", lambda: calls.append("fork") or 0)
+    monkeypatch.setattr(nproc.time, "sleep", lambda seconds: calls.append("sleep"))
+    monkeypatch.setattr(nproc.os, "_exit", lambda code: (_ for _ in ()).throw(_Exited(code)))
+    with pytest.raises(_Exited):
+        nproc._forks()
+    print(calls)
+    assert calls == ["fork", "sleep"]
+
+
+def test_a_try_counts_its_forks_and_ends_and_reaps_each(monkeypatch):
+    """The parent's side: two forks allowed, the third refused: 2, and both
+    children ended and reaped before the answer."""
+    pids = iter([101, 102])
+
+    def fork():
+        try:
+            return next(pids)
+        except StopIteration:
+            raise OSError(11, "Resource temporarily unavailable") from None
+
+    done: list = []
+    monkeypatch.setattr(nproc.os, "fork", fork)
+    # The child's side taken here would end pytest itself (os._exit): made to fail instead.
+    monkeypatch.setattr(nproc.time, "sleep", lambda seconds: pytest.fail("the parent took the child's side"))
+    monkeypatch.setattr(nproc.os, "_exit", lambda code: pytest.fail("the parent took the child's side"))
+    monkeypatch.setattr(nproc.os, "kill", lambda pid, number: done.append(("kill", pid)))
+    monkeypatch.setattr(nproc.os, "waitpid", lambda pid, flags: done.append(("reap", pid)) or (pid, 0))
+    got = nproc._forks()
+    print(got, done)
+    assert got == 2 and done == [("kill", 101), ("reap", 101), ("kill", 102), ("reap", 102)]

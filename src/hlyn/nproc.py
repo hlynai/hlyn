@@ -75,6 +75,14 @@ def _try() -> int:
     with open("/proc/self/gid_map", "w", encoding="ascii") as fh:
         fh.write(f"{gid} {gid} 1")
     resource.setrlimit(resource.RLIMIT_NPROC, (TRIED, TRIED))
+    return _forks()
+
+
+def _forks() -> int:
+    """Fork until the kernel refuses; how many it allowed. Each child only
+    sleeps and exits, forking nothing (else its own forks would race this
+    process's for the count); every one is ended and reaped before the
+    answer."""
     kids = []
     try:
         for _ in range(TRIED + 2):
