@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import ctypes.util
 import os
 
 from .error import Error
@@ -41,8 +40,12 @@ _MOST = 64  # far past any kernel's last capability (40 on Linux 7.0)
 
 
 def libc() -> ctypes.CDLL:
-    """The C library, loaded (before the run is sealed: it reads files)."""
-    return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    """The C library this process already has, as listen.py takes it. Not
+    `ctypes.util.find_library`: on Linux that starts `ldconfig -p`, a child
+    of the gate-to-be before it forks the command; a test waiting for the
+    command's pid took ldconfig for it, stopped it, and the gate hung for
+    ever on its own lookup (HL-107: 8 of 20 root starts had that child)."""
+    return ctypes.CDLL(None, use_errno=True)
 
 
 def bounding(lib: ctypes.CDLL | None = None) -> list[int]:

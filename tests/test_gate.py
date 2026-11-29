@@ -33,8 +33,12 @@ BOOT = textwrap.dedent(f"""
     from hlyn import gate
     cmd = sys.argv[2:]
     print("original pid", os.getpid(), flush=True)
-    relay = sys.argv[1] == "forward"
-    gate.become(lambda: os.execv(cmd[0], cmd), forward=relay, isolate=relay)
+    relay = sys.argv[1] in ("forward", "stop-first")
+    def body():
+        if sys.argv[1] == "stop-first":  # stopped before it could hand the gate anything (HL-107)
+            os.kill(os.getpid(), signal.SIGSTOP)
+        os.execv(cmd[0], cmd)
+    gate.become(body, forward=relay, isolate=relay)
 """)
 
 
@@ -57,6 +61,8 @@ def finish(process: subprocess.Popen[str], timeout: float = 20) -> tuple[int, st
         # macOS's pkill has no -s for a whole session), then the gate's.
         kids = subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True, text=True,
                               check=False).stdout
+        for pid in [process.pid, *map(int, kids.split())]:
+            print(where_stuck(pid))
         for kid in kids.split():
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(os.getpgid(int(kid)), signal.SIGKILL)
@@ -67,6 +73,21 @@ def finish(process: subprocess.Popen[str], timeout: float = 20) -> tuple[int, st
         raise
     print(f"returncode {process.returncode}\nstdout:\n{out}stderr:\n{err}")
     return process.returncode, out, err
+
+
+def where_stuck(pid: int) -> str:
+    """What a stuck process is doing, for the failure's own output: its state,
+    signals pending, blocked and caught, and where it waits in the kernel
+    (Linux; elsewhere just ps's state)."""
+    try:
+        with open(f"/proc/{pid}/status") as fh:
+            rows = [line.strip() for line in fh
+                    if line.split(":")[0] in ("Name", "State", "SigPnd", "ShdPnd", "SigBlk", "SigCgt")]
+        with open(f"/proc/{pid}/wchan") as fh:
+            rows.append(f"wchan: {fh.read()}")
+    except OSError:
+        rows = [f"state: {state(pid)!r}"]
+    return f"{pid}: " + "; ".join(rows)
 
 
 def alive(pid: int) -> bool:
@@ -196,11 +217,50 @@ def test_stopping_the_command_stops_the_gate_and_continuing_the_gate_continues_b
     while "T" not in state(process.pid) and time.monotonic() < end:
         time.sleep(0.05)
     stopped = (state(process.pid), state(kid))
+    print(f"after SIGSTOP to the command: gate {stopped[0]!r}, command {stopped[1]!r}")
     os.kill(process.pid, signal.SIGCONT)
     got, out, _ = finish(process)
-    print(f"after SIGSTOP to the command: gate {stopped[0]!r}, command {stopped[1]!r}")
     assert "T" in stopped[0] and "T" in stopped[1]
     assert "woke" in out and got == 0
+
+
+def test_a_command_stopped_before_the_gate_takes_over_still_stops_the_gate():
+    """HL-107: stopped between the fork and its exec, the command never hands
+    the gate anything, and the gate, waiting for that with every signal
+    blocked, never stopped with it: SIGCONT then woke neither (6 of 60 runs
+    of the test above hung). The gate stops too, and continuing it wakes the
+    command, which runs to its end."""
+    process = start("stop-first", "/bin/sh", "-c", "echo woke")
+    end = time.monotonic() + 10
+    while "T" not in state(process.pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    seen = state(process.pid)
+    print(f"the gate, the command stopped before its exec: {seen!r}")
+    os.kill(process.pid, signal.SIGCONT)
+    got, out, _ = finish(process)
+    assert "T" in seen
+    assert "woke" in out and got == 0
+
+
+def test_the_gates_only_child_is_the_command():
+    """HL-107: as root, the gate-to-be loaded libc with find_library, which
+    starts `ldconfig -p` as its child before the command exists (8 of 20
+    root starts). A caller waiting for the command's pid could take ldconfig
+    for it: stopping it hung the gate on its own lookup for ever (CI's stock
+    job). Over 10 starts, every child seen while it starts is the command."""
+    strays = []
+    for _ in range(10):
+        process = start("forward", "/bin/sleep", "1")
+        seen: set[int] = set()
+        end = time.monotonic() + 0.6
+        while time.monotonic() < end:
+            seen.update(int(k) for k in subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True,
+                                                       text=True, check=False).stdout.split())
+        command = child_of(process.pid)
+        finish(process)
+        strays += sorted(seen - {command})
+    print(f"children other than the command, over 10 starts: {strays}")
+    assert strays == []
 
 
 def test_without_forwarding_the_gate_only_waits_and_reports_the_status():

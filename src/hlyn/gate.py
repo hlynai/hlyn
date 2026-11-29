@@ -225,7 +225,7 @@ def become(
             # closed a descriptor number the gate has since reused would
             # close the gate's socket instead.
             gc.disable()
-            guard = _take(gate_end.detach(), _reporter(log, events))
+            guard = _take(gate_end.detach(), _reporter(log, events), child if forward else 0, tty, whole)
             os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole))
         gate_end.set_inheritable(True)
         for fd in (log, events):
@@ -237,7 +237,8 @@ def become(
     except OSError:
         # No fresh interpreter to be had: be the gate in this process. The
         # caller's other threads, if any, live on beside it until it exits.
-        guard = _take(gate_end.detach(), _reporter(log, events)) if gate_end is not None else None
+        guard = (_take(gate_end.detach(), _reporter(log, events), child if forward else 0, tty, whole)
+                 if gate_end is not None else None)
         os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole))
 
 
@@ -415,16 +416,53 @@ def _reporter(log: int | None, events: int | None) -> object:
     return Reporter(log, events) if log is not None or events is not None else None
 
 
-def _take(fd: int, tell: object = None) -> Guard | None:
+def _held(chan: socket.socket, child: int, terminal: int | None, whole: bool) -> None:
+    """Wait for the sealed process to hand its descriptor over, mirroring its
+    stops meanwhile, as `relay` does after.
+
+    Every signal is still blocked here (`become`), so the gate can't hear a
+    stop: stopped before it sealed, the command never hands anything over,
+    the gate never stops with it, and nothing ever wakes either (HL-107:
+    6 of 60 test runs; a Ctrl-Z in the first moments of a run is the same).
+    So the socket is polled, and each tick collects a stop (`waitid` with
+    WSTOPPED alone: an exit is left to be reaped, and arrives here as the
+    socket's end-of-file). The gate stops itself; SIGCONT is all that resumes
+    it, and with no handler yet it wakes the command as `resumed` would."""
+    while not select.select([chan], [], [], 0.05)[0]:
+        try:
+            got = os.waitid(os.P_PID, child, os.WSTOPPED | os.WNOHANG)
+        except ChildProcessError:
+            return  # reaped elsewhere: the socket says the rest
+        if got is None:
+            continue
+        os.kill(os.getpid(), signal.SIGSTOP)
+        # Continued. The SIGCONT stays pending while blocked; taken here, or
+        # `resumed` would wake the command again later, undoing a stop it
+        # made since (HL-87's lost Ctrl-Z).
+        signal.sigtimedwait({signal.SIGCONT}, 0)
+        if terminal is not None:
+            _give(terminal, child)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if whole:
+                os.killpg(child, signal.SIGCONT)
+            else:
+                os.kill(child, signal.SIGCONT)
+
+
+def _take(fd: int, tell: object = None, child: int = 0, terminal: int | None = None,
+          whole: bool = False) -> Guard | None:
     """In the gate: receive the descriptor and config from the sealed
     process, say so, and return the guard that answers them, reporting to
     `tell`. `None` if the process ended without sealing (its end closed with
-    nothing sent)."""
+    nothing sent). With `child`, a forwarding gate's, its stops are mirrored
+    while it waits (`_held`)."""
     from .core.guard import Config, Guard
 
     chan = socket.socket(fileno=fd)
     fds: list[int] = []
     try:
+        if child:
+            _held(chan, child, terminal, whole)
         data, fds, _, _ = socket.recv_fds(chan, 65536, 1)
         if not fds:
             return None
@@ -678,10 +716,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         lib = _rooted()
         if lib is not None and not _powerless(lib):  # hlyn.on()'s gate: nothing kept but SYS_PTRACE
             return 1
-    guard = _take(args.notify, _reporter(args.log, args.events)) if args.notify is not None else None
+    terminal = 0 if args.terminal else None
+    guard = (_take(args.notify, _reporter(args.log, args.events), args.child if args.forward else 0, terminal,
+                   args.group) if args.notify is not None else None)
     if args.child == 0:
         if guard is not None:
             guard.serve()
         return 0
-    return relay(args.child, forward=args.forward, terminal=0 if args.terminal else None, guard=guard,
-                 whole=args.group)
+    return relay(args.child, forward=args.forward, terminal=terminal, guard=guard, whole=args.group)
