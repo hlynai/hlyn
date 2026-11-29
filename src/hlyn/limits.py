@@ -143,6 +143,7 @@ class Limits:
     file_size: int | None = None  # bytes: no file the command writes grows past it (RLIMIT_FSIZE)
     files: int | None = None  # descriptors each process may hold open at once (RLIMIT_NOFILE)
     core_dumps: bool = False  # let a crash write a core file of the command's memory (T30)
+    capabilities: tuple[int, ...] = ()  # Linux, root: what --capability keeps (caps.py, HL-104)
     time: int | None = None  # seconds the run may last (--time), then it is stopped
     idle: int | None = None  # seconds nothing in the run may change (--idle), then it is stopped
     processes: int | None = None  # processes the run may have at once (--processes)
@@ -350,8 +351,10 @@ def read(args: argparse.Namespace) -> Limits:
         scratch = None if args.scratch is None else size("--scratch", args.scratch)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
+    from . import caps
+
     return Limits(log_full=args.log_full, keep_running=args.keep_running, file_size=file_size, files=files,
-                  core_dumps=args.core_dumps, time=limit, idle=idle,
+                  core_dumps=args.core_dumps, capabilities=caps.chosen(args), time=limit, idle=idle,
                   processes=processes, memory=memory, cpu=cpu, disk_floor=floor, scratch=scratch)
 
 

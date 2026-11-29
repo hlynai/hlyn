@@ -26,6 +26,7 @@ closed once the run is sealed.
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import ctypes.util
 import os
@@ -58,6 +59,35 @@ def bounding(lib: ctypes.CDLL | None = None) -> list[int]:
 
 
 SYS_PTRACE = 19  # the gate's one: it reads the command's memory and takes its descriptors
+# capabilities(7)'s names, in kernel order (index = number), without the cap_ prefix.
+NAMES = ("chown", "dac_override", "dac_read_search", "fowner", "fsetid", "kill", "setgid", "setuid",
+         "setpcap", "linux_immutable", "net_bind_service", "net_broadcast", "net_admin", "net_raw",
+         "ipc_lock", "ipc_owner", "sys_module", "sys_rawio", "sys_chroot", "sys_ptrace", "sys_pacct",
+         "sys_admin", "sys_boot", "sys_nice", "sys_resource", "sys_time", "sys_tty_config", "mknod",
+         "lease", "audit_write", "audit_control", "setfcap", "mac_override", "mac_admin", "syslog",
+         "wake_alarm", "block_suspend", "audit_read", "perfmon", "bpf", "checkpoint_restore")
+kept: tuple[int, ...] = ()  # what --capability keeps, set by `hlyn run` before it forks (`cli._launch`)
+
+
+def flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--capability", action="append", metavar="NAME", default=[],
+                   help="Linux, run as root: keep this capability for the command (it has none by default), "
+                        "e.g. chown for tar -x or cp -a keeping owners. Repeatable")
+
+
+def chosen(args: argparse.Namespace) -> tuple[int, ...]:
+    """The capabilities --capability names, as numbers; a name not in
+    capabilities(7) is refused, naming the ones there are."""
+    from .error import Invalid
+
+    out = []
+    for name in getattr(args, "capability", []) or []:
+        bare = name.lower().removeprefix("cap_")
+        if bare not in NAMES:
+            raise Invalid(f"--capability {name}: not a capability. Names are those of capabilities(7), "
+                          f"e.g. chown, fowner, net_bind_service")
+        out.append(NAMES.index(bare))
+    return tuple(sorted(set(out)))
 
 
 def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = ()) -> None:

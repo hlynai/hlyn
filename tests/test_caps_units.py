@@ -95,3 +95,27 @@ def test_bounding_lists_what_is_held():
     lib = Libc(last=5)
     lib.held = {0, 3, 5}
     assert caps.bounding(lib) == [0, 3, 5]
+
+
+@pytest.mark.parametrize(("given", "want"), [
+    ([], ()), (["chown"], (0,)), (["CAP_CHOWN", "fowner", "chown"], (0, 3)), (["net_bind_service"], (10,)),
+    (["checkpoint_restore"], (40,))], ids=["none", "one", "prefix-case-repeat", "by-name", "the-last"])
+def test_capability_names_become_their_numbers(given, want):
+    """capabilities(7)'s names, with or without CAP_, any case, repeats once."""
+    import argparse
+
+    got = caps.chosen(argparse.Namespace(capability=given))
+    print(given, "->", got)
+    assert got == want
+
+
+def test_a_name_that_is_not_a_capability_is_refused_naming_some():
+    import argparse
+
+    from hlyn.error import Invalid
+
+    with pytest.raises(Invalid) as refused:
+        caps.chosen(argparse.Namespace(capability=["chwon"]))
+    print(refused.value)
+    assert str(refused.value) == ("--capability chwon: not a capability. Names are those of capabilities(7), "
+                                  "e.g. chown, fowner, net_bind_service")

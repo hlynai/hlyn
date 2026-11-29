@@ -1243,7 +1243,7 @@ def _spawn(
     if last is not None:
         last()
     if libc is not None:
-        caps.drop(libc)  # root starts with no capabilities
+        caps.drop(libc, keep=caps.kept)  # root starts with none but --capability's
     # No shell, deliberately: the command is executed as given, so nothing in
     # it is ever interpreted as shell syntax.
     os.execv(run, argv)  # noqa: S606

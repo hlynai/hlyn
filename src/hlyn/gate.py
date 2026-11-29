@@ -211,7 +211,7 @@ def become(
             os.setpgid(child, child)
     if lib is not None:
         try:
-            caps.drop(lib, keep=(caps.SYS_PTRACE,))
+            caps.drop(lib, keep=(caps.SYS_PTRACE, *caps.kept))  # it does chown for the command
         except Error as exc:  # the gate keeps nothing it shouldn't: the run ends here, said
             print(f"hlyn: {exc}", file=sys.stderr)
             with contextlib.suppress(OSError):

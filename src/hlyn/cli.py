@@ -25,7 +25,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any, NoReturn
 
-from . import __version__, agents, jail, limits, spec, terminal
+from . import __version__, agents, caps, jail, limits, spec, terminal
 from .error import Error, Invalid
 from .policy import Policy, plain, ports, preset, presets
 
@@ -74,6 +74,7 @@ def build() -> argparse.ArgumentParser:
                             "(64MB), whichever comes first (default 1m and 8MB); end seals only "
                             "when the run ends. Repeatable")
         limits.flags(p)
+        caps.flags(p)
 
     go = sub.add_parser("run", help="confine this shell's child, then run a command")
     grants(go)
@@ -613,6 +614,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     from .full import STOPPED, Full
 
     # The run's own cgroup, or namespaces, when a limit needs them (HL-17.26, 17.28).
+    caps.kept = chosen.capabilities  # before anything forks: the gate and the command both drop to it
     group, chosen, own = _tier(plan, chosen, own)
     from . import tmpfs
 
