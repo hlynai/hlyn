@@ -43,8 +43,9 @@ def free(path: str) -> int:
     return got.f_bavail * got.f_frsize
 
 
-def write(folder: str, mb: int, floor: int, log=None) -> tuple[subprocess.CompletedProcess, int]:
-    """The run, and what was free once it ended."""
+def write(folder: str, mb: int, floor: int, log=None) -> tuple[subprocess.CompletedProcess, int, int]:
+    """The run, what was free once it ended, and how much it wrote (its file's
+    size: on a shared disk, the run's own bytes, whatever else writes there)."""
     target = os.path.join(folder, "filler")
     argv = [sys.executable, "-m", "hlyn.cli", "run", *(["--log", str(log)] if log else ["--no-log"]),
             "--write", folder, "--disk-floor", f"{floor >> 20}MB", "--",
@@ -53,12 +54,14 @@ def write(folder: str, mb: int, floor: int, log=None) -> tuple[subprocess.Comple
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
                               env={**os.environ, "PYTHONPATH": SRC})
         after = free(folder)
+        wrote = os.path.getsize(target) if os.path.exists(target) else 0
     finally:
         if os.path.exists(target):
             os.unlink(target)
     print(f"{mb} MB under --disk-floor {floor >> 20}MB: exit {done.returncode}; printed {done.stdout!r}; "
-          f"{after / (1 << 20):.1f} MB free after; said {done.stderr[:200]!r}")
-    return done, after
+          f"{after / (1 << 20):.1f} MB free after; wrote {wrote / (1 << 20):.1f} MB; "
+          f"said {done.stderr[:200]!r}")
+    return done, after, wrote
 
 
 @pytest.fixture
@@ -78,7 +81,7 @@ def small():
 def test_a_fast_writer_is_stopped_at_the_floor(small, tmp_path):
     """260 MB at ~3.8 GB/s into 300 MB under a 100 MB floor: stopped at once
     (exit 124), within MARGIN below the floor, and recorded."""
-    done, after = write(small, 260, 100 << 20, tmp_path / "run.jsonl")
+    done, after, _ = write(small, 260, 100 << 20, tmp_path / "run.jsonl")
     rows = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     stopped = [r for r in rows if r["kind"] == "stopped"]
     assert done.returncode == 124 and done.stdout == ""
@@ -90,19 +93,23 @@ def test_a_fast_writer_is_stopped_at_the_floor(small, tmp_path):
 
 def test_a_writer_that_leaves_the_floor_finishes(small):
     """The allowed twin: 150 MB into the same 300 MB leaves 150 MB: done."""
-    done, _ = write(small, 150, 100 << 20)
+    done, _, _ = write(small, 150, 100 << 20)
     assert done.returncode == 0 and done.stdout == "wrote 152 MB\n"
 
 
 def test_on_the_real_disk_a_floor_just_under_what_is_free_stops_the_writer(tmp_path):
     """A floor 150 MB under what is free, a 400 MB writer: stopped before it
-    is done. The twin: 40 MB under the same floor finishes."""
+    is done, having written no more than 4 MARGIN past its 150 MB of room. Its
+    own bytes are measured, not what is free after: the disk is shared, and
+    on GitHub's macOS runner free space fell 96 MB more after the stop while
+    the writer was gone (2026-11-29; its file is the room plus 1-6 MB here).
+    The twin: 40 MB under the same floor finishes."""
     room = tmp_path / "room"
     room.mkdir()
     floor = free(str(room)) - (150 << 20)
-    over, after = write(str(room), 400, floor)
-    under, _ = write(str(room), 40, free(str(room)) - (150 << 20))
-    assert over.returncode == 124 and over.stdout == "" and after >= floor - 4 * MARGIN
+    over, _, wrote = write(str(room), 400, floor)
+    under, _, _ = write(str(room), 40, free(str(room)) - (150 << 20))
+    assert over.returncode == 124 and over.stdout == "" and 0 < wrote <= (150 << 20) + 4 * MARGIN
     assert under.returncode == 0 and under.stdout == "wrote 40 MB\n"
 
 
