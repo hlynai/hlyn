@@ -25,3 +25,12 @@ ruff=$(tool ruff) || exit 1
 mypy=$(tool mypy) || exit 1
 "$ruff" check . || { echo "pre-commit: ruff found problems; the commit was not made." >&2; exit 1; }
 "$mypy" --platform linux || { echo "pre-commit: mypy found problems; the commit was not made." >&2; exit 1; }
+# The threat model must stay word for word what the design says, and every
+# promise must keep its tests (tests/test_docs.py, tests/test_promises.py). CI
+# can't check the first (the design is a maintainer's file), so it is checked
+# here whenever a doc that carries them is staged: a README edit drifted from
+# the design for a day once, found only by a full local run (2026-11-29).
+if git diff --cached --name-only | grep -qE '^(README\.md|SECURITY\.md|tests/promises\.py)$'; then
+    python3 -m pytest -q -p no:cacheprovider tests/test_docs.py tests/test_promises.py \
+        || { echo "pre-commit: the docs no longer match the design or a promise lost its tests; the commit was not made." >&2; exit 1; }
+fi
