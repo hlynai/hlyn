@@ -100,6 +100,18 @@ def has_cap(bit: int, field: str = "CapEff") -> bool:
     return False
 
 
+def nested_refused_as_root(said: str) -> bool:
+    """A seal inside a confined run, as root: refused (seccomp.setid refuses
+    openat2 to a root run, which a nested seal opens its grants with) and
+    said what to do. True when this is that case and the refusal was right;
+    an ordinary user's nested seal goes on to be checked (HL-104, HL-105)."""
+    if os.geteuid() != 0:
+        return False
+    assert "inner: SEALED" not in said
+    assert "run the outer hlyn as an ordinary user" in said
+    return True
+
+
 def outer_seccomp() -> bool:
     """Linux: whether a seccomp filter already holds this process (Docker's
     stock profile: Seccomp 2), which may answer calls the kernel has."""

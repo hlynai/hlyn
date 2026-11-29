@@ -25,7 +25,7 @@ import tempfile
 import threading
 
 import pytest
-from conftest import ROOT, SRC, boot, enforces
+from conftest import ROOT, SRC, boot, enforces, nested_refused_as_root
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="Landlock and the gate are Linux's"),
@@ -230,6 +230,8 @@ print(hlyn.run(nested, net=["api.example.com"], exec=[sys.executable], read=[{RO
                write=[{place.box!r}], log=False))
 """)
     print(done.stdout, done.stderr[-1500:], sep="\n")
+    if nested_refused_as_root(done.stdout + done.stderr):
+        return
     assert "inner: SEALED" in done.stdout
     check(done.stdout, False)
 
