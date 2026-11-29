@@ -36,6 +36,11 @@ Anything that lets a confined process reach past its policy:
   cgroup or writing its limits, lowering its `oom_score_adj`, resetting its
   process count in a namespace of its own, or keeping a program running after
   the command ends without `--keep-running`,
+- a command run as root using a power of root's it wasn't given with
+  `--capability` (on Linux it gets none: setting the clock, changing the
+  network it shares, reprioritising other processes, giving files away,
+  file capabilities, making files undeletable), or any run leaving a
+  set-user-ID file, or a set-group-ID file that isn't a folder, behind,
 - `seal` returning success when the kernel applied less than the whole policy.
 
 That last one matters as much as the rest. Reporting a boundary that is not

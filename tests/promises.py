@@ -53,6 +53,17 @@ PROMISES: list[dict[str, object]] = [
         "control": [HOSTS],
     },
     {
+        "says": "a command run as root using a power of root's it wasn't given",
+        "tests": ["test_caps.py::test_as_root_the_command_has_none_of_roots_powers",
+                  "test_caps.py::test_no_set_id_file_is_made_any_way",
+                  "test_caps.py::test_as_root_the_report_names_the_capability_that_would_allow_it"],
+        "control": ["test_caps.py::test_as_root_capability_keeps_just_the_one_named",
+                    "test_caps.py::test_ordinary_modes_and_group_shared_folders_still_work"],
+        "gap": ("Linux, as root on the aarch64 bed (7.0) and on x86_64 (GitHub's root step); each refusal "
+                "is checked against root unconfined in the same test. macOS drops set-ID bits itself "
+                "(Seatbelt); root's powers there are not covered. Fedora and older kernels not yet: HL-103"),
+    },
+    {
         "says": "undoing a resource limit the run was given",
         "tests": ["test_limits_escape.py::test_the_command_cant_raise_its_file_size_back",
                   "test_limits_escape.py::test_on_macos_the_command_cant_raise_its_process_backstop",
