@@ -203,10 +203,9 @@ def lock() -> str:
     desktop's 8 MB RLIMIT_MEMLOCK is below what hlyn holds."""
     if sys.platform != "linux":
         return "macOS has no mlockall"
-    import ctypes.util
     import resource
 
-    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    libc = ctypes.CDLL(None, use_errno=True)  # this process's libc: find_library forks ldconfig
     if libc.mlockall(1) == 0:  # MCL_CURRENT
         return ""
     err = ctypes.get_errno()

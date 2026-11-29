@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
-import ctypes.util
 import os
 import resource
 import time
@@ -64,7 +63,7 @@ def possible() -> str | None:
 def _try() -> int:
     """In a throwaway process: a user namespace, then the cap (that order),
     then forks until one fails. How many worked."""
-    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    libc = ctypes.CDLL(None, use_errno=True)  # this process's libc: find_library forks ldconfig
     uid, gid = os.getuid(), os.getgid()
     if libc.unshare(_CLONE_NEWUSER) != 0:
         raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
-import ctypes.util
 import os
 import signal
 import time
@@ -45,7 +44,7 @@ def subreaper(on: bool = True) -> str | None:
     orphans of its descendants come to it. None when that holds (checked by
     asking the kernel back), else why not."""
     try:
-        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        libc = ctypes.CDLL(None, use_errno=True)  # this process's libc: find_library forks ldconfig
         if libc.prctl(_PR_SET_CHILD_SUBREAPER, int(on), 0, 0, 0) != 0:
             return f"the kernel refused to make hlyn a subreaper: {os.strerror(ctypes.get_errno())}"
         state = ctypes.c_int(-1)
