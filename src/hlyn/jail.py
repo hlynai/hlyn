@@ -637,7 +637,7 @@ def _seal(
         if closed:
             more["closed"] = closed
 
-    if rooted is not None:
+    if rooted is not None and caps.kept is not None:  # None: --root-any, root keeps its powers
         # Before anything the gate must read: it can't read a process holding
         # capabilities it lacks (the kernel's subset rule), and hlyn.run(fn) and
         # hlyn.on() never reach an exec to lose them (407 failed on Docker's

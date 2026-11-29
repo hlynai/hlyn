@@ -210,19 +210,30 @@ def test_as_root_the_command_has_none_of_roots_powers(here, name, free, held):
 
 
 KEPT = [("clock", "sys_time", "EINVAL"), ("network", "net_admin", "ENODEV"), ("priority", "sys_nice", "ok"),
-        ("immutable", "linux_immutable", "ok"), ("give", "chown", "ok"), ("file_capability", "setfcap", "ok")]
+        ("immutable", "linux_immutable", "ok"), ("give", "owners", "ok"),
+        ("file_capability", "setfcap", "ok")]
 
 
 @ROOT
 @pytest.mark.parametrize(("name", "kept", "free"), KEPT, ids=[p[0] for p in KEPT])
-def test_as_root_capability_keeps_just_the_one_named(here, name, kept, free):
-    """The allowed twin under hlyn itself: --capability NAME keeps that one
+def test_as_root_root_gives_back_just_the_power_named(here, name, kept, free):
+    """The allowed twin under hlyn itself: --root POWER gives back that one
     power (for the command, and for the gate where it does the call), and
-    only it: with another kept instead, still refused."""
+    only it: with another given back instead, still refused."""
     holds_it(name)
-    assert probe(name, here, True, "--capability", kept) == free
-    other = "sys_nice" if kept != "sys_nice" else "chown"
-    assert probe(name, here, True, "--capability", other) != free
+    assert probe(name, here, True, "--root", kept) == free
+    other = "sys_nice" if kept != "sys_nice" else "owners"
+    assert probe(name, here, True, "--root", other) != free
+
+
+@ROOT
+@pytest.mark.parametrize(("name", "free"), [("clock", "EINVAL"), ("give", "ok"), ("file_capability", "ok")],
+                         ids=["clock", "give", "file_capability"])
+def test_as_root_root_any_gives_back_every_power(here, name, free):
+    """--root-any: the command, and its gate, keep root's powers (the escape
+    hatch, as --net-any is for the network)."""
+    holds_it(name)
+    assert probe(name, here, True, "--root-any") == free
 
 
 def reported(name: str, here: str, *flags: str) -> tuple[str, str]:
@@ -236,18 +247,18 @@ def reported(name: str, here: str, *flags: str) -> tuple[str, str]:
 
 
 @ROOT
-@pytest.mark.parametrize(("name", "need"), [("give", "chown"), ("chmod_theirs", "fowner")],
+@pytest.mark.parametrize("name", ["give", "chmod_theirs"],
                          ids=["give-a-file-away", "change-another-users-file"])
-def test_as_root_the_report_names_the_capability_that_would_allow_it(here, name, need):
+def test_as_root_the_report_names_the_flag_that_would_allow_it(here, name):
     """Refused for want of a power hlyn took, the report says which flag gives
     it back; the twin: with that flag kept, it works and nothing is said."""
     theirs = os.path.join(here, "theirs")
     open(theirs, "w").close()
     os.chown(theirs, 1234, 1234)
     printed, said = reported(name, here)
-    assert printed == "EPERM" and f"allow with --capability {need}" in said
-    printed, said = reported(name, here, "--capability", need)
-    assert printed == "ok" and "--capability" not in said
+    assert printed == "EPERM" and "allow with --root owners" in said
+    printed, said = reported(name, here, "--root", "owners")
+    assert printed == "ok" and "--root" not in said
 
 
 SETID = [("chmod_setuid", "kept 0o4000", "EPERM"), ("chmod_setgid_file", "kept 0o2000", "EPERM"),

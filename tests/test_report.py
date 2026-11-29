@@ -625,7 +625,7 @@ GATE_SAYS = {
     "unix-bound": ("/run/some.sock", "--net-any"),
     "unix-abstract": ("@own-agent", "--net-any"),
     "meta": ("/srv/data/file", "--write /srv/data"),
-    "meta-root": ("/srv/data/file", "--capability chown"),
+    "meta-root": ("/srv/data/file", "--root owners"),
     "gate-error": ("ValueError", ""),
     "direct": ("1.1.1.1:443", "--net 1.1.1.1:443"),
     "dns": ("8.8.8.8:53", ""),

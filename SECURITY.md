@@ -37,7 +37,7 @@ Anything that lets a confined process reach past its policy:
   process count in a namespace of its own, or keeping a program running after
   the command ends without `--keep-running`,
 - a command run as root using a power of root's it wasn't given with
-  `--capability` (on Linux it gets none: setting the clock, changing the
+  `--root` (on Linux it gets none: setting the clock, changing the
   network it shares, reprioritising other processes, giving files away,
   file capabilities, making files undeletable), or leaving a set-user-ID
   file, or a set-group-ID file that isn't a folder, behind,

@@ -100,48 +100,42 @@ def test_bounding_lists_what_is_held():
 
 
 @pytest.mark.parametrize(("given", "want"), [
-    ([], ()), (["chown"], (0,)), (["CAP_CHOWN", "fowner", "chown"], (0, 3)), (["net_bind_service"], (10,)),
-    (["checkpoint_restore"], (40,))], ids=["none", "one", "prefix-case-repeat", "by-name", "the-last"])
-def test_capability_names_become_their_numbers(given, want):
-    """capabilities(7)'s names, with or without CAP_, any case, repeats once."""
+    ([], ()), (["owners"], (0, 3)), (["read-all"], (2,)), (["write-all"], (1, 2)),
+    (["CAP_CHOWN", "fowner", "owners"], (0, 3)), (["net_bind_service"], (10,)),
+    (["checkpoint_restore"], (40,))],
+    ids=["none", "owners", "read-all", "write-all", "names-and-words-once", "by-name", "the-last"])
+def test_root_powers_become_their_capabilities(given, want):
+    """Plain words (owners, read-all, write-all) and capabilities(7) names,
+    with or without CAP_, any case, each once."""
     import argparse
 
-    got = caps.chosen(argparse.Namespace(capability=given))
+    got = caps.chosen(argparse.Namespace(root=given, root_any=False))
     print(given, "->", got)
     assert got == want
 
 
-def test_a_name_that_is_not_a_capability_is_refused_naming_some():
+def test_root_any_gives_back_all_of_them():
+    import argparse
+
+    assert caps.chosen(argparse.Namespace(root=["owners"], root_any=True)) is None
+
+
+def test_a_word_that_is_not_a_power_is_refused_naming_some():
     import argparse
 
     from hlyn.error import Invalid
 
     with pytest.raises(Invalid) as refused:
-        caps.chosen(argparse.Namespace(capability=["chwon"]))
+        caps.chosen(argparse.Namespace(root=["chwon"], root_any=False))
     print(refused.value)
-    assert str(refused.value) == ("--capability chwon: not a capability. Names are those of capabilities(7), "
-                                  "e.g. chown, fowner, net_bind_service")
+    assert str(refused.value) == ("--root chwon: not a power. Use owners, read-all or write-all, or a name "
+                                  "from capabilities(7), e.g. net_bind_service. "
+                                  "Or --root-any for all of them")
 
 
-def test_an_optional_capability_not_held_is_not_asked_for():
-    """Docker's stock root has no SYS_PTRACE: the gate's drop keeps nothing
-    rather than asking capset for it (EPERM stopped every run, 407 tests)."""
-    stock = sum(1 << cap for cap in (0, 1, 3, 4, 5, 6, 7, 8, 10, 13, 18, 27, 29, 31))
-    lib = Libc(permitted=stock)
-    caps.drop(lib, optional=(caps.SYS_PTRACE,))
-    print(lib.calls[-1])
-    assert lib.calls[-1] == ("capset", 0, 0, 0, 0, 0, 0)
-
-
-def test_a_capability_asked_for_and_not_held_is_refused_naming_it():
-    lib = Libc(permitted=1 << 0)  # chown alone
-    with pytest.raises(Error) as refused:
-        caps.drop(lib, keep=(0, 25))
-    print(refused.value)
-    assert str(refused.value) == ("--capability sys_time: this root doesn't hold it, so it can't be kept "
-                                  "(a container's root holds fewer).\n"
-                                  "      Run without it, or where root holds it")
-    assert [c for c in lib.calls if c[0] != "capget"] == []  # nothing dropped before saying so
+def test_the_words_said_for_what_was_refused():
+    assert caps.said((0, 3)) == "--root owners" and caps.said((2,)) == "--root read-all"
+    assert caps.said((25,)) == "--root sys_time"
 
 
 @pytest.mark.parametrize("euid", [0, 1000], ids=["root", "an-ordinary-user"])

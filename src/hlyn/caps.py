@@ -66,34 +66,51 @@ NAMES = ("chown", "dac_override", "dac_read_search", "fowner", "fsetid", "kill",
          "sys_admin", "sys_boot", "sys_nice", "sys_resource", "sys_time", "sys_tty_config", "mknod",
          "lease", "audit_write", "audit_control", "setfcap", "mac_override", "mac_admin", "syslog",
          "wake_alarm", "block_suspend", "audit_read", "perfmon", "bpf", "checkpoint_restore")
-kept: tuple[int, ...] = ()  # what --capability keeps, set by `hlyn run` before it forks (`cli._launch`)
+kept: tuple[int, ...] | None = ()  # what --root keeps (None: --root-any, all of root's), set by `hlyn run`
+# Plain words for what people need back (each a set of capabilities(7) names).
+WORDS = {"owners": ("chown", "fowner"), "read-all": ("dac_read_search",),
+         "write-all": ("dac_override", "dac_read_search")}
 
 
 def flags(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--capability", action="append", metavar="NAME", default=[],
-                   help="Linux, run as root: keep this capability for the command (it has none by default), "
-                        "e.g. chown for tar -x or cp -a keeping owners. Repeatable")
+    p.add_argument("--root", action="append", metavar="POWER", default=[],
+                   help="Linux, run as root: give the command back one of root's powers (it has none by "
+                        "default): owners (tar -x or cp -a keeping owners), read-all, write-all (other "
+                        "users' files), or a capabilities(7) name. Repeatable")
+    p.add_argument("--root-any", action="store_true",
+                   help="Linux, run as root: give the command back all of root's powers")
 
 
-def chosen(args: argparse.Namespace) -> tuple[int, ...]:
-    """The capabilities --capability names, as numbers; a name not in
-    capabilities(7) is refused, naming the ones there are."""
+def chosen(args: argparse.Namespace) -> tuple[int, ...] | None:
+    """What --root and --root-any give back, as capability numbers (None:
+    all of them). A word or name that isn't one is refused, naming some."""
     from .error import Invalid
 
-    out = []
-    for name in getattr(args, "capability", []) or []:
-        bare = name.lower().removeprefix("cap_")
-        if bare not in NAMES:
-            raise Invalid(f"--capability {name}: not a capability. Names are those of capabilities(7), "
-                          f"e.g. chown, fowner, net_bind_service")
-        out.append(NAMES.index(bare))
+    if getattr(args, "root_any", False):
+        return None
+    out: list[int] = []
+    for word in getattr(args, "root", []) or []:
+        bare = word.lower().removeprefix("cap_")
+        names = WORDS.get(bare, (bare,) if bare in NAMES else None)
+        if names is None:
+            raise Invalid(f"--root {word}: not a power. Use owners, read-all or write-all, or a name from "
+                          "capabilities(7), e.g. net_bind_service. Or --root-any for all of them")
+        out.extend(NAMES.index(name) for name in names)
     return tuple(sorted(set(out)))
+
+
+def said(caps: tuple[int, ...]) -> str:
+    """The --root words that give `caps` back, for a message."""
+    for word, names in WORDS.items():
+        if tuple(sorted(NAMES.index(name) for name in names)) == tuple(sorted(caps)):
+            return f"--root {word}"
+    return " ".join(f"--root {NAMES[cap]}" for cap in caps)
 
 
 def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...] = ()) -> None:
     """Every capability out of this process but `keep` and, where it holds
     them, `optional` (Linux, root): the command's before it execs (keeps
-    --capability's, which it must hold), the gate's before it serves (those,
+    what --root names, which it must hold), the gate's before it serves (those,
     and SYS_PTRACE if held: after exec a root command whose capabilities
     changed is not dumpable, and reading its memory or taking its
     descriptors then needs it: without it every metadata call failed,
@@ -115,7 +132,7 @@ def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...]
     missing = [cap for cap in keep if not permitted >> cap & 1]
     if missing:
         names = ", ".join(NAMES[cap] if cap < len(NAMES) else str(cap) for cap in missing)
-        raise Error(f"--capability {names}: this root doesn't hold it, so it can't be kept (a container's "
+        raise Error(f"--root: this root doesn't hold {names}, so it can't be given back (a container's "
                     "root holds fewer).\n      Run without it, or where root holds it")
     final = set(keep) | {cap for cap in optional if permitted >> cap & 1}
     held = [cap for cap in bounding(lib) if cap not in final]

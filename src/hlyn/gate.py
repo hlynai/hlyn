@@ -241,16 +241,18 @@ def become(
         os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole))
 
 
-def _powerless(lib: ctypes.CDLL, keep: tuple[int, ...] = ()) -> bool:
+def _powerless(lib: ctypes.CDLL, keep: tuple[int, ...] | None = ()) -> bool:
     """A root run's gate gives up root's capabilities before it serves
     (caps.py, HL-104): it does metadata calls for the command, and with all
     of root's it gave files away and set file capabilities the command no
-    longer could. It keeps what --capability keeps, and SYS_PTRACE where
+    longer could. It keeps what --root gives back, and SYS_PTRACE where
     held (it reads the command's calls). False, said, if that failed: the
     gate then doesn't serve, and the run doesn't go on."""
     from . import caps
     from .error import Error
 
+    if keep is None:  # --root-any: the command keeps root's powers, so may its gate
+        return True
     try:
         caps.drop(lib, keep=keep, optional=(caps.SYS_PTRACE,))
     except Error as exc:

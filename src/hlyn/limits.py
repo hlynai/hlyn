@@ -143,7 +143,7 @@ class Limits:
     file_size: int | None = None  # bytes: no file the command writes grows past it (RLIMIT_FSIZE)
     files: int | None = None  # descriptors each process may hold open at once (RLIMIT_NOFILE)
     core_dumps: bool = False  # let a crash write a core file of the command's memory (T30)
-    capabilities: tuple[int, ...] = ()  # Linux, root: what --capability keeps (caps.py, HL-104)
+    capabilities: tuple[int, ...] | None = ()  # Linux, root: what --root gives back; None: --root-any
     time: int | None = None  # seconds the run may last (--time), then it is stopped
     idle: int | None = None  # seconds nothing in the run may change (--idle), then it is stopped
     processes: int | None = None  # processes the run may have at once (--processes)

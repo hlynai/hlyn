@@ -941,7 +941,7 @@ class Guard:
         What changes: the call is done by the gate, which has the agent's
         user, not its Landlock domain, and, for a root run, no more of
         root's capabilities than the command (caps.py: SYS_PTRACE, which it
-        needs to read the call, and what --capability keeps), so what the
+        needs to read the call, and what --root gives back), so what the
         agent could not do itself it still cannot (the grant is checked
         first). A file
         reached by a path outside the grants but also by a hard link inside
@@ -1140,9 +1140,10 @@ class Guard:
 
     def _without(self, call: notify.Call, name: str, where: _Subject) -> None:
         """A root run's change the kernel refused for want of a capability
-        hlyn took away (caps.py, HL-104): said, naming --capability. Giving a
-        file away needs chown; changing the mode or times of a file root no
-        longer owns, fowner (tar -x keeping owners needs both, measured)."""
+        hlyn took away (caps.py, HL-104): said, naming --root owners, which
+        gives back both: giving a file away needs chown, changing the mode or
+        times of a file root no longer owns fowner (tar -x keeping owners
+        needs both, measured)."""
         if os.geteuid() != 0:
             return
         if "chown" in name:
@@ -1155,7 +1156,7 @@ class Guard:
 
         if caps.NAMES.index(need) in caps.effective():
             return
-        self._event(call, "meta-root", where.real, f"--capability {need}",
+        self._event(call, "meta-root", where.real, "--root owners",
                     detail=f"{name} needs {need}, which hlyn takes from a command run as root")
 
     def _attributes(self, call: notify.Call, where: _Subject) -> int | None:
