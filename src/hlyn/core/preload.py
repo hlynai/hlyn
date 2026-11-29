@@ -32,7 +32,7 @@ from typing import Any
 from ..policy import Policy
 from ..report import Denial
 
-__all__ = ["Listener", "find", "parse", "unheard"]
+__all__ = ["Listener", "beside", "find", "parse", "unheard"]
 
 NAME = "libhlyn_report.so"
 VAR = "HLYN_REPORT"  # must match native/report/src/send.rs
@@ -155,6 +155,27 @@ def _go(fh: Any, order: str, shoff: int, shsize: int, shnum: int, shstr: int) ->
     return False
 
 
+def beside(lib: str, box: str) -> str:
+    """The library, copied into the run's own folder where it can map.
+
+    Run as root, the command has none of root's powers (caps.py), so it can't
+    open a library under a folder only its owner can search: `sudo hlyn run`
+    with hlyn in a user's environment under an Ubuntu home (mode 750). ld.so
+    then says only "cannot be preloaded ... ignored" and every refusal goes
+    unheard (HL-108). The run's folder is the command's own, as the pipe in
+    it is. On a noexec mount a library can't be mapped, so the original
+    stays, and so it does if the copy can't be made."""
+    try:
+        if os.statvfs(box).f_flag & os.ST_NOEXEC:
+            return lib
+        copy = os.path.join(box, NAME)
+        shutil.copyfile(lib, copy)
+        os.chmod(copy, 0o500)
+    except OSError:
+        return lib
+    return copy
+
+
 def _widen(value: tuple[str, ...] | bool, item: str) -> tuple[str, ...] | bool:
     if value is True:
         return True
@@ -250,6 +271,8 @@ class Listener:
             self.why = f"the report pipe could not be created ({exc.strerror})"
             self.close()
             self.lib = None
+            return
+        self.lib = beside(self.lib, self.box)
 
     def grant(self, plan: Policy) -> Policy:
         """The library must be readable to load, and the pipe writable.

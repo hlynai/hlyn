@@ -11,6 +11,7 @@ it made, so nothing outside changes."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -307,3 +308,90 @@ def test_no_set_id_file_is_made_any_way(here, name, free, held):
                          ids=["a-plain-mode", "a-group-shared-folder"])
 def test_ordinary_modes_and_group_shared_folders_still_work(here, name, want):
     assert probe(name, here, confined=True) == want
+
+
+def _noexec(path: str) -> bool:
+    return bool(os.statvfs(path).f_flag & os.ST_NOEXEC)
+
+
+@pytest.fixture
+def private_install():
+    """hlyn as `pip install --user` leaves it under an Ubuntu home: the source
+    and the built report library, in a folder only its owner (uid 1234) can
+    search (700 here; to root, neither owner nor in its group, an Ubuntu
+    home's 750 is the same). Under /tmp, not /dev/shm: Docker mounts that noexec,
+    and the library must map from where it lies."""
+    repo = os.path.dirname(SRC)
+    with tempfile.TemporaryDirectory() as base:
+        home = os.path.join(base, "home")
+        tree = os.path.join(home, "w")
+        shutil.copytree(SRC, os.path.join(tree, "src"))
+        for built in ("native/report/target/release", "native/target/release"):
+            got = os.path.join(repo, built)
+            if os.path.isdir(got):
+                os.makedirs(os.path.join(tree, built))
+                for name in os.listdir(got):
+                    if name.endswith(".so"):
+                        shutil.copy2(os.path.join(got, name), os.path.join(tree, built, name))
+        for folder, _, files in os.walk(home):
+            os.chown(folder, 1234, 1234)
+            for name in files:
+                os.chown(os.path.join(folder, name), 1234, 1234)
+        os.chmod(home, 0o700)
+        yield os.path.join(tree, "src")
+
+
+def told(src: str, outside: str, *flags: str, env: dict[str, str] | None = None) -> tuple[str, str]:
+    """A refused read under hlyn run from `src`, with its report on: what the
+    command printed, and hlyn's words."""
+    read = (f"try: open({outside!r}).read(); print('read it')\n"
+            "except OSError as e: print('refused', e.errno)")
+    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", *flags, "--", sys.executable, "-c", read]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
+                          env={**os.environ, **(env or {}), "PYTHONPATH": src}, cwd="/")
+    print(f"hlyn from {src} {' '.join(flags)}: printed {done.stdout!r}; said {done.stderr!r}")
+    return done.stdout.strip(), done.stderr
+
+
+@ROOT
+@pytest.mark.parametrize("where", ["the checkout", "a user's private home"])
+def test_as_root_a_refusal_is_reported_wherever_hlyn_is_installed(here, private_install, where):
+    """HL-108: hlyn under a home only its owner can search, run as root. The
+    command has none of root's powers, so ld.so couldn't open the report
+    library there and every refusal went unheard ("cannot be preloaded ...
+    ignored", exit 0). The library is copied into the run's own folder; the
+    twin is the checkout (root's own on the test beds; under /home/runner on
+    CI, where it takes the same copy)."""
+    src = SRC if where == "the checkout" else private_install
+    secret = os.path.join(here, "secret.txt")
+    with open(secret, "w") as fh:
+        fh.write("s\n")
+    printed, said = told(src, secret)
+    assert printed == "refused 13"
+    assert "ld.so" not in said
+    assert f"read   {secret}  allow with --read {secret}" in said
+
+
+@ROOT
+def test_as_root_a_report_library_that_cant_be_reached_is_said(here, private_install):
+    """The fallback: the run's folder on a noexec mount (TMPDIR=/dev/shm, as
+    Docker mounts it) can't map a copy, so the original is used, which the
+    command can't open from the private home. The start says so and names
+    the --root word this root can give (read-all, or write-all where root
+    lacks dac_read_search); with it given back, the refusal is named again."""
+    if not os.path.isdir("/dev/shm") or not _noexec("/dev/shm"):
+        pytest.skip("needs a noexec /dev/shm, as Docker's (tools/linuxtest.sh)")
+    secret = os.path.join(here, "secret.txt")
+    with open(secret, "w") as fh:
+        fh.write("s\n")
+    shm = {"TMPDIR": "/dev/shm"}
+    word = "read-all" if has_cap(2, "CapBnd") else "write-all"  # Docker's stock root: dac_override only
+    printed, said = told(private_install, secret, env=shm)
+    assert printed == "refused 13"
+    assert ("run as root, the command has none of root's powers, so it can't open hlyn's report library:\n"
+            f"  {os.path.dirname(private_install)}/native/report/target/release/libhlyn_report.so\n"
+            f"  Refusals won't be listed. Give that back with --root {word}, or install") in said
+    printed, said = told(private_install, secret, "--root", word, env=shm)
+    assert printed == "refused 13"
+    assert "report library" not in said and "ld.so" not in said
+    assert f"read   {secret}  allow with --read {secret}" in said

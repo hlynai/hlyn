@@ -154,3 +154,43 @@ def test_a_refused_openat2_says_root_may_be_hlyns_own_refusal(monkeypatch, euid)
     assert said.startswith(landlock.WHY[landlock.EOPEN])
     assert ("run the outer hlyn as an ordinary user" in said) is (euid == 0)
     assert landlock._said(landlock.ECHANGED) == landlock.WHY[landlock.ECHANGED]  # other reasons unchanged
+
+
+DAC_OVERRIDE, DAC_READ_SEARCH = 1, 2
+EVERY, STOCK, NEITHER = {DAC_OVERRIDE, DAC_READ_SEARCH}, {DAC_OVERRIDE}, set()
+
+
+@pytest.mark.parametrize(("need", "held", "want"), [
+    ("read-all", EVERY, "read-all"), ("read-all", STOCK, "write-all"), ("read-all", NEITHER, None),
+    ("write-all", EVERY, "write-all"), ("write-all", {DAC_READ_SEARCH}, None),
+], ids=["read-every", "read-stock", "read-neither", "write-every", "write-without-override"])
+def test_the_word_offered_is_one_this_root_can_give(need, held, want):
+    """Docker's stock root holds dac_override but not dac_read_search: advice
+    to give back read-all would itself be refused there (HL-108)."""
+    got = caps.giveable(need, held)
+    print(need, sorted(held), "->", got)
+    assert got == want
+
+
+@pytest.mark.parametrize(("held", "fix"), [
+    (EVERY, "Give that back with --root read-all, or install hlyn in a folder root owns"),
+    (STOCK, "Give that back with --root write-all, or install hlyn in a folder root owns"),
+    (NEITHER, "Install hlyn in a folder root owns"),
+], ids=["every", "stock", "neither"])
+def test_an_unopened_report_library_is_said_with_the_fix_this_root_has(held, fix):
+    said = caps.unopened("/home/u/w/libhlyn_report.so", held)
+    print(said)
+    assert said == ("hlyn: warning: run as root, the command has none of root's powers, so it can't open "
+                    "hlyn's report library:\n  /home/u/w/libhlyn_report.so\n"
+                    "  Refusals won't be listed. " + fix)
+
+
+@pytest.mark.parametrize(("hits", "held", "fix"), [
+    ([("/home/u", "read-all")], STOCK, "Give that back with --root write-all, or grant a folder root owns"),
+    ([("/home/u", "read-all")], NEITHER, "Grant a folder root owns"),
+    ([("/home/u", "write-all")], EVERY, "Give that back with --root write-all, or grant a folder root owns"),
+], ids=["read-stock", "read-neither", "write-every"])
+def test_an_unusable_grant_is_said_with_the_fix_this_root_has(hits, held, fix):
+    said = caps.warning(hits, held)
+    print(said)
+    assert said.endswith("\n  /home/u\n  " + fix)

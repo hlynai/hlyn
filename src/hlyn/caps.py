@@ -190,10 +190,33 @@ def unreachable(reads: list[str], writes: list[str]) -> list[tuple[str, str]]:
     return out
 
 
-def warning(hits: list[tuple[str, str]]) -> str:
-    """Rows, one per path, and the flag that gives all of them back."""
-    word = "write-all" if any(need == "write-all" for _, need in hits) else "read-all"
+def giveable(need: str, held: set[int] | None = None) -> str | None:
+    """The --root word that gives `need` back and that this root can give:
+    read-all where it holds dac_read_search, else write-all (dac_override
+    reads too), else none. Docker's stock root holds dac_override only, and
+    advice it would refuse is no advice."""
+    held = effective() if held is None else held
+    for word in ("read-all", "write-all") if need == "read-all" else ("write-all",):
+        if all(NAMES.index(name) in held for name in WORDS[word]):
+            return word
+    return None
+
+
+def unopened(lib: str, held: set[int] | None = None) -> str:
+    """The report library out of the command's reach (HL-108): its refusals
+    won't be listed, and the ways to fix that this root has."""
+    word = giveable("read-all", held)
+    fix = (f"Give that back with --root {word}, or install" if word else "Install")
+    return ("hlyn: warning: run as root, the command has none of root's powers, so it can't open hlyn's "
+            f"report library:\n  {lib}\n  Refusals won't be listed. {fix} hlyn in a folder root owns")
+
+
+def warning(hits: list[tuple[str, str]], held: set[int] | None = None) -> str:
+    """Rows, one per path, and the flag that gives all of them back, if this
+    root can give it."""
+    word = giveable("write-all" if any(need == "write-all" for _, need in hits) else "read-all", held)
     rows = "\n".join(f"  {path}" for path, _ in hits)
+    fix = f"Give that back with --root {word}, or grant" if word else "Grant"
     return (f"hlyn: warning: run as root, the command has none of root's powers, so it can't use "
             f"{'this' if len(hits) == 1 else 'these'} by their permissions alone:\n{rows}\n"
-            f"  Give that back with --root {word}, or grant a folder root owns")
+            f"  {fix} a folder root owns")

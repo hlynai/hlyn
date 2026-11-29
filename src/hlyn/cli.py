@@ -616,7 +616,9 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     # The run's own cgroup, or namespaces, when a limit needs them (HL-17.26, 17.28).
     caps.kept = chosen.capabilities  # before anything forks: the gate and the command both drop to it
     dac = {1, 2}  # dac_override, dac_read_search: given back, nothing to warn about
-    if sys.platform == "linux" and os.geteuid() == 0 and caps.kept is not None and not dac & set(caps.kept):
+    powerless = (sys.platform == "linux" and os.geteuid() == 0 and caps.kept is not None
+                 and not dac & set(caps.kept))
+    if powerless:
         reads, writes = plan.reads(), plan.writes()
         hits = caps.unreachable([] if reads is True else list(reads), [] if writes is True else list(writes))
         if hits:  # said whatever --no-report says: a start-up warning, as later.py's
@@ -635,6 +637,10 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     # --no-report hides the list, but the log still gets every refusal heard
     # (finding 40); only with no log at all is there nothing to listen for.
     ear = _listener(quiet and plan.log is False)
+    lib = getattr(ear, "lib", None)
+    if powerless and lib is not None and not ear.why and caps.unreachable([lib], []):  # no copy was made
+        ear.why = "the command can't open hlyn's report library (run as root, it has none of root's powers)"
+        print(caps.unopened(lib), file=sys.stderr)  # known before it starts: said then, as the grants are
     # The agent's own list of refusals (`report.Blocked`), in its scratch
     # folder, which is made here so this process knows where it is. Not with
     # --no-report: the person asked for no list, and the agent gets none.
