@@ -215,7 +215,7 @@ METADATA_NOTE = (
 # proxy's reasons (WHY), the gate's own (`unix*`, `udp`, `gate-error`), and the
 # ones both say. Stable: scripts match on these, never on the prose.
 REASONS: tuple[str, ...] = (
-    *WHY, "udp", "unix", "unix-send", "unix-bound", "unix-abstract", "meta", "gate-error",
+    *WHY, "udp", "unix", "unix-send", "unix-bound", "unix-abstract", "meta", "meta-root", "gate-error",
 )
 
 # Why a resolver, D-Bus or container-runtime socket is never allowed while
@@ -794,6 +794,9 @@ class Report:
             return Entry("write", shown, flag("--write", os.path.dirname(where) or "/"),
                          "changing its mode, owner, times or attributes needs write access to its "
                          "folder", source="gate")
+        if why == "meta-root":
+            return Entry("write", safe(tilde(where))[:300], denial.allow,
+                         "run as root, the command gets none of root's powers", source="gate")
         if why == "udp":
             return Entry("net", f"a name lookup or QUIC ({safe(where)[:20]})", None, LOOKUP, source="gate")
         if why == "gate-error":

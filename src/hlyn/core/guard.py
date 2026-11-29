@@ -294,6 +294,9 @@ class Config:
         )
 
 
+CHMODS = ("chmod", "fchmod", "fchmodat", "fchmodat2")
+
+
 @dataclass
 class _Subject:
     """What a metadata call names, once checked: `real` is its path (for the
@@ -936,8 +939,11 @@ class Guard:
         allow; anything the gate cannot read or check is refused too.
 
         What changes: the call is done by the gate, which has the agent's
-        user, not its Landlock domain, so what the agent could not do
-        itself it still cannot (the grant is checked first). A file
+        user, not its Landlock domain, and, for a root run, no more of
+        root's capabilities than the command (caps.py: SYS_PTRACE, which it
+        needs to read the call, and what --capability keeps), so what the
+        agent could not do itself it still cannot (the grant is checked
+        first). A file
         reached by a path outside the grants but also by a hard link inside
         one is changed through the link only (`hlyn show` warns about
         those)."""
@@ -1097,7 +1103,7 @@ class Guard:
         try:
             if name == "ioctl":
                 return self._attributes(call, where)
-            if name in ("chmod", "fchmod", "fchmodat", "fchmodat2"):
+            if name in CHMODS:
                 mode = word(1 if name in ("chmod", "fchmod") else 2)
                 if where.parent is not None:
                     return errno.EOPNOTSUPP  # fchmodat2 on a link: the kernel's answer
@@ -1124,11 +1130,33 @@ class Guard:
             else:
                 return errno.ENOSYS
         except OSError as exc:
+            if exc.errno == errno.EPERM:
+                self._without(call, name, where)
             return exc.errno or errno.EIO
         if not notify.valid(self.fd, call):
             return None  # the thread went: nothing waits for the answer
         notify.answer(self.notice, call, value=0)
         return None
+
+    def _without(self, call: notify.Call, name: str, where: _Subject) -> None:
+        """A root run's change the kernel refused for want of a capability
+        hlyn took away (caps.py, HL-104): said, naming --capability. Giving a
+        file away needs chown; changing the mode or times of a file root no
+        longer owns, fowner (tar -x keeping owners needs both, measured)."""
+        if os.geteuid() != 0:
+            return
+        if "chown" in name:
+            need = "chown"
+        elif name in CHMODS or name.startswith(("utime", "futimesat")):
+            need = "fowner"
+        else:
+            return
+        from .. import caps
+
+        if caps.NAMES.index(need) in caps.effective():
+            return
+        self._event(call, "meta-root", where.real, f"--capability {need}",
+                    detail=f"{name} needs {need}, which hlyn takes from a command run as root")
 
     def _attributes(self, call: notify.Call, where: _Subject) -> int | None:
         """The ioctls that set a file's attributes (chattr's flags, extended

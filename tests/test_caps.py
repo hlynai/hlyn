@@ -95,6 +95,10 @@ PROBE = textwrap.dedent(r"""
         finally:
             os.unlink(path)
 
+    def chmod_theirs():  # a file another user owns (made so by the test, as root)
+        os.chmod(os.path.join(here, "theirs"), 0o600)
+        return "ok"
+
     def chmod_setuid():
         path = made("su")
         os.chmod(path, 0o4755)
@@ -206,6 +210,31 @@ def test_as_root_capability_keeps_just_the_one_named(here, name, kept, free):
     assert probe(name, here, True, "--capability", kept) == free
     other = "sys_nice" if kept != "sys_nice" else "chown"
     assert probe(name, here, True, "--capability", other) != free
+
+
+def reported(name: str, here: str, *flags: str) -> tuple[str, str]:
+    """The probe under hlyn with its report on: what it printed, and hlyn's words."""
+    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", here, *flags, "--",
+            sys.executable, "-c", PROBE, name, here]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC})
+    print(f"{name} {' '.join(flags)}: printed {done.stdout!r}; said {done.stderr!r}")
+    return done.stdout.strip(), done.stderr
+
+
+@ROOT
+@pytest.mark.parametrize(("name", "need"), [("give", "chown"), ("chmod_theirs", "fowner")],
+                         ids=["give-a-file-away", "change-another-users-file"])
+def test_as_root_the_report_names_the_capability_that_would_allow_it(here, name, need):
+    """Refused for want of a power hlyn took, the report says which flag gives
+    it back; the twin: with that flag kept, it works and nothing is said."""
+    theirs = os.path.join(here, "theirs")
+    open(theirs, "w").close()
+    os.chown(theirs, 1234, 1234)
+    printed, said = reported(name, here)
+    assert printed == "EPERM" and f"allow with --capability {need}" in said
+    printed, said = reported(name, here, "--capability", need)
+    assert printed == "ok" and "--capability" not in said
 
 
 SETID = [("chmod_setuid", "kept 0o4000", "EPERM"), ("chmod_setgid_file", "kept 0o2000", "EPERM"),

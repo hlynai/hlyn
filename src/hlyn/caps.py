@@ -119,3 +119,14 @@ def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = ()) -> None:
         data[word + 3] = kept >> 32 if word < 2 else 0
     if lib.capset(header, data) != 0:
         raise refused("its own sets")
+
+
+def effective(lib: ctypes.CDLL | None = None) -> set[int]:
+    """The capabilities this process holds now (capget's effective set)."""
+    lib = lib or libc()
+    header = (ctypes.c_uint32 * 2)(_VERSION_3, 0)
+    data = (ctypes.c_uint32 * 6)()
+    if lib.capget(header, data) != 0:
+        return set()
+    word = data[0] | data[3] << 32
+    return {cap for cap in range(_MOST) if word >> cap & 1}
