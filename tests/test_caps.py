@@ -236,6 +236,31 @@ def test_as_root_root_any_gives_back_every_power(here, name, free):
     assert probe(name, here, True, "--root-any") == free
 
 
+@ROOT
+@pytest.mark.parametrize(("flags", "warned"), [((), True), (("--root", "write-all"), False),
+                                             (("--root-any",), False)], ids=["none", "write-all", "root-any"])
+def test_as_root_a_grant_root_cant_use_by_its_permissions_is_warned(here, flags, warned):
+    """Another user's private folder (mode 700) granted to a root run: the
+    start says so and names --root write-all; with that, or --root-any,
+    nothing is said and the command reads it."""
+    theirs = os.path.join(here, "theirs")
+    os.mkdir(theirs, 0o700)
+    with open(os.path.join(theirs, "f"), "w") as fh:
+        fh.write("hi\n")
+    os.chown(os.path.join(theirs, "f"), 1234, 1234)
+    os.chown(theirs, 1234, 1234)
+    read = f"print(open({os.path.join(theirs, 'f')!r}).read().strip())"
+    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--write", theirs, *flags,
+            "--", sys.executable, "-c", read]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC})
+    print(flags, done.stdout, done.stderr[-600:])
+    said = ("run as root, the command has none of root's powers, so it can't use this by their "
+            f"permissions alone:\n  {theirs}\n  Give that back with --root write-all")
+    assert (said in done.stderr) is warned
+    assert (done.stdout.strip() == "hi") is not warned
+
+
 def reported(name: str, here: str, *flags: str) -> tuple[str, str]:
     """The probe under hlyn with its report on: what it printed, and hlyn's words."""
     argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", here, *flags, "--",

@@ -615,6 +615,12 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
 
     # The run's own cgroup, or namespaces, when a limit needs them (HL-17.26, 17.28).
     caps.kept = chosen.capabilities  # before anything forks: the gate and the command both drop to it
+    dac = {1, 2}  # dac_override, dac_read_search: given back, nothing to warn about
+    if sys.platform == "linux" and os.geteuid() == 0 and caps.kept is not None and not dac & set(caps.kept):
+        reads, writes = plan.reads(), plan.writes()
+        hits = caps.unreachable([] if reads is True else list(reads), [] if writes is True else list(writes))
+        if hits:  # said whatever --no-report says: a start-up warning, as later.py's
+            print(caps.warning(hits), file=sys.stderr)
     group, chosen, own = _tier(plan, chosen, own)
     from . import tmpfs
 

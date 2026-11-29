@@ -158,3 +158,42 @@ def effective(lib: ctypes.CDLL | None = None) -> set[int]:
         return set()
     word = data[0] | data[3] << 32
     return {cap for cap in range(_MOST) if word >> cap & 1}
+
+
+def _can(path: str, want: int, groups: set[int]) -> bool:
+    """Whether uid 0 with no capabilities may `want` (4 read, 2 write, 1
+    search/execute) on `path`, by its owner, group and other bits."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True  # not there (yet): nothing to say
+    shift = 6 if st.st_uid == 0 else 3 if st.st_gid in groups else 0
+    return bool(st.st_mode >> shift & want == want)
+
+
+def unreachable(reads: list[str], writes: list[str]) -> list[tuple[str, str]]:
+    """The granted paths a command run as root, with none of root's powers,
+    couldn't use by their permissions alone: (path, the --root word that gives
+    it back). Another user's private home (mode 750) is the usual one."""
+    groups = {0, *os.getgroups()}
+    out: list[tuple[str, str]] = []
+    reads = [path for path in reads if path not in writes]  # a write grant reads too: said once, as a write
+    for path, write in [*((p, False) for p in reads), *((p, True) for p in writes)]:
+        real = os.path.realpath(path)
+        parts = real.split("/")
+        folders = ["/".join(parts[:n]) or "/" for n in range(2, len(parts))]
+        blocked = any(not _can(folder, 1, groups) for folder in folders)
+        if blocked or not _can(real, 4 | (1 if os.path.isdir(real) else 0), groups):
+            out.append((path, "write-all" if write else "read-all"))
+        elif write and not _can(real, 2, groups):
+            out.append((path, "write-all"))
+    return out
+
+
+def warning(hits: list[tuple[str, str]]) -> str:
+    """Rows, one per path, and the flag that gives all of them back."""
+    word = "write-all" if any(need == "write-all" for _, need in hits) else "read-all"
+    rows = "\n".join(f"  {path}" for path, _ in hits)
+    return (f"hlyn: warning: run as root, the command has none of root's powers, so it can't use "
+            f"{'this' if len(hits) == 1 else 'these'} by their permissions alone:\n{rows}\n"
+            f"  Give that back with --root {word}, or grant a folder root owns")
