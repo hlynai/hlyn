@@ -29,7 +29,7 @@ import threading
 import time
 
 import pytest
-from conftest import SRC, boot, enforces, nested_refused_as_root
+from conftest import SRC, boot, enforces
 
 pytestmark = pytest.mark.skipif(
     sys.platform not in ("darwin", "linux") or not enforces(), reason="host mode needs a backend that seals"
@@ -917,8 +917,6 @@ print(hlyn.run(nested, net={outer_net!r}, exec=[sys.executable], read=[{os.path.
     finally:
         other.close()
     print(f"[outer: {outer} mode, inner: {inner}(net={policy!r})]", done.stdout, done.stderr[-800:], sep="\n")
-    if nested_refused_as_root(done.stdout + done.stderr):
-        return
     assert "inner: SEALED" in done.stdout
     assert "can't restrict hosts here" not in done.stdout
     refused = f"REFUSED errno {errno.EACCES} (EACCES)"

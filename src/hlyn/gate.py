@@ -51,6 +51,7 @@ from collections.abc import Callable, Sequence
 # annotation; mypy reads this flag as it reads typing's.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    import ctypes
     from typing import NoReturn
 
     from .core.guard import Config, Guard
@@ -153,12 +154,8 @@ def become(
     import resource  # noqa: F401 - loaded now: relay() needs it, and nothing may be imported after fork
 
     from . import caps, helpers
-    from .error import Error
 
-    # A root run's gate serves it with no capabilities either (caps.py,
-    # HL-104): it does metadata calls for the command, and with root's own it
-    # gave files away and set file capabilities the command no longer could.
-    lib = caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
+    lib = _rooted()  # loaded before the fork; the gate gives up root's powers there (`_powerless`)
 
     global _handoff, pid
 
@@ -209,14 +206,10 @@ def become(
         # Both sides set the group, as shells do, so neither order loses.
         with contextlib.suppress(OSError):
             os.setpgid(child, child)
-    if lib is not None:
-        try:
-            caps.drop(lib, keep=(caps.SYS_PTRACE, *caps.kept))  # it does chown for the command
-        except Error as exc:  # the gate keeps nothing it shouldn't: the run ends here, said
-            print(f"hlyn: {exc}", file=sys.stderr)
-            with contextlib.suppress(OSError):
-                os.kill(child, signal.SIGKILL)
-            os._exit(1)
+    if lib is not None and not _powerless(lib, caps.kept):
+        with contextlib.suppress(OSError):
+            os.kill(child, signal.SIGKILL)
+        os._exit(1)
     for fd in close:
         with contextlib.suppress(OSError):
             os.close(fd)
@@ -246,6 +239,31 @@ def become(
         # caller's other threads, if any, live on beside it until it exits.
         guard = _take(gate_end.detach(), _reporter(log, events)) if gate_end is not None else None
         os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole))
+
+
+def _powerless(lib: ctypes.CDLL, keep: tuple[int, ...] = ()) -> bool:
+    """A root run's gate gives up root's capabilities before it serves
+    (caps.py, HL-104): it does metadata calls for the command, and with all
+    of root's it gave files away and set file capabilities the command no
+    longer could. It keeps what --capability keeps, and SYS_PTRACE where
+    held (it reads the command's calls). False, said, if that failed: the
+    gate then doesn't serve, and the run doesn't go on."""
+    from . import caps
+    from .error import Error
+
+    try:
+        caps.drop(lib, keep=keep, optional=(caps.SYS_PTRACE,))
+    except Error as exc:
+        print(f"hlyn: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def _rooted() -> ctypes.CDLL | None:
+    """The C library when this gate serves a root run on Linux, else None."""
+    from . import caps
+
+    return caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
 
 
 def detached(log: int | None = None) -> int:
@@ -311,6 +329,7 @@ def _forked(gate_end: socket.socket, log: int | None) -> int | None:
 
     prepare()
     tell = _reporter(log, None)
+    lib = _rooted()
     read, write = os.pipe()
     first = os.fork()
     if first == 0:
@@ -329,6 +348,8 @@ def _forked(gate_end: socket.socket, log: int | None) -> int | None:
                     signal.signal(number, signal.SIG_DFL)
             _quiet()  # this is the gate itself: SIGIO and SIGURG ignored, as in `helpers.main`
             _only({gate_end.fileno(), *([log] if log is not None else [])})
+            if lib is not None and not _powerless(lib):
+                os._exit(1)
             guard = _take(gate_end.detach(), tell)
             if guard is not None:
                 guard.serve()
@@ -652,6 +673,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         null = os.open(os.devnull, os.O_RDWR)
         os.dup2(null, 1)  # the pipe the pid went out on: let it close
         os.close(null)
+        lib = _rooted()
+        if lib is not None and not _powerless(lib):  # hlyn.on()'s gate: nothing kept but SYS_PTRACE
+            return 1
     guard = _take(args.notify, _reporter(args.log, args.events)) if args.notify is not None else None
     if args.child == 0:
         if guard is not None:

@@ -90,31 +90,42 @@ def chosen(args: argparse.Namespace) -> tuple[int, ...]:
     return tuple(sorted(set(out)))
 
 
-def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = ()) -> None:
-    """Every capability out of this process but `keep` (Linux, root): the
-    command's before it execs (keeps none), the gate's before it serves
-    (keeps SYS_PTRACE: after exec a root command whose capabilities changed
-    is not dumpable, and reading its memory or taking its descriptors then
-    needs it: without it every metadata call failed, EFAULT and EBADF,
-    2026-11-29). `lib` is the C library, loaded before the seal (`libc`)."""
+def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...] = ()) -> None:
+    """Every capability out of this process but `keep` and, where it holds
+    them, `optional` (Linux, root): the command's before it execs (keeps
+    --capability's, which it must hold), the gate's before it serves (those,
+    and SYS_PTRACE if held: after exec a root command whose capabilities
+    changed is not dumpable, and reading its memory or taking its
+    descriptors then needs it: without it every metadata call failed,
+    EFAULT and EBADF, 2026-11-29). Docker's stock root holds 14 and not
+    SYS_PTRACE: asking capset for one not held is EPERM, which stopped
+    every run there (407 tests, 2026-11-29). `lib` is the C library, loaded
+    before the seal (`libc`)."""
 
     def refused(what: str) -> Error:
         err = ctypes.get_errno()
         return Error(f"couldn't take the command's capabilities away ({what}: {os.strerror(err)}): as root "
                      "it could undo what hlyn confines.\n      Run hlyn as an ordinary user")
 
-    held = [cap for cap in bounding(lib) if cap not in keep]
+    header = (ctypes.c_uint32 * 2)(_VERSION_3, 0)
+    data = (ctypes.c_uint32 * 6)()  # two {effective, permitted, inheritable}: low words, then high
+    if lib.capget(header, data) != 0:
+        raise refused("reading its sets")
+    permitted = data[1] | data[4] << 32
+    missing = [cap for cap in keep if not permitted >> cap & 1]
+    if missing:
+        names = ", ".join(NAMES[cap] if cap < len(NAMES) else str(cap) for cap in missing)
+        raise Error(f"--capability {names}: this root doesn't hold it, so it can't be kept (a container's "
+                    "root holds fewer).\n      Run without it, or where root holds it")
+    final = set(keep) | {cap for cap in optional if permitted >> cap & 1}
+    held = [cap for cap in bounding(lib) if cap not in final]
     for cap in [c for c in held if c != _SETPCAP] + [c for c in held if c == _SETPCAP]:
         if lib.prctl(_CAPBSET_DROP, cap, 0, 0, 0) != 0:
             raise refused(f"capability {cap}")
     if lib.prctl(_CAP_AMBIENT, _AMBIENT_CLEAR_ALL, 0, 0, 0) != 0:
         raise refused("the ambient set")
-    header = (ctypes.c_uint32 * 2)(_VERSION_3, 0)
-    data = (ctypes.c_uint32 * 6)()  # two {effective, permitted, inheritable}: low words, then high
-    if lib.capget(header, data) != 0:
-        raise refused("reading its sets")
-    kept = sum(1 << cap for cap in keep)
-    for word in range(3):  # effective, permitted, inheritable: only `keep`, exec or not (none inheritable)
+    kept = sum(1 << cap for cap in final)
+    for word in range(3):  # effective, permitted, inheritable: what is kept, exec or not (none inheritable)
         data[word] = kept & 0xFFFFFFFF if word < 2 else 0
         data[word + 3] = kept >> 32 if word < 2 else 0
     if lib.capset(header, data) != 0:

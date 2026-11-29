@@ -20,8 +20,9 @@ class Libc:
     """prctl and capget/capset as a kernel with `last` + 1 capabilities, all
     held; `refuse` names a call (and, for a drop, the capability) to fail."""
 
-    def __init__(self, last: int = 40, refuse: tuple = ()) -> None:
+    def __init__(self, last: int = 40, refuse: tuple = (), permitted: int | None = None) -> None:
         self.last, self.refuse = last, refuse
+        self.permitted = (1 << (last + 1)) - 1 if permitted is None else permitted
         self.held = set(range(last + 1))
         self.calls: list[tuple] = []
 
@@ -37,8 +38,9 @@ class Libc:
 
     def capget(self, header, data):
         self.calls.append(("capget",))
-        for word in range(6):  # every set held (low words all 32 capabilities, high words the rest)
-            data[word] = 0xFFFFFFFF if word < 3 else 0x1FF
+        for word in range(3):  # effective, permitted and inheritable all as `permitted`
+            data[word] = self.permitted & 0xFFFFFFFF
+            data[word + 3] = self.permitted >> 32
         return -1 if self.refuse == ("capget",) else 0
 
     def capset(self, header, data):
@@ -54,7 +56,7 @@ def test_every_capability_goes_setpcap_last_then_ambient_and_the_rest():
     drops = [arg for kind, *rest in lib.calls if kind == "prctl" and rest[0] == 24 for arg in rest[1:]]
     print(lib.calls[-4:], "dropped", len(drops))
     assert sorted(drops) == list(range(41)) and drops[-1] == SETPCAP and lib.held == set()
-    assert lib.calls[-3:] == [("prctl", 47, 4), ("capget",), ("capset", 0, 0, 0, 0, 0, 0)]
+    assert lib.calls[0] == ("capget",) and lib.calls[-2:] == [("prctl", 47, 4), ("capset", 0, 0, 0, 0, 0, 0)]
 
 
 def test_the_gate_keeps_sys_ptrace_alone():
@@ -62,7 +64,7 @@ def test_the_gate_keeps_sys_ptrace_alone():
     bounding set, and 19 alone left effective and permitted, none
     inheritable."""
     lib = Libc()
-    caps.drop(lib, keep=(caps.SYS_PTRACE,))
+    caps.drop(lib, optional=(caps.SYS_PTRACE,))
     print(lib.calls[-1], sorted(lib.held))
     assert lib.held == {19} and lib.calls[-1] == ("capset", 1 << 19, 1 << 19, 0, 0, 0, 0)
 
@@ -119,3 +121,24 @@ def test_a_name_that_is_not_a_capability_is_refused_naming_some():
     print(refused.value)
     assert str(refused.value) == ("--capability chwon: not a capability. Names are those of capabilities(7), "
                                   "e.g. chown, fowner, net_bind_service")
+
+
+def test_an_optional_capability_not_held_is_not_asked_for():
+    """Docker's stock root has no SYS_PTRACE: the gate's drop keeps nothing
+    rather than asking capset for it (EPERM stopped every run, 407 tests)."""
+    stock = sum(1 << cap for cap in (0, 1, 3, 4, 5, 6, 7, 8, 10, 13, 18, 27, 29, 31))
+    lib = Libc(permitted=stock)
+    caps.drop(lib, optional=(caps.SYS_PTRACE,))
+    print(lib.calls[-1])
+    assert lib.calls[-1] == ("capset", 0, 0, 0, 0, 0, 0)
+
+
+def test_a_capability_asked_for_and_not_held_is_refused_naming_it():
+    lib = Libc(permitted=1 << 0)  # chown alone
+    with pytest.raises(Error) as refused:
+        caps.drop(lib, keep=(0, 25))
+    print(refused.value)
+    assert str(refused.value) == ("--capability sys_time: this root doesn't hold it, so it can't be kept "
+                                  "(a container's root holds fewer).\n"
+                                  "      Run without it, or where root holds it")
+    assert [c for c in lib.calls if c[0] != "capget"] == []  # nothing dropped before saying so

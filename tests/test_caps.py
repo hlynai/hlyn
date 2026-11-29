@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 
 import pytest
-from conftest import SRC, enforces
+from conftest import SRC, enforces, has_cap
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux" or not enforces(),
                                 reason="Landlock, seccomp and capabilities are Linux's")
@@ -183,6 +183,17 @@ def probe(name: str, here: str, confined: bool, *flags: str) -> str:
     return got
 
 
+NEEDS = {"clock": 25, "network": 12, "priority": 23, "immutable": 9, "give": 0, "file_capability": 31}
+
+
+def holds_it(name: str) -> None:
+    """The twin needs root to hold the power in the first place: Docker's
+    stock root has no sys_time, net_admin, sys_nice or linux_immutable."""
+    if not has_cap(NEEDS[name], "CapBnd"):
+        pytest.skip(f"this root doesn't hold the capability {name} needs (Docker's stock set; "
+                    "tools/linuxtest.sh)")
+
+
 # (probe, root unconfined: past its check, under hlyn: refused)
 POWERS = [("clock", "EINVAL", "EPERM"), ("network", "ENODEV", "EPERM"), ("priority", "ok", "EACCES"),
           ("immutable", "ok", "EPERM"), ("give", "ok", "EPERM"), ("file_capability", "ok", "EPERM")]
@@ -193,6 +204,7 @@ POWERS = [("clock", "EINVAL", "EPERM"), ("network", "ENODEV", "EPERM"), ("priori
 def test_as_root_the_command_has_none_of_roots_powers(here, name, free, held):
     """Each with its twin: root unconfined is past the permission check;
     under hlyn the same call is refused."""
+    holds_it(name)
     assert probe(name, here, confined=False) == free
     assert probe(name, here, confined=True) == held
 
@@ -207,6 +219,7 @@ def test_as_root_capability_keeps_just_the_one_named(here, name, kept, free):
     """The allowed twin under hlyn itself: --capability NAME keeps that one
     power (for the command, and for the gate where it does the call), and
     only it: with another kept instead, still refused."""
+    holds_it(name)
     assert probe(name, here, True, "--capability", kept) == free
     other = "sys_nice" if kept != "sys_nice" else "chown"
     assert probe(name, here, True, "--capability", other) != free
@@ -235,6 +248,22 @@ def test_as_root_the_report_names_the_capability_that_would_allow_it(here, name,
     assert printed == "EPERM" and f"allow with --capability {need}" in said
     printed, said = reported(name, here, "--capability", need)
     assert printed == "ok" and "--capability" not in said
+
+
+@ROOT
+def test_as_root_a_command_confining_itself_again_is_refused_and_told_why(here):
+    """HL-105: a root command (an exec) is refused openat2, which a seal
+    inside it opens its grants with: refused, said what to do. (hlyn.on()
+    and hlyn.run(fn) keep openat2: hlyn's own code uses it after the seal,
+    so a seal nested in those works, test_hostmode's row 21.)"""
+    script = f"import hlyn\nhlyn.on(write=[{here!r}], log=False)\nprint('inner: SEALED')\n"
+    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--write", here,
+            "--read", os.path.dirname(SRC), "--env", "PYTHONPATH", "--", sys.executable, "-c", script]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC})
+    print(done.stdout, done.stderr[-800:])
+    assert "inner: SEALED" not in done.stdout
+    assert "run the outer hlyn as an ordinary user" in done.stderr
 
 
 SETID = [("chmod_setuid", "kept 0o4000", "EPERM"), ("chmod_setgid_file", "kept 0o2000", "EPERM"),

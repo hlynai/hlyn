@@ -543,7 +543,7 @@ SETUID, SETGID = 0o4000, 0o2000
 _OPENAT2 = 437  # the same number on every architecture
 
 
-def setid() -> None:
+def setid(openat2: bool = False) -> None:
     """Add a filter that refuses the set-user-ID bit, and on a created file
     the set-group-ID bit too (EPERM), on top of the seal (HL-104).
 
@@ -586,10 +586,11 @@ def setid() -> None:
             _rule(ctx, ERROR | EPERM, "creat", [Arg(1, MASKED, bit, bit)])
             _rule(ctx, ERROR | EPERM, "mknod", [Arg(1, MASKED, bit, bit)])
             _rule(ctx, ERROR | EPERM, "mknodat", [Arg(2, MASKED, bit, bit)])
-        # openat2 for a root run only: an ordinary user's nested hlyn opens
-        # its grants with it and won't fall back (landlock.py), and the set-
-        # user-ID file it could make there is its own user's, not root's.
-        if os.geteuid() == 0 and api.seccomp_rule_add_array(ctx, ERROR | ENOSYS, _OPENAT2, 0, None) != 0:
+        # openat2 (asked by `openat2`) for a root run that execs a command
+        # next: an ordinary user's nested hlyn opens its grants with it and
+        # won't fall back (landlock.py), and hlyn's own code in hlyn.on() and
+        # hlyn.run(fn) pins sockets with it after the seal.
+        if openat2 and api.seccomp_rule_add_array(ctx, ERROR | ENOSYS, _OPENAT2, 0, None) != 0:
             raise Failed("could not add a seccomp rule for 'openat2'")
         if api.seccomp_load(ctx) != 0:
             raise Failed("the kernel refused the filter that keeps set-user-ID files from being made")

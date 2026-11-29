@@ -555,8 +555,11 @@ def _seal(
     found: list[str] | None = None,
     proxy: tuple[int, int] | None = None,
     closed: int = 0,
+    execs: bool = False,
 ) -> dict[str, object]:
     """`on`, for callers that also shape the environment or tag the seal.
+    `execs`: the sealed process execs a command next (`_spawn`), so hlyn's own
+    code won't run in it again (root's openat2 is refused then: seccomp.setid).
 
     `extra` returns variables to add after the environment is scrubbed, given
     what the scrub kept; `tag` marks the backend's refusal reports. Both exist
@@ -611,6 +614,11 @@ def _seal(
 
     more: dict[str, object] = {}
     _unchanged(plan)
+    # Root's capabilities go once sealed, on every path (caps.py, HL-104); the
+    # C library is loaded now, as nothing can be read once sealed.
+    from . import caps
+
+    rooted = caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
     # A gate without a proxy (`watched`), about to be handed this seal.
     minder = sys.modules.get(__name__.rpartition(".")[0] + ".gate")
     watcher = getattr(minder, "pid", None) if getattr(minder, "_handoff", None) is not None else None
@@ -629,10 +637,18 @@ def _seal(
         if closed:
             more["closed"] = closed
 
+    if rooted is not None:
+        # Before anything the gate must read: it can't read a process holding
+        # capabilities it lacks (the kernel's subset rule), and hlyn.run(fn) and
+        # hlyn.on() never reach an exec to lose them (407 failed on Docker's
+        # stock root, 2026-11-29).
+        caps.drop(rooted, keep=caps.kept)
     if sys.platform == "linux":
         from .core import seccomp
 
-        seccomp.setid()  # last: no set-user-ID file is made, the seal's own opens done (HL-104)
+        # Last: no set-ID file is made, the seal's own opens done (HL-104);
+        # openat2 refused to root only where hlyn's code won't run again.
+        seccomp.setid(openat2=rooted is not None and execs)
     _sealed = True
     log.seal(plan, back().__name__, level, box, **more)
 
@@ -1228,22 +1244,17 @@ def _spawn(
     `keep` lists descriptors to pass on (fds.py); the caller adds its own.
     `last` runs after the seal, just before exec: the run's rlimits, which
     sealing itself must not be held to (it opens files)."""
-    from . import caps, fds
+    from . import fds
 
-    # Root's capabilities go just before exec (caps.py, HL-104); the C library
-    # is loaded now, as nothing can be read once the run is sealed.
-    libc = caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
     run, argv, plan = _prepare(cmd, plan)
     closed = _neutral(plan)
     fds.shut((*keep, *_usable()))
-    _seal(plan, extra, tag, found, proxy=proxy, closed=closed)
+    _seal(plan, extra, tag, found, proxy=proxy, closed=closed, execs=True)
     _flush()
     if isinstance(plan.log, str):
         log.leave(plan.log)
     if last is not None:
         last()
-    if libc is not None:
-        caps.drop(libc, keep=caps.kept)  # root starts with none but --capability's
     # No shell, deliberately: the command is executed as given, so nothing in
     # it is ever interpreted as shell syntax.
     os.execv(run, argv)  # noqa: S606
