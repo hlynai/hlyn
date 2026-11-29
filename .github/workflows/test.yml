@@ -93,6 +93,22 @@ jobs:
           sudo -E env "PATH=$PATH" python -m pytest -vv -rA -p no:cacheprovider tests/test_limits_escape.py tests/test_caps.py -k "as_root or test_caps" 2>&1 | tee root.log
           python tools/baseline_ran.py root.log tests/test_limits_escape.py::test_as_root_the_command_cant_raise_its_limits_back tests/test_limits_escape.py::test_as_root_the_command_has_no_cap_sys_resource tests/test_caps.py
 
+  stock:
+    # The suite as root inside Docker's stock profile (its seccomp filter and
+    # 14 capabilities, no privileges): what `docker run` gives most users.
+    # Tests that assumed a fuller root failed only here and went unseen for a
+    # day (2026-11-29). The runner is shared, so not declared quiet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the suite in Docker's stock profile, as root
+        env:
+          HLYN_BED_HAS: seal  # tools/linuxtest.sh would say quiet; a shared runner isn't
+        run: tools/linuxtest.sh --stock -vv -rA
+
   macos:
     # Seatbelt is on every Mac, so the sealed tests enforce here as on Linux.
     runs-on: macos-15
