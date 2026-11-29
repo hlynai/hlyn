@@ -91,13 +91,13 @@ def disk(folder: str) -> Iterator[Disk]:
     os.mkdir(at)
     if sys.platform == "darwin":
         image = os.path.join(folder, "disk.dmg")
-        _run(["hdiutil", "create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "hlyn-test",
+        _run(["hdiutil", "create", "-size", "2m", "-fs", "HFS+", "-volname", "hlyn-test",
               "-o", image])
         got = _run(["hdiutil", "attach", "-nobrowse", "-noautoopen", "-owners", "on",
                     "-mountpoint", at, image])
         device = got.stdout.split()[0]
         # The device, not the mount point: that leaves the disk attached (FINDINGS, sparse image).
-        end = ["hdiutil", "detach", "-quiet", "-force", device]
+        end = ["hdiutil", "detach", "-force", device]
     else:
         got = _run(["mount", "-t", "tmpfs", "-o", "size=256k", "tmpfs", at], check=False)
         if got.returncode:
