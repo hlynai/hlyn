@@ -94,8 +94,9 @@ class Libc:
     (-1, "infinity", "Cannot allocate memory (RLIMIT_MEMLOCK is unlimited; hlyn holds about 17 MB)")],
     ids=["locked", "8MB", "unlimited"])
 def test_the_lock_is_mlockall_current_and_says_why_not(monkeypatch, result, soft, want):
-    """MCL_CURRENT (1) only, from the C library; a refusal says the errno,
-    the memlock limit and what hlyn holds."""
+    """MCL_CURRENT (1) only, from this process's own C library (find_library
+    forks ldconfig: HL-107, HL-110); a refusal says the errno, the memlock
+    limit and what hlyn holds."""
     import ctypes
     import ctypes.util
     import errno
@@ -113,7 +114,7 @@ def test_the_lock_is_mlockall_current_and_says_why_not(monkeypatch, result, soft
     got = memory.lock()
     print(f"mlockall -> {result}: {got!r}; asked {asked}, flags {libc.calls}")
     assert got == want
-    assert libc.calls == [1] and asked == ["c", ("libc.so.6", True)]
+    assert libc.calls == [1] and asked == [(None, True)]
 
 
 def test_macos_has_no_lock():
