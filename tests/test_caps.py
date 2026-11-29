@@ -315,6 +315,25 @@ def _noexec(path: str) -> bool:
 
 
 @pytest.fixture
+def noexec():
+    """A folder on a noexec mount: a small tmpfs of the test's own where root
+    can mount (CI's root step), else Docker's /dev/shm, which is noexec."""
+    with tempfile.TemporaryDirectory() as base:
+        made = subprocess.run(["mount", "-t", "tmpfs", "-o", "noexec,size=4m", "tmpfs", base],
+                              capture_output=True, text=True, check=False)
+        if made.returncode == 0:
+            try:
+                yield base
+            finally:
+                subprocess.run(["umount", base], check=False)
+            return
+        print(f"no tmpfs of its own ({made.stderr.strip()}); trying /dev/shm")
+    if not os.path.isdir("/dev/shm") or not _noexec("/dev/shm"):
+        pytest.skip("needs a noexec mount: root that can mount, or Docker's /dev/shm")
+    yield "/dev/shm"
+
+
+@pytest.fixture
 def private_install():
     """hlyn as `pip install --user` leaves it under an Ubuntu home: the source
     and the built report library, in a folder only its owner (uid 1234) can
@@ -373,18 +392,17 @@ def test_as_root_a_refusal_is_reported_wherever_hlyn_is_installed(here, private_
 
 
 @ROOT
-def test_as_root_a_report_library_that_cant_be_reached_is_said(here, private_install):
-    """The fallback: the run's folder on a noexec mount (TMPDIR=/dev/shm, as
-    Docker mounts it) can't map a copy, so the original is used, which the
-    command can't open from the private home. The start says so and names
+def test_as_root_a_report_library_that_cant_be_reached_is_said(here, private_install, noexec):
+    """The fallback: the run's folder on a noexec mount (TMPDIR there) can't
+    map a copy, so the original is used, which the command can't open from
+    the private home. The start says so and names
     the --root word this root can give (read-all, or write-all where root
     lacks dac_read_search); with it given back, the refusal is named again."""
-    if not os.path.isdir("/dev/shm") or not _noexec("/dev/shm"):
-        pytest.skip("needs a noexec /dev/shm, as Docker's (tools/linuxtest.sh)")
+    assert _noexec(noexec)
     secret = os.path.join(here, "secret.txt")
     with open(secret, "w") as fh:
         fh.write("s\n")
-    shm = {"TMPDIR": "/dev/shm"}
+    shm = {"TMPDIR": noexec}
     word = "read-all" if has_cap(2, "CapBnd") else "write-all"  # Docker's stock root: dac_override only
     printed, said = told(private_install, secret, env=shm)
     assert printed == "refused 13"
