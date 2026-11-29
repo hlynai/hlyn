@@ -142,3 +142,21 @@ def test_a_capability_asked_for_and_not_held_is_refused_naming_it():
                                   "(a container's root holds fewer).\n"
                                   "      Run without it, or where root holds it")
     assert [c for c in lib.calls if c[0] != "capget"] == []  # nothing dropped before saying so
+
+
+@pytest.mark.parametrize("euid", [0, 1000], ids=["root", "an-ordinary-user"])
+def test_a_refused_openat2_says_root_may_be_hlyns_own_refusal(monkeypatch, euid):
+    """HL-105: a root command is refused openat2 (seccomp.setid), so a seal
+    inside it can't open its grants: as root the words say so and what to do;
+    for an ordinary user (never refused by hlyn) they don't. The refusal
+    itself is test_caps' openat2 case, run as root on the bed and in CI (a
+    real nested seal there can't even import hlyn: root without capabilities
+    can't read the runner's home, 2026-11-29)."""
+    from hlyn.core import landlock
+
+    monkeypatch.setattr(landlock.os, "geteuid", lambda: euid)
+    said = landlock._said(landlock.EOPEN)
+    print(said)
+    assert said.startswith(landlock.WHY[landlock.EOPEN])
+    assert ("run the outer hlyn as an ordinary user" in said) is (euid == 0)
+    assert landlock._said(landlock.ECHANGED) == landlock.WHY[landlock.ECHANGED]  # other reasons unchanged

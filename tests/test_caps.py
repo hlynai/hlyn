@@ -250,22 +250,6 @@ def test_as_root_the_report_names_the_capability_that_would_allow_it(here, name,
     assert printed == "ok" and "--capability" not in said
 
 
-@ROOT
-def test_as_root_a_command_confining_itself_again_is_refused_and_told_why(here):
-    """HL-105: a root command (an exec) is refused openat2, which a seal
-    inside it opens its grants with: refused, said what to do. (hlyn.on()
-    and hlyn.run(fn) keep openat2: hlyn's own code uses it after the seal,
-    so a seal nested in those works, test_hostmode's row 21.)"""
-    script = f"import hlyn\nhlyn.on(write=[{here!r}], log=False)\nprint('inner: SEALED')\n"
-    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--write", here,
-            "--read", os.path.dirname(SRC), "--env", "PYTHONPATH", "--", sys.executable, "-c", script]
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
-                          env={**os.environ, "PYTHONPATH": SRC})
-    print(done.stdout, done.stderr[-800:])
-    assert "inner: SEALED" not in done.stdout
-    assert "run the outer hlyn as an ordinary user" in done.stderr
-
-
 SETID = [("chmod_setuid", "kept 0o4000", "EPERM"), ("chmod_setgid_file", "kept 0o2000", "EPERM"),
          ("fchmod_setuid", "kept 0o4000", "EPERM"), ("create_setuid", "kept 0o4000", "EPERM"),
          ("create_setgid", "kept 0o2000", "EPERM"), ("openat2_setuid", "kept 0o4000", "ENOSYS"),
