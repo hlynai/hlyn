@@ -29,10 +29,17 @@ WAIT = 60
 
 
 def _run(command: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run one hdiutil or mount step, bounded; a failure says the tool's own
+    words (it said only the exit status once, hdiutil create on GitHub's
+    macOS runner, 2026-11-29, and nothing showed why)."""
     try:
-        return subprocess.run(command, check=check, capture_output=True, text=True, timeout=WAIT)
+        done = subprocess.run(command, check=False, capture_output=True, text=True, timeout=WAIT)
     except subprocess.TimeoutExpired:
         pytest.fail(f"{' '.join(command[:2])} did not finish in {WAIT} s")
+    if check and done.returncode != 0:
+        pytest.fail(f"{' '.join(command[:2])} exited {done.returncode}: "
+                    f"{(done.stderr or done.stdout).strip()[-500:] or '(said nothing)'}")
+    return done
 
 
 class Disk:
