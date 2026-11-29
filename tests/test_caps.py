@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Linux: what a command can't do under hlyn that the same user can without
+it (HL-104). As root: the six powers that reached past Landlock and seccomp
+(the host clock, the network it shares, another process's priority, files
+made undeletable, given away, or given file capabilities) are gone; the
+twin, root unconfined, has each. For every user: no set-ID file is made, any
+way; the twins (a plain mode, a group-shared folder) still work. Each probe
+asks with arguments the kernel rejects for another reason, or acts on a file
+it made, so nothing outside changes."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+
+import pytest
+from conftest import SRC, enforces
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux" or not enforces(),
+                                reason="Landlock, seccomp and capabilities are Linux's")
+ROOT = pytest.mark.skipif(sys.platform != "linux" or os.geteuid() != 0,
+                          reason="Linux as root (tools/linuxtest.sh; CI's root step)")
+
+PROBE = textwrap.dedent(r"""
+    import ctypes, errno, fcntl, os, socket, struct, sys
+    name, here = sys.argv[1], sys.argv[2]
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    ARM = os.uname().machine == "aarch64"
+
+    def call(nr, *args):
+        ctypes.set_errno(0)
+        got = libc.syscall(ctypes.c_long(nr), *args)
+        return "ok" if got >= 0 else errno.errorcode[ctypes.get_errno()]
+
+    def made(base, mode=0o644):
+        path = os.path.join(here, base)
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, mode)
+        os.close(fd)
+        return path
+
+    def bits(path):
+        mode = os.stat(path).st_mode
+        os.unlink(path)
+        return f"kept {oct(mode & 0o6000)}" if mode & 0o6000 else "none"
+
+    def clock():  # adjtimex(ADJ_TICK, tick 1): EPERM before its range check, EINVAL past it
+        timex = ctypes.create_string_buffer(256)
+        struct.pack_into("I", timex, 0, 0x4000)
+        struct.pack_into("q", timex, 72, 1)
+        return call(171 if ARM else 159, timex)
+
+    def network():  # RTM_NEWADDR on an interface that doesn't exist: EPERM or ENODEV
+        sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+        local = struct.pack("HH4s", 8, 2, bytes([10, 255, 255, 254]))  # IFA_LOCAL 10.255.255.254
+        body = struct.pack("BBBBI", 2, 32, 0, 0, 999999) + local
+        sock.sendto(struct.pack("IHHII", 16 + len(body), 20, 5, 1, 0) + body, (0, 0))
+        code = struct.unpack_from("i", sock.recv(4096), 16)[0]
+        return "ack" if code == 0 else errno.errorcode[-code]
+
+    def priority():  # the parent's priority raised by one, then put back
+        pid = os.getppid()
+        was = os.getpriority(os.PRIO_PROCESS, pid)
+        os.setpriority(os.PRIO_PROCESS, pid, was - 1)
+        os.setpriority(os.PRIO_PROCESS, pid, was)
+        return "ok"
+
+    def immutable():
+        path = made("imm")
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.ioctl(fd, 0x40086602, struct.pack("i", 0x10))
+            fcntl.ioctl(fd, 0x40086602, struct.pack("i", 0))
+            return "ok"
+        finally:
+            os.close(fd)
+            os.unlink(path)
+
+    def give():
+        path = made("given")
+        try:
+            os.chown(path, 65534, 65534)
+            return "ok"
+        finally:
+            os.unlink(path)
+
+    def file_capability():
+        path = made("fcap")
+        try:
+            os.setxattr(path, "security.capability", struct.pack("<IIIII", 0x02000001, 1 << 13, 0, 0, 0))
+            return "ok"
+        finally:
+            os.unlink(path)
+
+    def chmod_setuid():
+        path = made("su")
+        os.chmod(path, 0o4755)
+        return bits(path)
+
+    def chmod_setgid_file():
+        path = made("sg")
+        os.chmod(path, 0o2755)
+        return bits(path)
+
+    def chmod_plain():
+        path = made("plain")
+        os.chmod(path, 0o755)
+        return bits(path)
+
+    def setgid_folder():
+        path = os.path.join(here, "shared")
+        os.mkdir(path)
+        os.chmod(path, 0o2775)
+        mode = os.stat(path).st_mode
+        os.rmdir(path)
+        return "kept 0o2000" if mode & 0o2000 else "none"
+
+    def fchmod_setuid():
+        path = made("fsu")
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fchmod(fd, 0o4755)
+        finally:
+            os.close(fd)
+        return bits(path)
+
+    def create_setuid():
+        return bits(made("csu", 0o4755))
+
+    def create_setgid():
+        return bits(made("csg", 0o2755))
+
+    def openat2_setuid():
+        how = ctypes.create_string_buffer(struct.pack("QQQ", os.O_CREAT | os.O_WRONLY, 0o4755, 0))
+        path = os.path.join(here, "o2")
+        ctypes.set_errno(0)
+        fd = libc.syscall(ctypes.c_long(437), ctypes.c_long(-100), ctypes.c_char_p(path.encode()), how,
+                          ctypes.c_long(24))
+        if fd < 0:
+            return errno.errorcode[ctypes.get_errno()]
+        os.close(fd)
+        return bits(path)
+
+    def mknod_setuid():
+        path = os.path.join(here, "node")
+        os.mknod(path, 0o100000 | 0o4755)
+        return bits(path)
+
+    try:
+        print(globals()[name](), flush=True)
+    except OSError as exc:
+        print(errno.errorcode[exc.errno], flush=True)
+""")
+
+
+@pytest.fixture
+def here():
+    """A folder on tmpfs where there is one (/dev/shm: it has chattr's flags;
+    Docker's overlay /tmp doesn't), else the usual temporary folder."""
+    base = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
+    with tempfile.TemporaryDirectory(dir=base) as path:
+        yield path
+
+
+def probe(name: str, here: str, confined: bool) -> str:
+    argv = [sys.executable, "-c", PROBE, name, here]
+    if confined:
+        argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--write", here, "--",
+                *argv]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
+                          env={**os.environ, "PYTHONPATH": SRC})
+    lines = done.stdout.strip().splitlines()
+    got = lines[-1] if lines else f"no answer, exit {done.returncode}"
+    print(f"{name} {'under hlyn' if confined else 'unconfined'}: {got}; said {done.stderr[-200:]!r}")
+    return got
+
+
+# (probe, root unconfined: past its check, under hlyn: refused)
+POWERS = [("clock", "EINVAL", "EPERM"), ("network", "ENODEV", "EPERM"), ("priority", "ok", "EACCES"),
+          ("immutable", "ok", "EPERM"), ("give", "ok", "EPERM"), ("file_capability", "ok", "EPERM")]
+
+
+@ROOT
+@pytest.mark.parametrize(("name", "free", "held"), POWERS, ids=[p[0] for p in POWERS])
+def test_as_root_the_command_has_none_of_roots_powers(here, name, free, held):
+    """Each with its twin: root unconfined is past the permission check;
+    under hlyn the same call is refused."""
+    assert probe(name, here, confined=False) == free
+    assert probe(name, here, confined=True) == held
+
+
+SETID = [("chmod_setuid", "kept 0o4000", "EPERM"), ("chmod_setgid_file", "kept 0o2000", "EPERM"),
+         ("fchmod_setuid", "kept 0o4000", "EPERM"), ("create_setuid", "kept 0o4000", "EPERM"),
+         ("create_setgid", "kept 0o2000", "EPERM"), ("openat2_setuid", "kept 0o4000", "ENOSYS"),
+         ("mknod_setuid", "kept 0o4000", "EPERM")]
+
+
+@pytest.mark.parametrize(("name", "free", "held"), SETID, ids=[p[0] for p in SETID])
+def test_no_set_id_file_is_made_any_way(here, name, free, held):
+    """Unconfined, the same user's file keeps the bit (the twin: hlyn is what
+    refuses it); under hlyn, refused."""
+    assert probe(name, here, confined=False) == free
+    assert probe(name, here, confined=True) == held
+
+
+@pytest.mark.parametrize(("name", "want"), [("chmod_plain", "none"), ("setgid_folder", "kept 0o2000")],
+                         ids=["a-plain-mode", "a-group-shared-folder"])
+def test_ordinary_modes_and_group_shared_folders_still_work(here, name, want):
+    assert probe(name, here, confined=True) == want

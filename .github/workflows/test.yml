@@ -90,8 +90,8 @@ jobs:
         # what root leaves behind can't trouble a later step.
         run: |
           set -o pipefail
-          sudo -E env "PATH=$PATH" python -m pytest -vv -rA -p no:cacheprovider tests/test_limits_escape.py -k as_root 2>&1 | tee root.log
-          python tools/baseline_ran.py root.log tests/test_limits_escape.py::test_as_root_the_command_cant_raise_its_limits_back tests/test_limits_escape.py::test_as_root_the_command_has_no_cap_sys_resource
+          sudo -E env "PATH=$PATH" python -m pytest -vv -rA -p no:cacheprovider tests/test_limits_escape.py tests/test_caps.py -k "as_root or test_caps" 2>&1 | tee root.log
+          python tools/baseline_ran.py root.log tests/test_limits_escape.py::test_as_root_the_command_cant_raise_its_limits_back tests/test_limits_escape.py::test_as_root_the_command_has_no_cap_sys_resource tests/test_caps.py
 
   macos:
     # Seatbelt is on every Mac, so the sealed tests enforce here as on Linux.
