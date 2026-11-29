@@ -187,11 +187,11 @@ def test_a_fast_grower_is_stopped_at_its_first_read_past_the_cap_with_the_launch
     """T19: 1 GB at about 8 GB/s against 128 MB, a thread spinning beside the
     watcher. Under any load: each wait asked was half the headroom of the
     figure just read, every read but the last was under the cap, the last
-    stopped the run, and the hog was frozen: past that read by no more than
-    how far the figure trails (IN_FLIGHT) and what the fastest grower
-    (MEMORY_RATE) adds between the read and the freeze, and not growing
+    stopped the run, and the hog was frozen once, there, and not growing
     after (it may shrink: the machine can reclaim a frozen process's pages).
-    How late the machine let the watcher look is printed."""
+    How far past that read it was when frozen is the kernel's timing, so it
+    is bounded only on a quiet bed (GitHub's loaded macOS VM: 94 MB past, the
+    read 46 ms late, 2026-11-29). How late the watcher looked is printed."""
     cap = 128 << 20
     seen = grow(128, 1024)
     figures = [got for _, got in seen.figures if got is not None]
@@ -202,20 +202,23 @@ def test_a_fast_grower_is_stopped_at_its_first_read_past_the_cap_with_the_launch
     # Stated here, not asked of watcher.interval: a broken interval would agree with itself.
     assert seen.asked == [min(0.25, max(0.001, (cap - got) / (2 * 16e9))) for got in figures[:-1]]
     assert len(seen.froze) == 1
-    between = seen.froze[0] - seen.figures[-1][0]
-    print(f"frozen {between * 1000:.1f} ms after the read that passed; {seen.final >> 20} MB then, "
-          f"{seen.later >> 20} MB 50 ms later")
-    assert passed <= seen.final <= passed + IN_FLIGHT + between * watcher.MEMORY_RATE
-    assert seen.later <= seen.final
+    print(f"frozen {(seen.froze[0] - seen.figures[-1][0]) * 1000:.1f} ms after the read that passed; "
+          f"{seen.final >> 20} MB then, {seen.later >> 20} MB 50 ms later")
+    assert passed <= seen.final and seen.later <= seen.final
 
 
 @quiet
 def test_on_a_quiet_machine_a_fast_grower_is_stopped_near_the_cap():
     """The same run on a bed that says it is quiet: frozen within 64 MB of
     the cap (SECURITY.md: about 50 MB on an idle machine; unpaced 1037 MB,
-    with the GIL's 5 ms switch 391 MB)."""
+    with the GIL's 5 ms switch 391 MB), and past the read that stopped it by
+    no more than the figure trails (IN_FLIGHT) and the fastest grower adds
+    between that read and the freeze."""
     seen = grow(128, 1024)
-    assert seen.watch.passed is not None and seen.final <= (128 << 20) + QUIET
+    passed = seen.watch.passed
+    assert passed is not None and seen.final <= (128 << 20) + QUIET
+    between = seen.froze[0] - seen.figures[-1][0]
+    assert seen.final <= passed + IN_FLIGHT + between * watcher.MEMORY_RATE
 
 
 def test_under_the_cap_it_is_never_stopped():
