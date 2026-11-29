@@ -165,16 +165,17 @@ def here():
         yield path
 
 
-def probe(name: str, here: str, confined: bool) -> str:
+def probe(name: str, here: str, confined: bool, *flags: str) -> str:
     argv = [sys.executable, "-c", PROBE, name, here]
     if confined:
-        argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--write", here, "--",
-                *argv]
+        argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--write", here, *flags,
+                "--", *argv]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False,
                           env={**os.environ, "PYTHONPATH": SRC})
     lines = done.stdout.strip().splitlines()
     got = lines[-1] if lines else f"no answer, exit {done.returncode}"
-    print(f"{name} {'under hlyn' if confined else 'unconfined'}: {got}; said {done.stderr[-200:]!r}")
+    print(f"{name} {'under hlyn ' + ' '.join(flags) if confined else 'unconfined'}: {got}; "
+          f"said {done.stderr[-200:]!r}")
     return got
 
 
@@ -190,6 +191,21 @@ def test_as_root_the_command_has_none_of_roots_powers(here, name, free, held):
     under hlyn the same call is refused."""
     assert probe(name, here, confined=False) == free
     assert probe(name, here, confined=True) == held
+
+
+KEPT = [("clock", "sys_time", "EINVAL"), ("network", "net_admin", "ENODEV"), ("priority", "sys_nice", "ok"),
+        ("immutable", "linux_immutable", "ok"), ("give", "chown", "ok"), ("file_capability", "setfcap", "ok")]
+
+
+@ROOT
+@pytest.mark.parametrize(("name", "kept", "free"), KEPT, ids=[p[0] for p in KEPT])
+def test_as_root_capability_keeps_just_the_one_named(here, name, kept, free):
+    """The allowed twin under hlyn itself: --capability NAME keeps that one
+    power (for the command, and for the gate where it does the call), and
+    only it: with another kept instead, still refused."""
+    assert probe(name, here, True, "--capability", kept) == free
+    other = "sys_nice" if kept != "sys_nice" else "chown"
+    assert probe(name, here, True, "--capability", other) != free
 
 
 SETID = [("chmod_setuid", "kept 0o4000", "EPERM"), ("chmod_setgid_file", "kept 0o2000", "EPERM"),
