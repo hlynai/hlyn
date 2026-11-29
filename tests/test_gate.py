@@ -12,6 +12,7 @@ prints what it observed.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -43,9 +44,56 @@ def start(mode: str, *cmd: str) -> subprocess.Popen[str]:
 
 
 def finish(process: subprocess.Popen[str], timeout: float = 20) -> tuple[int, str, str]:
-    out, err = process.communicate(timeout=timeout)
+    """The gate's status and output. A gate that doesn't end in time is
+    killed with its whole session (start_new_session): one hang fails its
+    own test, not the "nothing left behind" checks of every test after it
+    (a stuck gate failed five more on GitHub's stock job, 2026-11-29)."""
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # The gate puts the command in a group of its own, which a killpg of
+        # the gate's misses (it then held the pipe open): each child's group
+        # first, while they are still the gate's (pgrep -P: Linux and macOS;
+        # macOS's pkill has no -s for a whole session), then the gate's.
+        kids = subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True, text=True,
+                              check=False).stdout
+        for kid in kids.split():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(os.getpgid(int(kid)), signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        out, err = process.communicate()
+        print(f"timed out after {timeout} s, killed\nstdout:\n{out}stderr:\n{err}")
+        raise
     print(f"returncode {process.returncode}\nstdout:\n{out}stderr:\n{err}")
     return process.returncode, out, err
+
+
+def alive(pid: int) -> bool:
+    """Whether `pid` still runs, on Linux and macOS (macOS has no /proc)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_a_gate_that_does_not_end_in_time_is_killed_with_its_session():
+    """The helper's own failure: the timeout is raised, and nothing of that
+    gate's session lives on to fail later tests."""
+    process = start("forward", "/bin/sh", "-c", "sleep 600")
+    kid = child_of(process.pid)
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        finish(process, timeout=1)
+    took = time.monotonic() - began
+    time.sleep(0.2)
+    left = [pid for pid in (process.pid, kid) if alive(pid)]
+    print(f"left: {left}; finish took {took:.1f} s")
+    # timed: not killed, finish waits out the 600 s sleep (pytest's own timeout first)
+    assert left == [] and took < 30
 
 
 def child_of(pid: int, timeout: float = 10) -> int:
