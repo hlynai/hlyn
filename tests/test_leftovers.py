@@ -14,6 +14,7 @@ import contextlib
 import os
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 
@@ -155,18 +156,29 @@ def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
 # link forks the next and exits at once, so the chain's one live process is
 # new every moment. It says its process group (the command's: nothing else
 # runs in it) and every link exits by itself past END, so it ends even if
-# hlyn and the test's sweep both miss it (HL-89).
+# hlyn and the test's sweep both miss it (HL-89). A link that ends early (an
+# exception, a signal it can catch) writes why to the file it is given, so a
+# chain gone too soon is told, not guessed at.
 CHAIN = textwrap.dedent("""
-    import os, sys, time
-    END = time.time() + float(sys.argv[1])
+    import os, signal, sys, time
+    END, why = time.time() + float(sys.argv[1]), sys.argv[2]
+    def said(text):
+        with open(why, "a") as fh:
+            fh.write(f"{os.getpid()} {text}\\n")
     print(os.getpgrp(), flush=True)
     if os.fork() == 0:
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(null, fd)
-        while time.time() < END:
-            if os.fork():
-                os._exit(0)
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
+            signal.signal(number, lambda n, _: (said(f"signal {n}"), os._exit(0)))
+        try:
+            while time.time() < END:
+                if os.fork():
+                    os._exit(0)
+            said("reached its end")
+        except BaseException as exc:
+            said(repr(exc))
         os._exit(0)
 """)
 RUNS = 10
@@ -206,17 +218,26 @@ def chain_swept(group: int) -> None:
         os.killpg(group, signal.SIGKILL)
 
 
-def chain_run(*flags: str) -> tuple[int, list[str], float, str]:
-    began = time.monotonic()
-    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", *flags, "--",
-                           sys.executable, "-c", CHAIN, "20"], capture_output=True, text=True, timeout=60,
-                          check=False, env=env(), process_group=0)
-    took = time.monotonic() - began
-    group = int(done.stdout.split()[0])
-    time.sleep(0.3)
-    left = chain_left(group)
-    chain_swept(group)
-    return done.returncode, left, took, done.stderr
+def chain_run(*flags: str) -> tuple[int, list[str], float, str, str]:
+    """One run leaving a chain: hlyn's exit status, the chain's processes
+    seen 0.3 s after, how long hlyn took, what it said, and why any link
+    ended early (the chain's own words, empty if none)."""
+    with tempfile.TemporaryDirectory() as out:
+        why = os.path.join(out, "why")
+        began = time.monotonic()
+        done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", out, *flags,
+                               "--", sys.executable, "-c", CHAIN, "20", why], capture_output=True, text=True,
+                              timeout=60, check=False, env=env(), process_group=0)
+        took = time.monotonic() - began
+        group = int(done.stdout.split()[0])
+        time.sleep(0.3)
+        left = chain_left(group)
+        chain_swept(group)
+        told = ""
+        if os.path.exists(why):
+            with open(why) as fh:
+                told = fh.read()
+    return done.returncode, left, took, done.stderr, told
 
 
 def test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time():
@@ -225,8 +246,9 @@ def test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time():
     may be between forks): the ending looks again (HL-89)."""
     escaped = []
     for n in range(RUNS):
-        status, left, took, said = chain_run()
-        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said[-200:]!r}")
+        status, left, took, said, why = chain_run()
+        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said[-200:]!r}; "
+              f"the chain said {why!r}")
         assert status == 0
         if left:
             escaped.append(n + 1)
@@ -241,9 +263,10 @@ def test_keep_running_leaves_the_chain_running_and_says_so_every_time():
     chain ran (2026-12-01), so it looks again."""
     silent = []
     for n in range(RUNS):
-        status, left, took, said = chain_run("--keep-running")
-        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said!r}")
-        assert status == 0 and left
+        status, left, took, said, why = chain_run("--keep-running")
+        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said!r}; "
+              f"the chain said {why!r}")
+        assert status == 0 and left, f"the chain is gone; it said {why!r}"
         if "hlyn: kept running, still confined:" not in said:
             silent.append(n + 1)
     print(f"said nothing in runs {silent} of {RUNS}")
