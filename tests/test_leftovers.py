@@ -228,7 +228,7 @@ def test_keep_running_leaves_the_chain_running_and_says_so_every_time():
     """The twin: with --keep-running the chain is never ended, and the
     report names it in every one of ten runs. Its count is a scan too: one
     finding nothing said nothing in 2 of 10 runs on the root bed while the
-    chain ran (2026-11-30, archive/suites-2026-12-01), so it looks again."""
+    chain ran (2026-12-01, the root bed), so it looks again."""
     silent = []
     for n in range(RUNS):
         status, left, took, said = chain_run("--keep-running")
