@@ -1139,13 +1139,12 @@ class Guard:
         return None
 
     def _without(self, call: notify.Call, name: str, where: _Subject) -> None:
-        """A root run's change the kernel refused for want of a capability
-        hlyn took away (caps.py, HL-104): said, naming --root owners, which
+        """A change the kernel refused for want of a capability hlyn took
+        away (caps.taken: root's, HL-104, or an ordinary user's, HL-111):
+        said, naming --root owners, which
         gives back both: giving a file away needs chown, changing the mode or
         times of a file root no longer owns fowner (tar -x keeping owners
         needs both, measured)."""
-        if os.geteuid() != 0:
-            return
         if "chown" in name:
             need = "chown"
         elif name in CHMODS or name.startswith(("utime", "futimesat")):
@@ -1154,10 +1153,10 @@ class Guard:
             return
         from .. import caps
 
-        if caps.NAMES.index(need) in caps.effective():
+        if caps.NAMES.index(need) not in caps.taken or caps.NAMES.index(need) in caps.effective():
             return
         self._event(call, "meta-root", where.real, "--root owners",
-                    detail=f"{name} needs {need}, which hlyn takes from a command run as root")
+                    detail=f"{name} needs {need}, which hlyn took from the command")
 
     def _attributes(self, call: notify.Call, where: _Subject) -> int | None:
         """The ioctls that set a file's attributes (chattr's flags, extended

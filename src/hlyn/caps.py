@@ -132,6 +132,12 @@ def said(caps: tuple[int, ...]) -> str:
     return " ".join(f"--root {NAMES[cap]}" for cap in caps)
 
 
+# What this process held and `drop` took away, for the gate's words: a
+# change refused for want of one names the --root that gives it back (root,
+# or an ordinary user holding it ambient, HL-111).
+taken: set[int] = set()
+
+
 def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...] = ()) -> None:
     """Every capability out of this process but `keep` and, where it holds
     them, `optional` (Linux: root, or any user holding one): the command's before it execs (keeps
@@ -144,7 +150,7 @@ def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...]
     every run there (407 tests, 2026-11-29). `lib` is the C library, loaded
     before the seal (`libc`)."""
 
-    root = os.geteuid() == 0
+    root = os.geteuid() == 0  # root: its exec takes the bounding set whole; any other's, the ambient
 
     def refused(what: str) -> Error:
         err = ctypes.get_errno()
@@ -187,6 +193,8 @@ def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...]
     for cap in sorted(final) if not root else ():
         if lib.prctl(_CAP_AMBIENT, _AMBIENT_RAISE, cap, 0, 0) != 0:
             raise refused(f"keeping capability {cap} past exec")
+    global taken
+    taken = {cap for cap in range(_MOST) if permitted >> cap & 1} - final
 
 
 def effective(lib: ctypes.CDLL | None = None) -> set[int]:

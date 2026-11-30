@@ -616,6 +616,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
     # The run's own cgroup, or namespaces, when a limit needs them (HL-17.26, 17.28).
     caps.kept = chosen.capabilities  # before anything forks: the gate and the command both drop to it
     dac = {1, 2}  # dac_override, dac_read_search: given back, nothing to warn about
+    # root: only root reaches past permissions; an ordinary user's grants reach what they did
     powerless = (sys.platform == "linux" and os.geteuid() == 0 and caps.kept is not None
                  and not dac & set(caps.kept))
     if powerless:

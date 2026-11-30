@@ -619,6 +619,7 @@ def _seal(
     from . import caps
 
     lib = caps.libc() if sys.platform == "linux" else None
+    # root: its exec takes the bounding set whole, and only it is refused openat2 (seccomp.setid)
     rooted = lib if lib is not None and os.geteuid() == 0 else None
     # Root always (its exec would take the bounding set whole); any other
     # user holding a capability too: an ambient one survives exec (HL-111).

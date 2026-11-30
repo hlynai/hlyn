@@ -270,6 +270,7 @@ def _powered() -> ctypes.CDLL | None:
     if sys.platform != "linux":
         return None
     lib = caps.libc()
+    # root: even holding nothing now, its command's exec would take the bounding set whole
     return lib if os.geteuid() == 0 or caps.holds(lib) else None
 
 

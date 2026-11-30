@@ -127,6 +127,18 @@ def test_what_an_ordinary_user_keeps_is_made_ambient_so_it_survives_exec(monkeyp
                          ("prctl", 47, 2, 12), ("prctl", 47, 2, 19), ("prctl", 47, 2, 40)]
 
 
+@pytest.mark.parametrize("euid", [0, 65534], ids=["root", "an-ordinary-user"])
+def test_what_drop_took_is_recorded_for_the_gates_words(monkeypatch, euid):
+    """caps.taken: what was held less what was kept, so the gate names --root
+    owners only for a power hlyn took (guard._without); held 0-3 and 12,
+    kept 12: taken 0-3."""
+    monkeypatch.setattr(caps.os, "geteuid", lambda: euid)
+    monkeypatch.setattr(caps, "taken", set())
+    caps.drop(Libc(permitted=0b1111 | 1 << 12), keep=(12,))
+    print(sorted(caps.taken))
+    assert caps.taken == {0, 1, 2, 3}
+
+
 @pytest.mark.parametrize(("refuse", "what"),
                          [(("prctl", 47), "the ambient set"), (("capset",), "its own sets")],
                          ids=["ambient", "capset"])

@@ -389,6 +389,26 @@ def test_an_ordinary_users_ambient_capabilities_are_gone_under_hlyn(nobodys, nam
 NAMES = {0: "chown", 12: "net_admin"}
 
 
+@ROOT
+@pytest.mark.parametrize(("cap", "named"), [(0, True), (12, False)], ids=["held-chown", "held-net_admin"])
+def test_an_ordinary_users_taken_chown_is_said_naming_root_owners(nobodys, cap, named):
+    """A file given away by nobody who held CAP_CHOWN, refused under hlyn: the
+    report names --root owners, as for root (it was keyed on root alone).
+    The twin: nobody holding only net_admin is refused the same chown by its
+    own lack, not hlyn's, and no flag is named."""
+    if not has_cap(cap, "CapBnd"):
+        pytest.skip(f"this root doesn't hold capability {cap} to pass on (Docker's stock set: no net_admin)")
+    here, src = nobodys
+    argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", here, "--",
+            sys.executable, "-c", PROBE, "give_away", here]
+    env = {**os.environ, "PYTHONPATH": src, "HOME": here}
+    done = subprocess.run([sys.executable, "-c", AMBIENT, str(cap), *argv], capture_output=True, text=True,
+                          timeout=60, check=False, cwd="/", env=env)
+    print(f"give_away as nobody holding {cap}: printed {done.stdout!r}; said {done.stderr!r}")
+    assert done.stdout.strip() == "EPERM"
+    assert ("allow with --root owners" in done.stderr) is named
+
+
 def _noexec(path: str) -> bool:
     return bool(os.statvfs(path).f_flag & os.ST_NOEXEC)
 

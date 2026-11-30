@@ -796,7 +796,7 @@ class Report:
                          "folder", source="gate")
         if why == "meta-root":
             return Entry("write", safe(tilde(where))[:300], denial.allow,
-                         "run as root, the command gets none of root's powers", source="gate")
+                         "hlyn took that power from the command", source="gate")
         if why == "udp":
             return Entry("net", f"a name lookup or QUIC ({safe(where)[:20]})", None, LOOKUP, source="gate")
         if why == "gate-error":

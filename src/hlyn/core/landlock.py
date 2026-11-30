@@ -63,7 +63,7 @@ def _said(got: int) -> str:
     """WHY's words for `got`; as root, a refused openat2 may be hlyn's own
     (seccomp.setid refuses it to a root run), which is said too."""
     said = WHY.get(got, f"unknown failure ({got})")
-    if got == EOPEN and os.geteuid() == 0:
+    if got == EOPEN and os.geteuid() == 0:  # root: only a root run is refused openat2
         said += (". Or this runs as root under hlyn already, which refuses openat2 to a root run (a "
                  "set-user-ID file could be made with it): to confine inside a confined run, run the outer "
                  "hlyn as an ordinary user")

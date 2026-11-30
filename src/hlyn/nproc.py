@@ -36,7 +36,7 @@ _CLONE_NEWUSER = 0x10000000
 def possible() -> str | None:
     """Why the run's processes can't be counted in a namespace of its own
     here, or None when they can (tried)."""
-    if os.geteuid() == 0:
+    if os.geteuid() == 0:  # root: the kernel exempts uid 0 itself, capabilities or not
         return "hlyn runs as root, which the kernel holds to no process count"
     r, w = os.pipe()
     pid = os.fork()
