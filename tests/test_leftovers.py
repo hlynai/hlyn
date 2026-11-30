@@ -172,12 +172,22 @@ CHAIN = textwrap.dedent("""
 RUNS = 10
 
 
-def chain_left(group: int) -> list[str]:
-    """The live processes in `group`, each as "pid state"."""
-    rows = subprocess.run(["ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True,
-                          check=True).stdout.split("\n")
-    return [f"{r.split()[0]} {r.split()[2]}" for r in rows
-            if len(r.split()) == 3 and r.split()[1] == str(group) and not r.split()[2].startswith("Z")]
+def chain_left(group: int, looks: int = 10) -> list[str]:
+    """The live processes in `group`, each as "pid state", seen in any of
+    `looks` snapshots over about 0.3 s: one `ps` can pass between a chain's
+    links as hlyn's own scan could (it saw none in 1 of 4 runs on the
+    systemd bed while the chain ran), and a test reading "none left" from
+    one look would pass on a miss."""
+    seen: dict[str, str] = {}
+    for _ in range(looks):
+        rows = subprocess.run(["ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True,
+                              check=True).stdout.split("\n")
+        for row in rows:
+            cells = row.split()
+            if len(cells) == 3 and cells[1] == str(group) and not cells[2].startswith("Z"):
+                seen.setdefault(cells[0], cells[2])
+        time.sleep(0.03)
+    return [f"{pid} {state}" for pid, state in seen.items()]
 
 
 def chain_swept(group: int) -> None:
@@ -227,8 +237,8 @@ def test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time():
 def test_keep_running_leaves_the_chain_running_and_says_so_every_time():
     """The twin: with --keep-running the chain is never ended, and the
     report names it in every one of ten runs. Its count is a scan too: one
-    finding nothing said nothing in 2 of 10 runs on the root bed while the
-    chain ran (2026-12-01, the root bed), so it looks again."""
+    finding nothing said nothing in 1 of 10 runs on the root bed while the
+    chain ran (2026-12-01), so it looks again."""
     silent = []
     for n in range(RUNS):
         status, left, took, said = chain_run("--keep-running")
