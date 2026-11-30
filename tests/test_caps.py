@@ -96,6 +96,14 @@ PROBE = textwrap.dedent(r"""
         finally:
             os.unlink(path)
 
+    def give_away():  # a file of its own given to another user (uid 1234): needs CAP_CHOWN
+        path = made("away")
+        try:
+            os.chown(path, 1234, 1234)
+            return "ok"
+        finally:
+            os.unlink(path)
+
     def chmod_theirs():  # a file another user owns (made so by the test, as root)
         os.chmod(os.path.join(here, "theirs"), 0o600)
         return "ok"
@@ -310,6 +318,77 @@ def test_ordinary_modes_and_group_shared_folders_still_work(here, name, want):
     assert probe(name, here, confined=True) == want
 
 
+# Becomes nobody (65534) holding the named capabilities as ambient ones, as
+# systemd's AmbientCapabilities= or `capsh --addamb` leave a service, then
+# execs the rest of its arguments (HL-111).
+AMBIENT = textwrap.dedent(r"""
+    import ctypes, os, sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    caps = [int(n) for n in sys.argv[1].split(",")]
+    libc.prctl(8, 1, 0, 0, 0)  # PR_SET_KEEPCAPS: setuid keeps the permitted set
+    os.setgroups([])
+    os.setresgid(65534, 65534, 65534)
+    os.setresuid(65534, 65534, 65534)
+    bits = sum(1 << cap for cap in caps)
+    header = (ctypes.c_uint32 * 2)(0x20080522, 0)
+    data = (ctypes.c_uint32 * 6)(bits, bits, bits, 0, 0, 0)
+    assert libc.capset(header, data) == 0, os.strerror(ctypes.get_errno())
+    for cap in caps:
+        assert libc.prctl(47, 2, cap, 0, 0) == 0, os.strerror(ctypes.get_errno())  # PR_CAP_AMBIENT_RAISE
+    os.execv(sys.argv[2], sys.argv[2:])
+""")
+
+# (probe, the capability it needs, nobody holding it unconfined: past the check, under hlyn: refused)
+AMBIENTS = [("give_away", 0, "ok", "EPERM"), ("network", 12, "ENODEV", "EPERM")]
+
+
+def as_nobody(name: str, where: tuple[str, str], cap: int, confined: bool, *flags: str) -> str:
+    """`probe`, run by nobody holding `cap` as an ambient capability, with
+    hlyn from `where`'s source."""
+    here, src = where
+    argv = [sys.executable, "-c", PROBE, name, here]
+    if confined:
+        argv = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--write", here, *flags,
+                "--", *argv]
+    done = subprocess.run([sys.executable, "-c", AMBIENT, str(cap), *argv], capture_output=True, text=True,
+                          timeout=60, check=False, cwd="/",
+                          env={**os.environ, "PYTHONPATH": src, "HOME": here})
+    lines = done.stdout.strip().splitlines()
+    got = lines[-1] if lines else f"no answer, exit {done.returncode}"
+    how = "under hlyn " + " ".join(flags) if confined else "unconfined"
+    print(f"{name} as nobody holding capability {cap} {how}: {got}; said {done.stderr[-300:]!r}")
+    return got
+
+
+@pytest.fixture
+def nobodys(here):
+    """`here` made nobody's, and hlyn's source where nobody can read it (on CI
+    the checkout is under the runner's home, which nobody can't search)."""
+    os.chown(here, 65534, 65534)
+    with tempfile.TemporaryDirectory() as base:
+        os.chown(base, 65534, 65534)  # nobody's, to reach the copy (copytree's folders are 755)
+        yield here, copy_hlyn(base)
+
+
+@ROOT
+@pytest.mark.parametrize(("name", "cap", "free", "held"), AMBIENTS, ids=[a[0] for a in AMBIENTS])
+def test_an_ordinary_users_ambient_capabilities_are_gone_under_hlyn(nobodys, name, cap, free, held):
+    """HL-111: an ambient capability survives exec, NO_NEW_PRIVS or not, and
+    hlyn dropped capabilities for root only: nobody holding CAP_NET_ADMIN
+    kept it under hlyn run. The twin, nobody unconfined, is past the check;
+    under hlyn, refused (give_away: the gate does the chown, so it shows the
+    gate dropped them too); with --root naming it, or --root-any, kept."""
+    if not has_cap(cap, "CapBnd"):
+        pytest.skip(f"this root doesn't hold capability {cap} to pass on (Docker's stock set: no net_admin)")
+    assert as_nobody(name, nobodys, cap, confined=False) == free
+    assert as_nobody(name, nobodys, cap, confined=True) == held
+    assert as_nobody(name, nobodys, cap, True, "--root", NAMES[cap]) == free
+    assert as_nobody(name, nobodys, cap, True, "--root-any") == free
+
+
+NAMES = {0: "chown", 12: "net_admin"}
+
+
 def _noexec(path: str) -> bool:
     return bool(os.statvfs(path).f_flag & os.ST_NOEXEC)
 
@@ -340,24 +419,31 @@ def private_install():
     search (700 here; to root, neither owner nor in its group, an Ubuntu
     home's 750 is the same). Under /tmp, not /dev/shm: Docker mounts that noexec,
     and the library must map from where it lies."""
-    repo = os.path.dirname(SRC)
     with tempfile.TemporaryDirectory() as base:
         home = os.path.join(base, "home")
         tree = os.path.join(home, "w")
-        shutil.copytree(SRC, os.path.join(tree, "src"))
-        for built in ("native/report/target/release", "native/target/release"):
-            got = os.path.join(repo, built)
-            if os.path.isdir(got):
-                os.makedirs(os.path.join(tree, built))
-                for name in os.listdir(got):
-                    if name.endswith(".so"):
-                        shutil.copy2(os.path.join(got, name), os.path.join(tree, built, name))
+        copy_hlyn(tree)
         for folder, _, files in os.walk(home):
             os.chown(folder, 1234, 1234)
             for name in files:
                 os.chown(os.path.join(folder, name), 1234, 1234)
         os.chmod(home, 0o700)
         yield os.path.join(tree, "src")
+
+
+def copy_hlyn(tree: str) -> str:
+    """hlyn's source and built native libraries copied to `tree`, laid out
+    as the checkout is; returns the copy's src."""
+    repo = os.path.dirname(SRC)
+    shutil.copytree(SRC, os.path.join(tree, "src"))
+    for built in ("native/report/target/release", "native/target/release"):
+        got = os.path.join(repo, built)
+        if os.path.isdir(got):
+            os.makedirs(os.path.join(tree, built))
+            for name in os.listdir(got):
+                if name.endswith(".so"):
+                    shutil.copy2(os.path.join(got, name), os.path.join(tree, built, name))
+    return os.path.join(tree, "src")
 
 
 def told(src: str, outside: str, *flags: str, env: dict[str, str] | None = None) -> tuple[str, str]:

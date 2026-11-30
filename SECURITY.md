@@ -41,6 +41,9 @@ Anything that lets a confined process reach past its policy:
   network it shares, reprioritising other processes, giving files away,
   file capabilities, making files undeletable), or leaving a set-user-ID
   file, or a set-group-ID file that isn't a folder, behind,
+- a command run by an ordinary user using a capability that user held (an
+  ambient one, as systemd's `AmbientCapabilities=` gives a service) that it
+  wasn't given with `--root` (on Linux it gets none, nor does its gate),
 - `seal` returning success when the kernel applied less than the whole policy.
 
 That last one matters as much as the rest. Reporting a boundary that is not

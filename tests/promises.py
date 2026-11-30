@@ -67,6 +67,17 @@ PROMISES: list[dict[str, object]] = [
                 "kernels not yet: HL-103"),
     },
     {
+        "says": "a command run by an ordinary user using a capability that user held",
+        "tests": ["test_caps.py::test_an_ordinary_users_ambient_capabilities_are_gone_under_hlyn"],
+        "control": ["test_caps.py::test_an_ordinary_users_ambient_capabilities_are_gone_under_hlyn"],
+        "gap": ("Linux, as nobody holding an ambient capability, started by root on the aarch64 bed (7.0) "
+                "and on x86_64 (GitHub's root step): CAP_CHOWN (done by the gate, so the gate's drop is "
+                "shown) and CAP_NET_ADMIN where root holds it (not Docker's stock set). The twins are in "
+                "the same test: nobody unconfined, then --root NAME and --root-any under hlyn. "
+                "File capabilities and set-user-ID programs are stopped by NO_NEW_PRIVS (seccomp's), "
+                "not by this. HL-111"),
+    },
+    {
         "says": "undoing a resource limit the run was given",
         "tests": ["test_limits_escape.py::test_the_command_cant_raise_its_file_size_back",
                   "test_limits_escape.py::test_on_macos_the_command_cant_raise_its_process_backstop",

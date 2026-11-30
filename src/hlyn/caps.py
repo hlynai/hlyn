@@ -19,6 +19,15 @@ none; the effective and permitted sets are cleared as well, for a process
 that goes on without an exec (the gate). Refused at any step, the command doesn't start: it would keep powers
 the run was meant to have taken away.
 
+An ordinary user can hold capabilities too: ambient ones (systemd's
+AmbientCapabilities=, `capsh --addamb`) survive exec even under
+NO_NEW_PRIVS, and the command kept them (HL-111: CAP_NET_ADMIN as nobody,
+measured 2026-11-30). So any process holding one drops them the same way,
+but for the bounding set: dropping from it needs CAP_SETPCAP, and it only
+matters to root, whose exec takes it whole; an ordinary user's exec under
+NO_NEW_PRIVS gains nothing from it. What --root keeps is made ambient
+there, the one way it survives that user's exec.
+
 Raw prctl(2) and capset(2), as the rest of hlyn calls the kernel: the last
 capability is found by asking PR_CAPBSET_READ until EINVAL, since /proc is
 closed once the run is sealed.
@@ -33,7 +42,7 @@ import os
 from .error import Error
 
 _CAPBSET_READ, _CAPBSET_DROP = 23, 24
-_CAP_AMBIENT, _AMBIENT_CLEAR_ALL = 47, 4
+_CAP_AMBIENT, _AMBIENT_RAISE, _AMBIENT_CLEAR_ALL = 47, 2, 4
 _SETPCAP = 8
 _VERSION_3 = 0x20080522
 _MOST = 64  # far past any kernel's last capability (40 on Linux 7.0)
@@ -61,6 +70,18 @@ def bounding(lib: ctypes.CDLL | None = None) -> list[int]:
     return held
 
 
+def holds(lib: ctypes.CDLL | None = None) -> bool:
+    """Whether this process holds any capability: effective, permitted or
+    inheritable (an ambient one is in the last two). True if it can't be
+    read: the drop then tries, and refuses if it can't."""
+    lib = lib or libc()
+    header = (ctypes.c_uint32 * 2)(_VERSION_3, 0)
+    data = (ctypes.c_uint32 * 6)()
+    if lib.capget(header, data) != 0:
+        return True
+    return any(data)
+
+
 SYS_PTRACE = 19  # the gate's one: it reads the command's memory and takes its descriptors
 # capabilities(7)'s names, in kernel order (index = number), without the cap_ prefix.
 NAMES = ("chown", "dac_override", "dac_read_search", "fowner", "fsetid", "kill", "setgid", "setuid",
@@ -81,7 +102,8 @@ def flags(p: argparse.ArgumentParser) -> None:
                         "default): owners (tar -x or cp -a keeping owners), read-all, write-all (other "
                         "users' files), or a capabilities(7) name. Repeatable")
     p.add_argument("--root-any", action="store_true",
-                   help="Linux, run as root: give the command back all of root's powers")
+                   help="Linux: give the command back all of root's powers (run as root), or the "
+                        "capabilities hlyn's user holds (it has none by default)")
 
 
 def chosen(args: argparse.Namespace) -> tuple[int, ...] | None:
@@ -112,7 +134,7 @@ def said(caps: tuple[int, ...]) -> str:
 
 def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...] = ()) -> None:
     """Every capability out of this process but `keep` and, where it holds
-    them, `optional` (Linux, root): the command's before it execs (keeps
+    them, `optional` (Linux: root, or any user holding one): the command's before it execs (keeps
     what --root names, which it must hold), the gate's before it serves (those,
     and SYS_PTRACE if held: after exec a root command whose capabilities
     changed is not dumpable, and reading its memory or taking its
@@ -122,10 +144,16 @@ def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...]
     every run there (407 tests, 2026-11-29). `lib` is the C library, loaded
     before the seal (`libc`)."""
 
+    root = os.geteuid() == 0
+
     def refused(what: str) -> Error:
         err = ctypes.get_errno()
-        return Error(f"couldn't take the command's capabilities away ({what}: {os.strerror(err)}): as root "
-                     "it could undo what hlyn confines.\n      Run hlyn as an ordinary user")
+        if root:
+            return Error(f"couldn't take the command's capabilities away ({what}: {os.strerror(err)}): as "
+                         "root it could undo what hlyn confines.\n      Run hlyn as an ordinary user")
+        return Error(f"couldn't take the command's capabilities away ({what}: {os.strerror(err)}): with "
+                     "them it could undo what hlyn confines.\n      Run hlyn without them, or keep them "
+                     "with --root-any")
 
     header = (ctypes.c_uint32 * 2)(_VERSION_3, 0)
     data = (ctypes.c_uint32 * 6)()  # two {effective, permitted, inheritable}: low words, then high
@@ -135,21 +163,30 @@ def drop(lib: ctypes.CDLL, keep: tuple[int, ...] = (), optional: tuple[int, ...]
     missing = [cap for cap in keep if not permitted >> cap & 1]
     if missing:
         names = ", ".join(NAMES[cap] if cap < len(NAMES) else str(cap) for cap in missing)
-        raise Error(f"--root: this root doesn't hold {names}, so it can't be given back (a container's "
-                    "root holds fewer).\n      Run without it, or where root holds it")
+        who = "this root doesn't" if root else "hlyn's user doesn't"
+        raise Error(f"--root: {who} hold {names}, so it can't be given back (a container's "
+                    "root holds fewer).\n      Run without it, or where it is held")
     final = set(keep) | {cap for cap in optional if permitted >> cap & 1}
-    held = [cap for cap in bounding(lib) if cap not in final]
-    for cap in [c for c in held if c != _SETPCAP] + [c for c in held if c == _SETPCAP]:
-        if lib.prctl(_CAPBSET_DROP, cap, 0, 0, 0) != 0:
-            raise refused(f"capability {cap}")
+    if root:  # an ordinary user's exec gains nothing from the bounding set (see above)
+        held = [cap for cap in bounding(lib) if cap not in final]
+        for cap in [c for c in held if c != _SETPCAP] + [c for c in held if c == _SETPCAP]:
+            if lib.prctl(_CAPBSET_DROP, cap, 0, 0, 0) != 0:
+                raise refused(f"capability {cap}")
     if lib.prctl(_CAP_AMBIENT, _AMBIENT_CLEAR_ALL, 0, 0, 0) != 0:
         raise refused("the ambient set")
     kept = sum(1 << cap for cap in final)
-    for word in range(3):  # effective, permitted, inheritable: what is kept, exec or not (none inheritable)
-        data[word] = kept & 0xFFFFFFFF if word < 2 else 0
-        data[word + 3] = kept >> 32 if word < 2 else 0
+    # Effective and permitted: what is kept, exec or not. Inheritable: none
+    # for root (its exec takes the bounding set), the kept ones for an
+    # ordinary user, so they can be ambient (below).
+    passed = 0 if root else kept
+    for word, value in enumerate((kept, kept, passed)):
+        data[word] = value & 0xFFFFFFFF
+        data[word + 3] = value >> 32
     if lib.capset(header, data) != 0:
         raise refused("its own sets")
+    for cap in sorted(final) if not root else ():
+        if lib.prctl(_CAP_AMBIENT, _AMBIENT_RAISE, cap, 0, 0) != 0:
+            raise refused(f"keeping capability {cap} past exec")
 
 
 def effective(lib: ctypes.CDLL | None = None) -> set[int]:

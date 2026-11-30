@@ -618,7 +618,11 @@ def _seal(
     # C library is loaded now, as nothing can be read once sealed.
     from . import caps
 
-    rooted = caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
+    lib = caps.libc() if sys.platform == "linux" else None
+    rooted = lib if lib is not None and os.geteuid() == 0 else None
+    # Root always (its exec would take the bounding set whole); any other
+    # user holding a capability too: an ambient one survives exec (HL-111).
+    powered = lib if rooted is not None or (lib is not None and caps.holds(lib)) else None
     # A gate without a proxy (`watched`), about to be handed this seal.
     minder = sys.modules.get(__name__.rpartition(".")[0] + ".gate")
     watcher = getattr(minder, "pid", None) if getattr(minder, "_handoff", None) is not None else None
@@ -637,12 +641,12 @@ def _seal(
         if closed:
             more["closed"] = closed
 
-    if rooted is not None and caps.kept is not None:  # None: --root-any, root keeps its powers
+    if powered is not None and caps.kept is not None:  # None: --root-any, the command keeps its powers
         # Before anything the gate must read: it can't read a process holding
         # capabilities it lacks (the kernel's subset rule), and hlyn.run(fn) and
         # hlyn.on() never reach an exec to lose them (407 failed on Docker's
         # stock root, 2026-11-29).
-        caps.drop(rooted, keep=caps.kept)
+        caps.drop(powered, keep=caps.kept)
     if sys.platform == "linux":
         from .core import seccomp
 

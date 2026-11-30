@@ -155,7 +155,7 @@ def become(
 
     from . import caps, helpers
 
-    lib = _rooted()  # loaded before the fork; the gate gives up root's powers there (`_powerless`)
+    lib = _powered()  # loaded before the fork; the gate gives up its capabilities there (`_powerless`)
 
     global _handoff, pid
 
@@ -243,10 +243,10 @@ def become(
 
 
 def _powerless(lib: ctypes.CDLL, keep: tuple[int, ...] | None = ()) -> bool:
-    """A root run's gate gives up root's capabilities before it serves
-    (caps.py, HL-104): it does metadata calls for the command, and with all
-    of root's it gave files away and set file capabilities the command no
-    longer could. It keeps what --root gives back, and SYS_PTRACE where
+    """A gate gives up its capabilities before it serves (caps.py, HL-104,
+    HL-111): it does metadata calls for the command, and with all of root's
+    it gave files away and set file capabilities the command no longer
+    could. It keeps what --root gives back, and SYS_PTRACE where
     held (it reads the command's calls). False, said, if that failed: the
     gate then doesn't serve, and the run doesn't go on."""
     from . import caps
@@ -262,11 +262,15 @@ def _powerless(lib: ctypes.CDLL, keep: tuple[int, ...] | None = ()) -> bool:
     return True
 
 
-def _rooted() -> ctypes.CDLL | None:
-    """The C library when this gate serves a root run on Linux, else None."""
+def _powered() -> ctypes.CDLL | None:
+    """The C library when this gate has capabilities to give up (Linux: as
+    root, or an ordinary user holding one, HL-111), else None."""
     from . import caps
 
-    return caps.libc() if sys.platform == "linux" and os.geteuid() == 0 else None
+    if sys.platform != "linux":
+        return None
+    lib = caps.libc()
+    return lib if os.geteuid() == 0 or caps.holds(lib) else None
 
 
 def detached(log: int | None = None) -> int:
@@ -332,7 +336,7 @@ def _forked(gate_end: socket.socket, log: int | None) -> int | None:
 
     prepare()
     tell = _reporter(log, None)
-    lib = _rooted()
+    lib = _powered()
     read, write = os.pipe()
     first = os.fork()
     if first == 0:
@@ -713,7 +717,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         null = os.open(os.devnull, os.O_RDWR)
         os.dup2(null, 1)  # the pipe the pid went out on: let it close
         os.close(null)
-        lib = _rooted()
+        lib = _powered()
         if lib is not None and not _powerless(lib):  # hlyn.on()'s gate: nothing kept but SYS_PTRACE
             return 1
     terminal = 0 if args.terminal else None

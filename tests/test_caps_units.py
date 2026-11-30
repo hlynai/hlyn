@@ -29,7 +29,8 @@ class Libc:
     def prctl(self, option, arg, *rest):
         if option == 23:  # PR_CAPBSET_READ
             return -1 if arg > self.last else int(arg in self.held)
-        self.calls.append(("prctl", option, arg))
+        raise_ = (option, arg) == (47, 2)  # PR_CAP_AMBIENT_RAISE: which capability
+        self.calls.append(("prctl", option, arg, rest[0]) if raise_ else ("prctl", option, arg))
         if self.refuse == ("prctl", option, arg) or self.refuse == ("prctl", option):
             return -1
         if option == 24:
@@ -48,6 +49,13 @@ class Libc:
         if self.refuse == ("capset",):
             return -1
         return 0
+
+
+@pytest.fixture(autouse=True)
+def as_root(monkeypatch):
+    """Root by default, whoever runs the units; the ordinary user's drop
+    (HL-111) is asked for by name below."""
+    monkeypatch.setattr(caps.os, "geteuid", lambda: 0)
 
 
 def test_every_capability_goes_setpcap_last_then_ambient_and_the_rest():
@@ -91,6 +99,55 @@ def test_a_refusal_at_any_step_stops_the_command_naming_it(monkeypatch, refuse, 
     assert str(stopped.value) == (f"couldn't take the command's capabilities away ({what}: Operation not "
                                   "permitted): as root it could undo what hlyn confines.\n"
                                   "      Run hlyn as an ordinary user")
+
+
+def test_an_ordinary_users_capabilities_go_but_the_bounding_set_stays(monkeypatch):
+    """HL-111: nobody holding capabilities (ambient ones survive exec) drops
+    them all: ambient cleared, every set emptied. The bounding set isn't
+    touched: that needs CAP_SETPCAP, and an ordinary user's exec under
+    NO_NEW_PRIVS gains nothing from it."""
+    monkeypatch.setattr(caps.os, "geteuid", lambda: 65534)
+    lib = Libc()
+    caps.drop(lib)
+    print(lib.calls)
+    assert lib.calls == [("capget",), ("prctl", 47, 4), ("capset", 0, 0, 0, 0, 0, 0)]
+
+
+def test_what_an_ordinary_user_keeps_is_made_ambient_so_it_survives_exec(monkeypatch):
+    """--root net_admin (12) and the gate's SYS_PTRACE (19), as nobody: both
+    kept effective, permitted and inheritable, then raised ambient (an
+    ordinary user's exec keeps nothing else); one past 31 lands in the high
+    words (checkpoint_restore, 40)."""
+    monkeypatch.setattr(caps.os, "geteuid", lambda: 65534)
+    lib = Libc()
+    caps.drop(lib, keep=(12, 40), optional=(caps.SYS_PTRACE,))
+    print(lib.calls)
+    low, high = 1 << 12 | 1 << 19, 1 << 8
+    assert lib.calls == [("capget",), ("prctl", 47, 4), ("capset", low, low, low, high, high, high),
+                         ("prctl", 47, 2, 12), ("prctl", 47, 2, 19), ("prctl", 47, 2, 40)]
+
+
+@pytest.mark.parametrize(("refuse", "what"),
+                         [(("prctl", 47), "the ambient set"), (("capset",), "its own sets")],
+                         ids=["ambient", "capset"])
+def test_an_ordinary_users_refused_drop_stops_the_command_naming_root_any(monkeypatch, refuse, what):
+    monkeypatch.setattr(caps.os, "geteuid", lambda: 65534)
+    monkeypatch.setattr(caps.ctypes, "get_errno", lambda: errno.EPERM)
+    with pytest.raises(Error) as stopped:
+        caps.drop(Libc(refuse=refuse))
+    print(stopped.value)
+    assert str(stopped.value) == (f"couldn't take the command's capabilities away ({what}: Operation not "
+                                  "permitted): with them it could undo what hlyn confines.\n"
+                                  "      Run hlyn without them, or keep them with --root-any")
+
+
+@pytest.mark.parametrize(("permitted", "refuse", "want"), [(0, (), False), (1 << 12, (), True),
+                                                           (1 << 40, (), True), (0, ("capget",), True)],
+                         ids=["none", "net_admin", "a-high-one", "unreadable"])
+def test_holds_says_whether_any_capability_is_held(permitted, refuse, want):
+    """Any capability, in either word; unreadable counts as held, so the
+    drop tries and refuses rather than the run going on with them."""
+    assert caps.holds(Libc(permitted=permitted, refuse=refuse)) is want
 
 
 def test_bounding_lists_what_is_held():
