@@ -145,6 +145,66 @@ def test_end_with_nothing_left_or_nothing_to_tell(monkeypatch):
     assert tree.end(lambda f: "a test", run.signal, run.named).why == "a test"
 
 
+class Hidden(Run):
+    """A fork-and-exit chain that the first `misses` scans pass between."""
+
+    def __init__(self, clock: Clock, alive: list[int], misses: int) -> None:
+        super().__init__(clock, alive)
+        self.misses = misses
+
+    def scan(self, found_one):
+        if self.scans < self.misses:
+            self.clock.tick()
+            self.scans += 1
+            return []
+        return super().scan(found_one)
+
+
+@pytest.mark.parametrize(("looks", "ended"), [(0, 0), (1, 0), (2, 1), (3, 1)],
+                         ids=["one-scan", "two", "three", "four"])
+def test_end_looks_again_before_believing_nothing_is_left(monkeypatch, looks, ended):
+    """HL-89: two scans miss the chain. One scan (as before) believes it
+    gone; `looks` more scans find it once they pass the misses, and it is
+    ended."""
+    clock = Clock(monkeypatch, 0.01)
+    run = Hidden(clock, [21], misses=2)
+    out = tree.end(run.scan, run.signal, run.named, grace=0.1, looks=looks)
+    print(looks, out, run.scans, run.signals)
+    assert out.ended == ended and (run.signals[:1] == [(21, signal.SIGTERM)]) is bool(ended)
+
+
+@pytest.mark.parametrize("unsure", [True, False], ids=["an-orphan-is-there", "none"])
+def test_end_stops_the_run_when_its_own_check_is_unsure(monkeypatch, unsure):
+    """Every look misses it, but the check of its own (Linux: an orphan the
+    launcher took in) says one is there: the stop procedure, whose scans go
+    on until quiet, finds and kills it. The twin: the check says none, and
+    nothing more is done (one scan, the cost of a clean run)."""
+    clock = Clock(monkeypatch, 0.01)
+    run = Hidden(clock, [21], misses=4)
+    out = tree.end(run.scan, run.signal, run.named, looks=0, unsure=lambda: unsure)
+    print(unsure, out, run.scans, run.signals)
+    if unsure:
+        assert out.ended == 1 and (21, signal.SIGKILL) in run.signals and out.left == []
+    else:
+        assert out == tree.Ended() and run.scans == 1 and run.signals == []
+
+
+@pytest.mark.parametrize(("kids", "want"), [
+    ({}, False), ({7: (1, "S", 70)}, False), ({7: (1, "S", 70), 8: (1, "S", 80)}, True),
+    ({8: (1, "Z", 80)}, True), ({8: None}, True)],
+    ids=["none", "a-helper", "an-orphan", "an-exited-orphan", "gone-since-listed"])
+def test_adopted_is_any_child_but_a_helper(monkeypatch, kids, want):
+    """Pid 7 is the gate's successor (a helper); 8 an orphan of the run,
+    alive, exited and not waited for, or gone between the list and its
+    stat (unsure, so counted)."""
+    helpers = tree.Helpers()
+    helpers.known.add((7, 70))
+    monkeypatch.setattr(tree, "children", lambda pid: list(kids))
+    monkeypatch.setattr(tree, "stat", lambda pid: kids[pid])
+    monkeypatch.setattr(tree, "_inner", lambda pid: [])
+    assert tree.adopted(helpers) is want
+
+
 # --- names ---------------------------------------------------------------------
 
 def proc(monkeypatch, files: dict[str, bytes]) -> None:

@@ -10,6 +10,7 @@ process view, whose pid 1 asks them itself before it exits (Linux).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -148,3 +149,92 @@ def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
     print(f"exit {done.returncode}; said {done.stderr!r}; the daemon {pid}")
     assert done.returncode != 0 and pid == -1
     assert "--keep-running can't keep programs in the agent's own process view" in done.stderr
+
+
+# One fork-and-exit chain left by a command that then exits by itself: each
+# link forks the next and exits at once, so the chain's one live process is
+# new every moment. It says its process group (the command's: nothing else
+# runs in it) and every link exits by itself past END, so it ends even if
+# hlyn and the test's sweep both miss it (HL-89).
+CHAIN = textwrap.dedent("""
+    import os, sys, time
+    END = time.time() + float(sys.argv[1])
+    print(os.getpgrp(), flush=True)
+    if os.fork() == 0:
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        while time.time() < END:
+            if os.fork():
+                os._exit(0)
+        os._exit(0)
+""")
+RUNS = 10
+
+
+def chain_left(group: int) -> list[str]:
+    """The live processes in `group`, each as "pid state"."""
+    rows = subprocess.run(["ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True,
+                          check=True).stdout.split("\n")
+    return [f"{r.split()[0]} {r.split()[2]}" for r in rows
+            if len(r.split()) == 3 and r.split()[1] == str(group) and not r.split()[2].startswith("Z")]
+
+
+def chain_swept(group: int) -> None:
+    """Freeze, then kill, the chain's group (its links only: the command and
+    hlyn have exited). Never this test's own group: hlyn runs in a group of
+    its own (`process_group=0`), or the sweep would stop pytest itself."""
+    import signal
+
+    assert group != os.getpgrp(), "the chain is in the test's own group"
+    for _ in range(10):
+        try:
+            os.killpg(group, signal.SIGSTOP)
+        except ProcessLookupError:
+            return
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(group, signal.SIGKILL)
+
+
+def chain_run(*flags: str) -> tuple[int, list[str], float, str]:
+    began = time.monotonic()
+    done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", *flags, "--",
+                           sys.executable, "-c", CHAIN, "20"], capture_output=True, text=True, timeout=60,
+                          check=False, env=env(), process_group=0)
+    took = time.monotonic() - began
+    group = int(done.stdout.split()[0])
+    time.sleep(0.3)
+    left = chain_left(group)
+    chain_swept(group)
+    return done.returncode, left, took, done.stderr
+
+
+def test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time():
+    """The command leaves one chain and exits. Ten runs: after each, nothing
+    of the chain is left. One scan finding nothing can't be trusted (a link
+    may be between forks): the ending looks again (HL-89)."""
+    escaped = []
+    for n in range(RUNS):
+        status, left, took, said = chain_run()
+        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said[-200:]!r}")
+        assert status == 0
+        if left:
+            escaped.append(n + 1)
+    print(f"escaped in runs {escaped} of {RUNS}")
+    assert escaped == []
+
+
+def test_keep_running_leaves_the_chain_running_and_says_so_every_time():
+    """The twin: with --keep-running the chain is never ended, and the
+    report names it in every one of ten runs. Its count is a scan too: one
+    finding nothing said nothing in 2 of 10 runs on the root bed while the
+    chain ran (2026-11-30, archive/suites-2026-12-01), so it looks again."""
+    silent = []
+    for n in range(RUNS):
+        status, left, took, said = chain_run("--keep-running")
+        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said!r}")
+        assert status == 0 and left
+        if "hlyn: kept running, still confined:" not in said:
+            silent.append(n + 1)
+    print(f"said nothing in runs {silent} of {RUNS}")
+    assert silent == []

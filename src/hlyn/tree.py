@@ -287,6 +287,10 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
 
 
 GRACE = 2.0  # seconds a leftover has to save its work after SIGTERM (T40)
+# macOS: scans after an empty one before nothing left is believed (HL-89). No
+# miss was seen in 40 runs of a chain there (Linux's count missed 3 of 30), so
+# this is not tuned to a measured rate: each look costs a clean run ~11 ms.
+LOOKS = 2
 
 
 def ask(scan: Scan, signal_: Send, named: Callable[[int], str]) -> Ended:
@@ -299,17 +303,35 @@ def ask(scan: Scan, signal_: Send, named: Callable[[int], str]) -> Ended:
     return Ended(ended=sum(1 for pid, who in found if signal_(pid, who, signal.SIGTERM)))
 
 
-def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = GRACE) -> Ended:
+def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = GRACE,
+        looks: int = 0, unsure: Callable[[], bool] | None = None) -> Ended:
     """End what the command left running when it ended (T36): SIGTERM to
     each, `grace` seconds to exit by itself (a daemon saving its work), then
     the stop procedure for whatever is left, forks made meanwhile included.
     `Ended.ended` counts every process that was sent a signal; `names` the
-    first few found, for the report."""
+    first few found, for the report.
+
+    A scan finding nothing is not trusted alone (HL-89): a fork-and-exit
+    chain's one process is new every moment, and a scan can pass between
+    its links. `looks` more scans are made; then `unsure`, a check of its
+    own (Linux: an orphan the launcher has taken in, `adopted`), says
+    whether one may still be there, and if so the stop procedure, whose
+    scans go on until quiet, ends it. A run that left nothing pays only
+    those looks."""
     found = scan(lambda pid, who: None)
+    for _ in range(looks):
+        if isinstance(found, str) or found:
+            break
+        found = scan(lambda pid, who: None)
     if isinstance(found, str):
         return Ended(why=found)
     if not found:
-        return Ended()
+        if unsure is None or not unsure():
+            return Ended()
+        caught: set[tuple[int, Hashable]] = set()
+        out = stop(scan, signal_, named, killed=caught)
+        out.ended = len(caught)
+        return out
     asked: set[tuple[int, Hashable]] = {(pid, who) for pid, who in found if signal_(pid, who, signal.SIGTERM)}
     names = [named(pid) for pid, _ in list(found)[:5]]
     deadline = time.monotonic() + grace
@@ -342,6 +364,21 @@ def names(found: Iterable[tuple[int, int]], most: int = 5) -> list[str]:
         with contextlib.suppress(OSError), open(f"/proc/{pid}/comm", "rb") as fh:
             said.append(fh.read(64).strip().decode("utf-8", "backslashreplace")[:32])
     return said
+
+
+def adopted(helpers: Helpers) -> bool:
+    """Whether this process (the launcher, a subreaper) has a child that is
+    not one of hlyn's helpers, alive or exited and not yet waited for. A
+    process whose parent exits is made the launcher's child before that
+    parent is a zombie, so while any process of the run lives, one of them,
+    or a parent of one still exiting, is listed here: where a scan of the
+    tree can pass between a chain's links, this can't (HL-89). Call `reap`
+    first, or a child that exited long ago counts."""
+    for kid in children(os.getpid()):
+        got = stat(kid)
+        if got is None or not helpers.mine(kid, got[2], None):  # gone since listed: unsure, so yes
+            return True
+    return False
 
 
 def reap(skip: int) -> int:

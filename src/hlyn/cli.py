@@ -1147,6 +1147,15 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 return tree.Ended(why=adopting)
             return how(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send, tree.named)
 
+        def leftovers(scan: Any, send: Any, named: Any, grace: float = tree.GRACE) -> tree.Ended:
+            """`tree.end`, not trusting one empty scan (HL-89): on Linux the
+            launcher's own children say whether an orphan is left (exact);
+            on macOS, which has no such list, more scans are made."""
+            if marked is not None:
+                return tree.end(scan, send, named, grace=grace, looks=tree.LOOKS)
+            return tree.end(scan, send, named, grace=grace,
+                            unsure=lambda: (tree.reap(pid), tree.adopted(helpers))[1])
+
         profiled: list[str] = []
 
         def members() -> Any:
@@ -1273,9 +1282,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             # hlyn stopping the run ends these too (`full.finish`). Otherwise,
             # what the command left running: ended (SIGTERM, a grace, then the
             # stop), or with --keep-running left and named (T36).
-            before = _left(adopting, helpers, marked, grants, ear.tag, way)
+            before = _left(adopting, helpers, marked, grants, ear.tag, way, kept=chosen.keep_running)
             book.leftovers = {**before, "kept": True} if chosen.keep_running else {
-                **before, **_ended(ending(tree.end))}
+                **before, **_ended(ending(leftovers))}
         if estate:
             book.unlogged += 1  # its process died in the middle of handing it over
         for denial in ear.finish():
@@ -1288,7 +1297,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             # hlyn stopped the run: what the command left goes too, after the
             # rest of the grace they were all given (a child may be saving).
             def rest(scan: Any, send: Any, named: Any) -> tree.Ended:
-                done = tree.end(scan, send, named, grace=full.left())
+                done = leftovers(scan, send, named, grace=full.left())
                 # One scan can miss a fork-and-exit chain between its links:
                 # finding none is not enough after a stop, the procedure is.
                 return done if done.ended or done.why else tree.stop(scan, send, named)
@@ -1356,23 +1365,36 @@ def _ended(done: Any) -> dict[str, Any]:
 
 
 def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
-          tag: str | None = None, way: Any = None) -> dict[str, Any]:
+          tag: str | None = None, way: Any = None, kept: bool = False) -> dict[str, Any]:
     """What the command left running when it ended, for the `usage` row: the
     run's processes still alive (`tree.members` on Linux, `canary` on macOS),
     or why they can't be told. Never raises: the count can't change how the
-    run ends."""
+    run ends. `kept` (--keep-running): this count is all the report says of
+    them, so one empty scan isn't believed (HL-89); otherwise `tree.end`'s
+    own scans are, and a clean run pays for one look only."""
     try:
-        return _count(adopting, helpers, marked, grants, tag, jail._port(way) if way is not None else None)
+        return _count(adopting, helpers, marked, grants, tag, jail._port(way) if way is not None else None,
+                      kept)
     except (Error, OSError, ValueError) as exc:
         return {"off": f"couldn't count them: {exc}"}
 
 
+_LOOKED = 50  # Linux: scans while an orphan is there and none is found (each well under a millisecond)
+
+
 def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | None, tag: str | None,
-           port: int | None) -> dict[str, Any]:
+           port: int | None, kept: bool = False) -> dict[str, Any]:
+    from . import tree
+
     if marked is not None and grants is not None:
         from .core import mac
 
-        told = marked.members(mac.profile(grants, tag, port))
+        profile = mac.profile(grants, tag, port)
+        told = marked.members(profile)
+        for _ in range(tree.LOOKS if kept else 0):  # one scan can pass between a chain's links (HL-89)
+            if isinstance(told, str) or told:
+                break
+            told = marked.members(profile)
         if isinstance(told, str):
             return {"off": told}
         method = "this user's processes that may read the run's canary and not its twin (sandbox_check)"
@@ -1380,9 +1402,12 @@ def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | Non
                 "pids": [pid for pid, _ in told[:5]], "method": method}
     if adopting is not None:
         return {"off": adopting}
-    from . import tree
-
     found = tree.members(os.getpid(), helpers)
+    # One scan can pass between a chain's links: an orphan says look again (HL-89).
+    for _ in range(_LOOKED if kept else 0):
+        if found or (tree.reap(0), not tree.adopted(helpers))[1]:
+            break
+        found = tree.members(os.getpid(), helpers)
     return {"value": len(found), "names": tree.names(found), "pids": [pid for pid, _ in found[:5]],
             "method": "hlyn's descendants, its own processes left out, found in /proc (a subreaper)"}
 

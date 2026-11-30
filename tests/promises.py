@@ -88,6 +88,7 @@ PROMISES: list[dict[str, object]] = [
                   "test_oom.py::test_the_agent_cant_lower_it",
                   "test_nproc.py::test_a_namespace_of_the_agents_own_does_not_reset_the_count",
                   "test_leftovers.py::test_a_daemon_that_ignores_being_asked_is_ended_anyway",
+                  "test_leftovers.py::test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time",
                   "test_canary.py::test_by_default_a_detached_program_is_ended_when_the_command_ends",
                   "test_limits_escape.py::test_as_root_the_command_cant_raise_its_limits_back",
                   "test_limits_escape.py::test_as_root_the_command_has_no_cap_sys_resource"],
@@ -97,7 +98,8 @@ PROMISES: list[dict[str, object]] = [
                     "test_files.py::test_without_n_the_command_can_raise_its_own_soft_limit",
                     "test_core.py::test_with_core_dumps_allowed_the_same_crash_writes_one",
                     "test_oom.py::test_unconfined_the_same_write_works",
-                    "test_leftovers.py::test_keep_running_leaves_the_daemon_and_names_it"],
+                    "test_leftovers.py::test_keep_running_leaves_the_daemon_and_names_it",
+                    "test_leftovers.py::test_keep_running_leaves_the_chain_running_and_says_so_every_time"],
         "gap": ("run on macOS, Linux aarch64 (7.0, Docker Desktop) and x86_64 (GitHub, Ubuntu 24.04, "
                 "Linux 7.0), the root cases as root on both Linux; Fedora, the 6.12 floor on x86_64 and a "
                 "desktop systemd session not yet: HL-103"),
