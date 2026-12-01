@@ -23,11 +23,14 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from . import __version__, agents, caps, jail, limits, pgroup, spec, terminal
 from .error import Error, Invalid
 from .policy import Policy, plain, ports, preset, presets
+
+if TYPE_CHECKING:
+    from .tree import Held
 
 __all__ = ["build", "main"]
 
@@ -1144,6 +1147,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                         fresh=not alone, log=told[0], events=told[1])
 
         child = pgroup.Child(pid)
+        held = tree.Held(pid)  # never reaped but by `child` (`tree.reap`, `_left`)
         os.close(w)
         os.close(leave)
         os.set_blocking(left, False)
@@ -1183,7 +1187,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 return tree.end(scan, send, named, grace=grace, looks=tree.LOOKS, whole=whole,
                                 unsure=lambda: bool(grouped) and grouped[0].live())
             return tree.end(scan, send, named, grace=grace, whole=whole,
-                            unsure=lambda: (tree.reap(pid), tree.adopted(helpers, pid))[1])
+                            unsure=lambda: (tree.reap(held), tree.adopted(helpers, held))[1])
 
         profiled: list[str] = []
 
@@ -1283,7 +1287,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if ticker is not None:
                 ticker.tick()
             if adopting is None:
-                tree.reap(pid)
+                tree.reap(held)
             event = child.event()
             if event == "exit":
                 # Seen, not reaped where it can be: held, its group can't
@@ -1326,7 +1330,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             # what the command left running: ended (SIGTERM, a grace, then the
             # stop), or with --keep-running left and named (T36).
             before = _left(adopting, helpers, marked, grants, ear.tag, way, kept=chosen.keep_running,
-                           held=pid)
+                           held=held)
             book.leftovers = {**before, "kept": True} if chosen.keep_running else {
                 **before, **_ended(ending(leftovers))}
         if estate:
@@ -1348,12 +1352,12 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
 
             full.finish(lambda: ending(rest))
         if adopting is None:
-            tree.reap(pid)
+            tree.reap(held)
         status, used = child.reap()  # the run is over: its group may go (`pgroup`)
         if spent is not None:
             spent.ended(status, used)
             spent.failed = failed
-            spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way, held=pid)
+            spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way, held=held)
         return failed, status
     finally:
         if child is not None and child.held():  # an error on the way: not left a zombie
@@ -1414,7 +1418,7 @@ def _ended(done: Any) -> dict[str, Any]:
 
 
 def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
-          tag: str | None = None, way: Any = None, kept: bool = False, held: int = 0) -> dict[str, Any]:
+          tag: str | None = None, way: Any = None, kept: bool = False, *, held: Held) -> dict[str, Any]:
     """What the command left running when it ended, for the `usage` row: the
     run's processes still alive (`tree.members` on Linux, `canary` on macOS),
     or why they can't be told. Never raises: the count can't change how the
@@ -1424,7 +1428,7 @@ def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy
     launcher's own child, not yet reaped (`pgroup.Child`), never reaped here."""
     try:
         return _count(adopting, helpers, marked, grants, tag, jail._port(way) if way is not None else None,
-                      kept, held)
+                      kept, held=held)
     except (Error, OSError, ValueError) as exc:
         return {"off": f"couldn't count them: {exc}"}
 
@@ -1433,7 +1437,7 @@ _LOOKED = 50  # Linux: scans while an orphan is there and none is found (each we
 
 
 def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | None, tag: str | None,
-           port: int | None, kept: bool = False, held: int = 0) -> dict[str, Any]:
+           port: int | None, kept: bool = False, *, held: Held) -> dict[str, Any]:
     from . import tree
 
     if marked is not None and grants is not None:

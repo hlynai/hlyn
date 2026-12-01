@@ -29,7 +29,14 @@ import signal
 import time
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NewType
+
+# The launcher's own child (the command, or its gate), held unreaped
+# (`pgroup.Child`): its status is taken there, and while held its process
+# group can't become another's. Every reaper here is told it by this type, so
+# a wildcard (`reap(0)`) fails the type check: twice the held child was taken
+# by one, and hlyn exited 1 with ECHILD (HL-89; tests/test_waits.py).
+Held = NewType("Held", int)
 
 _PR_SET_CHILD_SUBREAPER = 36
 _PR_GET_CHILD_SUBREAPER = 37
@@ -394,7 +401,7 @@ def names(found: Iterable[tuple[int, int]], most: int = 5) -> list[str]:
     return said
 
 
-def adopted(helpers: Helpers, skip: int = 0) -> bool:
+def adopted(helpers: Helpers, skip: Held) -> bool:
     """Whether this process (the launcher, a subreaper) has a child that is
     not one of hlyn's helpers, alive or exited and not yet waited for. A
     process whose parent exits is made the launcher's child before that
@@ -412,7 +419,7 @@ def adopted(helpers: Helpers, skip: int = 0) -> bool:
     return False
 
 
-def reap(skip: int) -> int:
+def reap(skip: Held) -> int:
     """Wait for this process's children that have exited, but `skip` (the
     gate or the command, whose status the launcher takes itself). How many.
     Each is waited for by its pid: nothing else's status is taken, and the

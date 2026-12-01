@@ -205,6 +205,6 @@ def test_the_keep_running_count_never_reaps_the_held_child(monkeypatch):
     monkeypatch.setattr(tree, "members", lambda root, helpers: [])
     monkeypatch.setattr(tree, "reap", lambda skip: asked.append(("reap", skip)) or 0)
     monkeypatch.setattr(tree, "adopted", lambda helpers, skip=0: asked.append(("adopted", skip)) or True)
-    cli._count(None, tree.Helpers(), None, None, None, None, kept=True, held=4242)
+    cli._count(None, tree.Helpers(), None, None, None, None, kept=True, held=tree.Held(4242))
     print(asked[:4], len(asked))
     assert asked and all(skip == 4242 for _, skip in asked)

@@ -275,7 +275,7 @@ def test_adopted_is_any_child_but_a_helper(monkeypatch, kids, want):
     monkeypatch.setattr(tree, "children", lambda pid: list(kids))
     monkeypatch.setattr(tree, "stat", lambda pid: kids[pid])
     monkeypatch.setattr(tree, "_inner", lambda pid: [])
-    assert tree.adopted(helpers) is want
+    assert tree.adopted(helpers, tree.Held(99)) is want  # 99: the held child, not among them
 
 
 @pytest.mark.parametrize(("kids", "want"), [({9: (1, "Z", 90)}, False),
@@ -289,8 +289,9 @@ def test_adopted_leaves_out_the_launchers_held_child(monkeypatch, kids, want):
     monkeypatch.setattr(tree, "children", lambda pid: list(kids))
     monkeypatch.setattr(tree, "stat", lambda pid: kids[pid])
     monkeypatch.setattr(tree, "_inner", lambda pid: [])
-    print(kids, tree.adopted(tree.Helpers(), skip=9), tree.adopted(tree.Helpers()))
-    assert tree.adopted(tree.Helpers(), skip=9) is want and tree.adopted(tree.Helpers()) is True
+    told, other = tree.adopted(tree.Helpers(), tree.Held(9)), tree.adopted(tree.Helpers(), tree.Held(99))
+    print(kids, told, other)
+    assert told is want and other is True
 
 
 # --- names ---------------------------------------------------------------------
@@ -342,7 +343,7 @@ def test_reap_waits_for_exited_children_but_the_one_skipped(monkeypatch):
         return (0, 0) if pid == 13 else (pid, 0)
 
     monkeypatch.setattr(tree.os, "waitpid", waitpid)
-    got = tree.reap(12)
+    got = tree.reap(tree.Held(12))
     print(got, waited)
     assert got == 2 and waited == [(10, tree.os.WNOHANG), (13, tree.os.WNOHANG), (14, tree.os.WNOHANG)]
 

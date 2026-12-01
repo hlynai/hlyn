@@ -21,7 +21,7 @@ import time
 import pytest
 from conftest import SRC, enforces
 
-from hlyn import canary, cli
+from hlyn import canary, cli, tree
 
 MAC = pytest.mark.skipif(sys.platform != "darwin", reason="the canary is macOS's")
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
@@ -468,7 +468,7 @@ def test_counting_never_changes_how_a_run_ends():
         def members(self, profile):
             raise OSError(5, "Input/output error")
 
-    got = cli._left("unused", None, Broken(), plan(), None, None)
+    got = cli._left("unused", None, Broken(), plan(), None, None, held=tree.Held(4242))
     print(got)
     assert got == {"off": "couldn't count them: [Errno 5] Input/output error"}
 
