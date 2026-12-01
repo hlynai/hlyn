@@ -278,6 +278,21 @@ def test_adopted_is_any_child_but_a_helper(monkeypatch, kids, want):
     assert tree.adopted(helpers) is want
 
 
+@pytest.mark.parametrize(("kids", "want"), [({9: (1, "Z", 90)}, False),
+                                            ({9: (1, "Z", 90), 8: (1, "S", 80)}, True)],
+                         ids=["only-the-held-child", "and-an-orphan"])
+def test_adopted_leaves_out_the_launchers_held_child(monkeypatch, kids, want):
+    """Pid 9 is the launcher's own child (the command, no gate), exited and
+    held unreaped so its group stays the run's (`pgroup`): not an orphan of
+    the run. Counted, every clean run would be taken for one with a chain
+    left in it. The twin: an orphan beside it still is one."""
+    monkeypatch.setattr(tree, "children", lambda pid: list(kids))
+    monkeypatch.setattr(tree, "stat", lambda pid: kids[pid])
+    monkeypatch.setattr(tree, "_inner", lambda pid: [])
+    print(kids, tree.adopted(tree.Helpers(), skip=9), tree.adopted(tree.Helpers()))
+    assert tree.adopted(tree.Helpers(), skip=9) is want and tree.adopted(tree.Helpers()) is True
+
+
 # --- names ---------------------------------------------------------------------
 
 def proc(monkeypatch, files: dict[str, bytes]) -> None:

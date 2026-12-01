@@ -185,3 +185,19 @@ def test_led_is_a_group_its_number_leads_and_none_other():
         os.close(read)
     print(f"gone: {pgroup.led(leader, child.held)}")
     assert pgroup.led(leader, child.held) == []
+
+
+def test_the_keep_running_count_never_reaps_the_held_child(monkeypatch):
+    """hlyn's --keep-running count reaps exited orphans while it looks again
+    (HL-89); the launcher's own child, held unreaped, is left to it: reaped
+    there, the run's last wait failed with ECHILD (`hlyn` exited 1 with a
+    traceback, 1 of 4 runs on the root bed, 2026-12-01)."""
+    from hlyn import cli, tree
+
+    asked: list[tuple[str, int]] = []
+    monkeypatch.setattr(tree, "members", lambda root, helpers: [])
+    monkeypatch.setattr(tree, "reap", lambda skip: asked.append(("reap", skip)) or 0)
+    monkeypatch.setattr(tree, "adopted", lambda helpers, skip=0: asked.append(("adopted", skip)) or True)
+    cli._count(None, tree.Helpers(), None, None, None, None, kept=True, held=4242)
+    print(asked[:4], len(asked))
+    assert asked and all(skip == 4242 for _, skip in asked)

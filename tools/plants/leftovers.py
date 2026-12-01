@@ -7,8 +7,8 @@ ARGS = ["tests/test_leftovers.py", "tests/test_cli.py", "tests/test_canary.py", 
 
 CLI, TREE, PROCNS = "src/hlyn/cli.py", "src/hlyn/tree.py", "src/hlyn/procns.py"
 ENDS = "        if not failed and not (full is not None and full.stopped is not None):\n"
-TERM = ("    asked: set[tuple[int, Hashable]] = "
-        "{(pid, who) for pid, who in found if signal_(pid, who, signal.SIGTERM)}\n")
+TERM = ("        asked: set[tuple[int, Hashable]] = {(pid, who) for pid, who in found\n"
+        "                                            if signal_(pid, who, signal.SIGTERM)}\n")
 GRACE = "    deadline = time.monotonic() + grace\n"
 TELL = ("        if not chosen.keep_running or counted:\n"
         "            _tellable(adopting, marked, grants, ear.tag, way, counting=chosen.keep_running)\n")
@@ -26,6 +26,7 @@ MAC_REFUSED = "test_a_run_whose_leftovers_cant_be_told_apart_is_refused_before_i
 BACKGROUND = "test_a_background_child_does_not_hold_the_run_open"
 CHAIN = "test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time"
 CHAIN_KEPT = "test_keep_running_leaves_the_chain_running_and_says_so_every_time"
+BLIND = "test_a_chain_no_scan_finds_is_ended_by_its_process_group"  # ended, and its --keep-running twin
 
 
 def plant(name, file, old, new, *expect, on=None):
@@ -36,12 +37,12 @@ def plant(name, file, old, new, *expect, on=None):
 PLANTS = [
     plant("never end leftovers", CLI, ENDS, "        if False:\n",
           SAVES + "[launcher]", DEAF + "[launcher]", CLI_DEFAULT, MAC_DEFAULT, BACKGROUND, KEPT, MAC_KEPT,
-          CHAIN, CHAIN_KEPT),
+          CHAIN, CHAIN_KEPT, BLIND),
     plant("end them even with --keep-running", CLI,
           "            book.leftovers = {**before, \"kept\": True} if chosen.keep_running else {",
           "            book.leftovers = {",
-          KEPT, CLI_KEPT, MAC_KEPT, CHAIN_KEPT),
-    plant("no SIGTERM first", TREE, TERM, "    asked: set[tuple[int, Hashable]] = set()\n",
+          KEPT, CLI_KEPT, MAC_KEPT, CHAIN_KEPT, BLIND),
+    plant("no SIGTERM first", TREE, TERM, "        asked: set[tuple[int, Hashable]] = set()\n",
           SAVES + "[launcher]"),
     plant("no grace", TREE, GRACE, "    deadline = time.monotonic()\n",
           SAVES + "[launcher]", DEAF + "[launcher]"),

@@ -1182,7 +1182,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 return tree.end(scan, send, named, grace=grace, looks=tree.LOOKS, whole=whole,
                                 unsure=lambda: bool(grouped) and grouped[0].live())
             return tree.end(scan, send, named, grace=grace, whole=whole,
-                            unsure=lambda: (tree.reap(pid), tree.adopted(helpers))[1])
+                            unsure=lambda: (tree.reap(pid), tree.adopted(helpers, pid))[1])
 
         profiled: list[str] = []
 
@@ -1324,7 +1324,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             # hlyn stopping the run ends these too (`full.finish`). Otherwise,
             # what the command left running: ended (SIGTERM, a grace, then the
             # stop), or with --keep-running left and named (T36).
-            before = _left(adopting, helpers, marked, grants, ear.tag, way, kept=chosen.keep_running)
+            before = _left(adopting, helpers, marked, grants, ear.tag, way, kept=chosen.keep_running,
+                           held=pid)
             book.leftovers = {**before, "kept": True} if chosen.keep_running else {
                 **before, **_ended(ending(leftovers))}
         if estate:
@@ -1351,7 +1352,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if spent is not None:
             spent.ended(status, used)
             spent.failed = failed
-            spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way)
+            spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way, held=pid)
         return failed, status
     finally:
         if child is not None and child.held():  # an error on the way: not left a zombie
@@ -1412,16 +1413,17 @@ def _ended(done: Any) -> dict[str, Any]:
 
 
 def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
-          tag: str | None = None, way: Any = None, kept: bool = False) -> dict[str, Any]:
+          tag: str | None = None, way: Any = None, kept: bool = False, held: int = 0) -> dict[str, Any]:
     """What the command left running when it ended, for the `usage` row: the
     run's processes still alive (`tree.members` on Linux, `canary` on macOS),
     or why they can't be told. Never raises: the count can't change how the
     run ends. `kept` (--keep-running): this count is all the report says of
     them, so one empty scan isn't believed (HL-89); otherwise `tree.end`'s
-    own scans are, and a clean run pays for one look only."""
+    own scans are, and a clean run pays for one look only. `held`: the
+    launcher's own child, not yet reaped (`pgroup.Child`), never reaped here."""
     try:
         return _count(adopting, helpers, marked, grants, tag, jail._port(way) if way is not None else None,
-                      kept)
+                      kept, held)
     except (Error, OSError, ValueError) as exc:
         return {"off": f"couldn't count them: {exc}"}
 
@@ -1430,7 +1432,7 @@ _LOOKED = 50  # Linux: scans while an orphan is there and none is found (each we
 
 
 def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | None, tag: str | None,
-           port: int | None, kept: bool = False) -> dict[str, Any]:
+           port: int | None, kept: bool = False, held: int = 0) -> dict[str, Any]:
     from . import tree
 
     if marked is not None and grants is not None:
@@ -1452,7 +1454,7 @@ def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | Non
     found = tree.members(os.getpid(), helpers)
     # One scan can pass between a chain's links: an orphan says look again (HL-89).
     for _ in range(_LOOKED if kept else 0):
-        if found or (tree.reap(0), not tree.adopted(helpers))[1]:
+        if found or (tree.reap(held), not tree.adopted(helpers, held))[1]:
             break
         found = tree.members(os.getpid(), helpers)
     return {"value": len(found), "names": tree.names(found), "pids": [pid for pid, _ in found[:5]],

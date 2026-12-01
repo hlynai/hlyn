@@ -8,7 +8,7 @@ caught only sometimes. These are caught every time: by the units, by real
 groups of this test's own, and by the chain run with hlyn's scans blinded."""
 
 ARGS = ["tests/test_pgroup.py", "tests/test_tree_units.py", "-k",
-        "group or stop_is_a_stop or led_is or keys or no_scan or leaves_the_group",
+        "group or stop_is_a_stop or led_is or keys or no_scan or leaves_the_group or held",
         "tests/test_leftovers.py", "tests/test_stops.py"]
 
 PGROUP = "src/hlyn/pgroup.py"
@@ -31,6 +31,13 @@ def plant(name, file, old, new, *expect, on=None):
 
 
 PLANTS = [
+    plant("the --keep-running count reaps the held child", CLI,
+          "        if found or (tree.reap(held), not tree.adopted(helpers, held))[1]:\n",
+          "        if found or (tree.reap(0), not tree.adopted(helpers, held))[1]:\n",
+          "test_the_keep_running_count_never_reaps_the_held_child"),
+    plant("the held child is taken for an orphan", TREE,
+          "        if kid == skip:\n            continue\n", "",
+          "test_adopted_leaves_out_the_launchers_held_child[only-the-held-child]"),
     # Linux before 7.1 puts a gate in front of every `hlyn run` (unix
     # sockets, jail.watched), and the gate passes the keys on itself: the
     # launcher's own passing on is macOS's here.

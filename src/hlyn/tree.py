@@ -394,15 +394,18 @@ def names(found: Iterable[tuple[int, int]], most: int = 5) -> list[str]:
     return said
 
 
-def adopted(helpers: Helpers) -> bool:
+def adopted(helpers: Helpers, skip: int = 0) -> bool:
     """Whether this process (the launcher, a subreaper) has a child that is
     not one of hlyn's helpers, alive or exited and not yet waited for. A
     process whose parent exits is made the launcher's child before that
     parent is a zombie, so while any process of the run lives, one of them,
     or a parent of one still exiting, is listed here: where a scan of the
     tree can pass between a chain's links, this can't (HL-89). Call `reap`
-    first, or a child that exited long ago counts."""
+    first, or a child that exited long ago counts. `skip`: the launcher's
+    own child (the command, or its gate), held unreaped (`pgroup.Child`)."""
     for kid in children(os.getpid()):
+        if kid == skip:
+            continue
         got = stat(kid)
         if got is None or not helpers.mine(kid, got[2], None):  # gone since listed: unsure, so yes
             return True
