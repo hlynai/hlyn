@@ -9,6 +9,7 @@ shell that holds a pipe only hlyn writes to (`oslog.LIFELINE`).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -43,7 +44,7 @@ def test_a_run_killed_with_9_leaves_no_log_stream(tmp_path):
     which would hide the leak."""
     before = streams()
     up = tmp_path / "up"
-    holds = f"import time; open({str(up)!r}, 'w').close(); time.sleep(30)"
+    holds = f"import os, time; open({str(up)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
     run = subprocess.Popen([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", str(tmp_path),
                             "--", sys.executable, "-c", holds],
                            env={**os.environ, "PYTHONPATH": SRC}, stdin=subprocess.DEVNULL,
@@ -60,7 +61,11 @@ def test_a_run_killed_with_9_leaves_no_log_stream(tmp_path):
         print(f"command up {up.exists()}; hlyn's stream {mine}; after kill -9 still running: {left}")
         assert len(mine) == 1 and left == set()
     finally:
-        os.killpg(run.pid, signal.SIGKILL)  # the command, which a hard kill leaves behind
+        # The command, which a hard kill leaves behind, in the group it leads (HL-89).
+        command = int(up.read_text() or 0) if up.exists() else 0
+        if command > 1:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(command, signal.SIGKILL)
         for pid in streams() - before:
             os.kill(pid, signal.SIGKILL)
 
