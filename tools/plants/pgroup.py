@@ -8,7 +8,8 @@ caught only sometimes. These are caught every time: by the units, by real
 groups of this test's own, and by the chain run with hlyn's scans blinded."""
 
 ARGS = ["tests/test_pgroup.py", "tests/test_tree_units.py", "-k",
-        "group or stop_is_a_stop or led_is or keys or no_scan or leaves_the_group or held",
+        "group or stop_is_a_stop or led_is or keys or no_scan or leaves_the_group or held or kill_lines"
+        " or daemon_and_names",
         "tests/test_leftovers.py", "tests/test_stops.py"]
 
 PGROUP = "src/hlyn/pgroup.py"
@@ -23,6 +24,9 @@ KEYS = "test_the_terminals_keys_reach_the_command_when_no_terminal_is_handed_ove
 FROZEN = "test_stop_freezes_the_group_before_every_scan_then_kills_it[its-group]"
 FIRST = "test_end_freezes_the_group_then_finds_names_and_asks_what_is_in_it"
 CLEAN = "test_end_with_nothing_in_the_group_lets_it_go_as_it_was"
+LIVE = "test_live_is_a_member_that_runs_never_the_held_leader"
+KILLS = "test_the_kill_lines_stop_a_kept_chain"
+DAEMON = "test_keep_running_leaves_the_daemon_and_names_it"
 
 
 def plant(name, file, old, new, *expect, on=None):
@@ -74,4 +78,16 @@ PLANTS = [
           BLIND, KEYS, "test_led_is_a_group_its_number_leads_and_none_other", on="darwin"),
     plant("the terminal's keys aren't passed on", CLI, "        if lone and tty is None and grouped:\n",
           "        if False:\n", KEYS, on="darwin"),
+    # HL-113: the kill lines name the command's group while any of it runs.
+    plant("the kill lines never name the group", CLI,
+          "    live = group is not None and any(group.live() for _ in range(_LOOKED))\n",
+          "    live = False\n", KILLS),
+    plant("live counts the held leader (Linux)", PGROUP,
+          '                if got is not None and got[1] != "Z" and _of(kid) == self.number:\n',
+          "                if got is not None and _of(kid) == self.number:\n", LIVE, on="linux"),
+    plant("live counts the held leader (macOS)", PGROUP,
+          "            os.killpg(self.number, 0)\n        except OSError:\n            return False\n",
+          "            os.killpg(self.number, 0)\n        except ProcessLookupError:\n"
+          "            return False\n        except PermissionError:\n            return True\n",
+          LIVE, DAEMON, on="darwin"),
 ]

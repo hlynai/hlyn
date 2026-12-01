@@ -1339,7 +1339,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             # what the command left running: ended (SIGTERM, a grace, then the
             # stop), or with --keep-running left and named (T36).
             before = _left(adopting, helpers, marked, grants, ear.tag, way, kept=chosen.keep_running,
-                           held=held)
+                           held=held, group=grouped[0] if grouped else None)
             book.leftovers = {**before, "kept": True} if chosen.keep_running else {
                 **before, **_ended(ending(leftovers))}
         if estate:
@@ -1427,17 +1427,19 @@ def _ended(done: Any) -> dict[str, Any]:
 
 
 def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
-          tag: str | None = None, way: Any = None, kept: bool = False, *, held: Held) -> dict[str, Any]:
+          tag: str | None = None, way: Any = None, kept: bool = False, *, held: Held,
+          group: pgroup.Group | None = None) -> dict[str, Any]:
     """What the command left running when it ended, for the `usage` row: the
     run's processes still alive (`tree.members` on Linux, `canary` on macOS),
     or why they can't be told. Never raises: the count can't change how the
     run ends. `kept` (--keep-running): this count is all the report says of
     them, so one empty scan isn't believed (HL-89); otherwise `tree.end`'s
     own scans are, and a clean run pays for one look only. `held`: the
-    launcher's own child, not yet reaped (`pgroup.Child`), never reaped here."""
+    launcher's own child, not yet reaped (`pgroup.Child`), never reaped here.
+    `group`: the command's process group, if it leads one (`pgroup.led`)."""
     try:
         return _count(adopting, helpers, marked, grants, tag, jail._port(way) if way is not None else None,
-                      kept, held=held)
+                      kept, held=held, group=group)
     except (Error, OSError, ValueError) as exc:
         return {"off": f"couldn't count them: {exc}"}
 
@@ -1446,7 +1448,8 @@ _LOOKED = 50  # Linux: scans while an orphan is there and none is found (each we
 
 
 def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | None, tag: str | None,
-           port: int | None, kept: bool = False, *, held: Held) -> dict[str, Any]:
+           port: int | None, kept: bool = False, *, held: Held,
+           group: pgroup.Group | None = None) -> dict[str, Any]:
     from . import tree
 
     if marked is not None and grants is not None:
@@ -1462,7 +1465,7 @@ def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | Non
             return {"off": told}
         method = "this user's processes that may read the run's canary and not its twin (sandbox_check)"
         return {"value": len(told), "names": [who.name for _, who in told[:5]],
-                "pids": [pid for pid, _ in told[:5]], "method": method}
+                **_stoppable([pid for pid, _ in told], group), "method": method}
     if adopting is not None:
         return {"off": adopting}
     found = tree.members(os.getpid(), helpers)
@@ -1471,8 +1474,25 @@ def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | Non
         if found or (tree.reap(held), not tree.adopted(helpers, held))[1]:
             break
         found = tree.members(os.getpid(), helpers)
-    return {"value": len(found), "names": tree.names(found), "pids": [pid for pid, _ in found[:5]],
+    return {"value": len(found), "names": tree.names(found), **_stoppable([pid for pid, _ in found], group),
             "method": "hlyn's descendants, its own processes left out, found in /proc (a subreaper)"}
+
+
+def _stoppable(pids: list[int], group: pgroup.Group | None) -> dict[str, Any]:
+    """How the report's kill line reaches what was found: the command's
+    process group while any of it runs (`pgroup.Group.live`), and by pid
+    the first five that still run outside it. A fork-and-exit chain's pids
+    are gone by the time anyone reads them, often before their group can be
+    read from them; its group isn't (HL-113). One look can pass between the
+    chain's links, as a scan can: up to `_LOOKED`. A group number, like a
+    pid, can be another's once all of it has gone: the line is for now."""
+    live = group is not None and any(group.live() for _ in range(_LOOKED))
+    outside = []
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            if not (live and group is not None and os.getpgid(pid) == group.number):
+                outside.append(pid)
+    return {"pids": outside[:5], **({"group": group.number} if live and group is not None else {})}
 
 
 def _settled(way: Any, limit: float = 0.5) -> None:

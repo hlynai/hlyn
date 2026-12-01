@@ -196,10 +196,21 @@ class Group:
         return True
 
     def live(self) -> bool:
-        """macOS: whether a member can still be signalled. A zombie can't
-        there (EPERM), so the held leader alone doesn't count; Linux answers
-        0 for a zombie, and has `tree.adopted` instead."""
-        if sys.platform == "linux" or not self.pinned():
+        """Whether a member still runs, the held leader (a zombie) left out;
+        only while the group is pinned. macOS: one can still be signalled (a
+        zombie can't there: EPERM). Linux, which answers 0 for a zombie: a
+        child of the launcher in the group, not exited. Every process of the
+        run that runs is one of those or below one, and a member below one
+        that isn't in the group is missed: then this says no."""
+        if not self.pinned():
+            return False
+        if sys.platform == "linux":
+            from . import tree
+
+            for kid in tree.children(os.getpid()):
+                got = tree.stat(kid)
+                if got is not None and got[1] != "Z" and _of(kid) == self.number:
+                    return True
             return False
         try:
             os.killpg(self.number, 0)

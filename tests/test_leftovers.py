@@ -138,7 +138,7 @@ def test_keep_running_leaves_the_daemon_and_names_it(tmp_path):
     assert done.returncode == 0 and left
     assert not (tmp_path / "out" / "saved").exists()
     assert "hlyn: kept running, still confined: 1 program (" in done.stderr
-    assert f"      Stop them with: kill {pid}" in done.stderr
+    assert f"      Stop them with: kill {pid}\n      If any remain:  kill -KILL {pid}\n" in done.stderr
 
 
 def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
@@ -347,6 +347,49 @@ def test_the_ending_reaps_what_the_chain_leaves_as_it_goes():
     assert hlyn.returncode == 0
     assert most >= 50, "the chain left no pile to reap: the test proves nothing"
     assert last <= 1
+
+
+def test_the_kill_lines_stop_a_kept_chain():
+    """HL-113: with --keep-running the report says how to stop what it
+    kept. A fork-and-exit chain's pids were gone before anyone read them
+    ('kill 326 327' while 2401 ran, root bed, 2026-12-01); its group, the
+    command's, is there while it runs, and the lines name it. The first
+    asks (SIGTERM): this chain catches it, and Python runs a handler only
+    after the fork it is in, whose child never heard it, so whether it
+    stops is timing, printed, not asserted. The second (SIGKILL) can't be
+    caught: on Linux, sent to the group, it ends the chain at once (a fork
+    under way is undone, `kernel/fork.c`); macOS makes no such promise, and
+    a link mid-fork can leave a child: run again, it ends (20 runs, 2026-12-02:
+    12 took one, 7 two, 1 four; up to 10 here). The
+    twin, a daemon that left the group: `test_keep_running_leaves_the_daemon_and_names_it`."""
+    with tempfile.TemporaryDirectory() as out:
+        told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
+        with open(script, "w") as fh:
+            fh.write(CHAIN)
+        done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", out,
+                               "--keep-running", "--", sys.executable, script, "20", told],
+                              capture_output=True, text=True, timeout=60, check=False, env=env(),
+                              process_group=0)
+        group = int(done.stdout.split()[0])
+        rows = {row.strip()[:16]: row.strip()[16:] for row in done.stderr.splitlines()}
+        ask, kill = rows.get("Stop them with: ", ""), rows.get("If any remain:  ", "")
+        subprocess.run(["sh", "-c", ask], timeout=10, check=False)
+        asked = time.time()
+        time.sleep(2)  # the grace hlyn's own ending gives
+        after_ask = [beat for beat in chain_beats(told) if beat > asked + 0.05]
+        tries, late = 0, [0.0]
+        while late and tries < 10:
+            tries += 1
+            subprocess.run(["sh", "-c", kill], timeout=10, check=False, capture_output=True)
+            killed = time.time()
+            time.sleep(0.3)
+            late = [beat for beat in chain_beats(told) if beat > killed + 0.05]
+        chain_swept(group, told)
+        words = chain_said(told)
+    print(f"exit {done.returncode}; group {group}; asked {ask!r}: beats after {len(after_ask)}; "
+          f"{kill!r} run {tries} times, beats after the last {len(late)}; the chain said {words!r}")
+    assert done.returncode == 0 and ask == f"kill -TERM -{group}" and kill == f"kill -KILL -{group}"
+    assert late == [] and (tries == 1 or sys.platform != "linux")
 
 
 # The same chain with hlyn's scans blinded: `tree.end` and `tree.stop` are

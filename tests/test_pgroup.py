@@ -194,6 +194,44 @@ def test_led_is_a_group_its_number_leads_and_none_other():
     assert pgroup.led(leader, child.held) == []
 
 
+def test_live_is_a_member_that_runs_never_the_held_leader():
+    """HL-113: the report names the command's group only while any of it
+    runs. The held leader, a zombie, doesn't count (Linux answers 0 for a
+    zombie, macOS EPERM); a member does: on Linux a child of this process
+    (as an orphan of the run is the launcher's), on macOS any it can signal.
+    The twins: that member gone, it is no longer live; the group no longer
+    pinned, it is never live."""
+    leader = os.fork()
+    if leader == 0:
+        os.setpgid(0, 0)
+        os._exit(0)
+    with contextlib.suppress(OSError):
+        os.setpgid(leader, leader)
+    member = os.fork()
+    if member == 0:
+        time.sleep(30)
+        os._exit(0)
+    os.setpgid(member, leader)
+    time.sleep(0.2)  # the leader has exited: a zombie, held
+    held = [True]
+    group = pgroup.Group(leader, lambda: held[0])
+    try:
+        running = group.live()
+        os.kill(member, signal.SIGKILL)
+        os.waitpid(member, 0)
+        zombie_only = group.live()
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(member, signal.SIGKILL)
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(member, 0)
+    os.waitpid(leader, 0)
+    held[0] = False
+    reaped = group.live()
+    print(f"a member runs: {running}; only the held leader: {zombie_only}; reaped, no member: {reaped}")
+    assert (running, zombie_only, reaped) == (True, False, False)
+
+
 def test_the_keep_running_count_never_reaps_the_held_child(monkeypatch):
     """hlyn's --keep-running count reaps exited orphans while it looks again
     (HL-89); the launcher's own child, held unreaped, is left to it: reaped

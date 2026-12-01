@@ -1349,3 +1349,22 @@ def test_the_ended_row_says_what_the_ending_ended(leftovers, want):
     rows = report._left()
     print(rows)
     assert rows == [want, "      Keep them with --keep-running"]
+
+
+@pytest.mark.parametrize(("leftovers", "want"), [
+    ({"value": 1, "names": ["daemon"], "pids": [4242], "kept": True}, ("kill 4242", "kill -KILL 4242")),
+    ({"value": 3, "names": ["python3"] * 3, "pids": [], "group": 77, "kept": True},
+     ("kill -TERM -77", "kill -KILL -77")),
+    ({"value": 3, "names": ["python3", "daemon", "sh"], "pids": [88, 99], "group": 77, "kept": True},
+     ("kill -TERM -77 88 99", "kill -KILL -77 88 99")),
+], ids=["outside-the-group", "all-in-the-group", "both"])
+def test_the_kept_row_stops_them_by_their_group_and_by_pid(leftovers, want):
+    """HL-113: a fork-and-exit chain's pids are gone before anyone reads
+    them; the command's process group, while any of it runs, isn't. The
+    lines name the group for what is in it, and pids for the rest: asked
+    first, then killed, if any remain."""
+    report = Report(Policy())
+    report.leftovers = leftovers
+    rows = report._left()
+    print(rows)
+    assert rows[1:] == [f"      Stop them with: {want[0]}", f"      If any remain:  {want[1]}"]

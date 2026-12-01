@@ -1118,11 +1118,22 @@ class Report:
             rows += [f"hlyn: {refused} new process{plural} couldn't start: the run reached "
                      f"--processes {limit}.", f"      Allow more with --processes {limit * 2}"]
         if got.get("kept") and count:
-            shown = got.get("pids") or []
-            pids = " ".join(str(pid) for pid in shown)
-            more = f" and {count - len(shown)} more" if count > len(shown) else ""
+            # The command's process group where any is in it: a chain's pids
+            # are gone before they are read, its group isn't. SIGTERM first,
+            # as hlyn's own ending does (T36), then SIGKILL: a program that
+            # catches SIGTERM (an interpreter runs its handler later, after
+            # a fork already under way) can go on in a child that never
+            # heard it; SIGKILL can't be caught (HL-113). A group is named
+            # as `-TERM -N` and `-KILL -N`: the forms every shell measured
+            # takes (dash refuses `kill -9 -- -N`, bash `kill -s KILL -N`).
+            group = got.get("group")
+            pids = [str(pid) for pid in got.get("pids") or []]
+            targets = " ".join([f"-{group}", *pids] if group else pids)
+            listed = len(got.get("names") or [])
+            more = f" and {count - listed} more" if count > listed else ""
             rows += [f"hlyn: kept running, still confined: {programs} ({names}{more}).",
-                     f"      Stop them with: kill {pids}"]
+                     f"      Stop them with: kill {'-TERM ' if group else ''}{targets}",
+                     f"      If any remain:  kill -KILL {targets}"]
         elif got.get("ended"):
             # What the ending ended, not the count before it: one scan there
             # can miss a fork-and-exit chain the ending then finds (HL-89).
