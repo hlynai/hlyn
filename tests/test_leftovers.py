@@ -184,38 +184,71 @@ CHAIN = textwrap.dedent("""
 RUNS = 10
 
 
-def chain_left(group: int, looks: int = 10) -> list[str]:
-    """The live processes in `group`, each as "pid state", seen in any of
-    `looks` snapshots over about 0.3 s: one `ps` can pass between a chain's
-    links as hlyn's own scan could (it saw none in 1 of 4 runs on the
-    systemd bed while the chain ran), and a test reading "none left" from
-    one look would pass on a miss."""
-    seen: dict[str, str] = {}
+def chain_pids(mark: str, group: int) -> dict[int, tuple[str, int]]:
+    """The chain's live processes, each with its state and process group as
+    `ps` here sees them. On Linux, those whose command line holds `mark` (the
+    run's own file: no other process has it), not the group the command
+    printed: in a pid namespace of its own that number is not this one's. On
+    macOS, which has no pid namespaces and won't show a confined process's
+    command line to `ps`, the group it printed."""
+    rows = subprocess.run(["ps", "-axwwo", "pid=,pgid=,stat=,args="], capture_output=True, text=True,
+                          check=True).stdout.split("\n")
+    found = {}
+    for row in rows:
+        cells = row.split(None, 3)
+        if len(cells) < 4 or cells[2].startswith("Z"):
+            continue
+        # Not hlyn's own helpers: forks of `hlyn.cli run ... -- <the chain>`, their command line holds it too.
+        ours = int(cells[1]) == group if sys.platform == "darwin" else (mark in cells[3]
+                                                                        and "hlyn.cli" not in cells[3])
+        if ours:
+            found[int(cells[0])] = (cells[2], int(cells[1]))
+    return found
+
+
+def chain_left(mark: str, group: int, looks: int = 10) -> list[str]:
+    """The chain's processes, each as "pid state", seen in any of `looks`
+    snapshots over about 0.3 s: one `ps` can pass between a chain's links as
+    hlyn's own scan could (it saw none in 1 of 4 runs on the systemd bed
+    while the chain ran), and a test reading "none left" from one look
+    would pass on a miss."""
+    seen: dict[int, str] = {}
     for _ in range(looks):
-        rows = subprocess.run(["ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True,
-                              check=True).stdout.split("\n")
-        for row in rows:
-            cells = row.split()
-            if len(cells) == 3 and cells[1] == str(group) and not cells[2].startswith("Z"):
-                seen.setdefault(cells[0], cells[2])
+        for pid, (state, _) in chain_pids(mark, group).items():
+            seen.setdefault(pid, state)
         time.sleep(0.03)
     return [f"{pid} {state}" for pid, state in seen.items()]
 
 
-def chain_swept(group: int) -> None:
-    """Freeze, then kill, the chain's group (its links only: the command and
-    hlyn have exited). Never this test's own group: hlyn runs in a group of
-    its own (`process_group=0`), or the sweep would stop pytest itself."""
+def chain_swept(mark: str, group: int) -> None:
+    """Freeze, then kill, the chain's process group: the one `ps` shows its
+    links in (never this test's own: hlyn runs in a group of its own,
+    `process_group=0`). Looked for up to ten times: a look can miss it."""
     import signal
 
-    assert group != os.getpgrp(), "the chain is in the test's own group"
+    groups: set[int] = set()
     for _ in range(10):
-        try:
-            os.killpg(group, signal.SIGSTOP)
-        except ProcessLookupError:
-            return
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(group, signal.SIGKILL)
+        groups = {seen for _, seen in chain_pids(mark, group).values()}
+        if groups:
+            break
+        time.sleep(0.03)
+    assert os.getpgrp() not in groups, "the chain is in the test's own group"
+    for seen in groups:
+        # A link mid-fork can miss one signal to the group (macOS): stop the
+        # group until ps shows every process in it stopped, then kill it
+        # until none is left.
+        for _ in range(200):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(seen, signal.SIGSTOP)
+            states = [state for state, at in chain_pids(mark, group).values() if at == seen]
+            if all(state.startswith("T") for state in states):
+                break
+        for _ in range(200):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(seen, signal.SIGKILL)
+            if not [at for _, at in chain_pids(mark, group).values() if at == seen]:
+                break
+            time.sleep(0.01)
 
 
 def chain_run(*flags: str) -> tuple[int, list[str], float, str, str]:
@@ -223,16 +256,25 @@ def chain_run(*flags: str) -> tuple[int, list[str], float, str, str]:
     seen 0.3 s after, how long hlyn took, what it said, and why any link
     ended early (the chain's own words, empty if none)."""
     with tempfile.TemporaryDirectory() as out:
-        why = os.path.join(out, "why")
+        why, script = os.path.join(out, "why"), os.path.join(out, "chain.py")
+        with open(script, "w") as fh:  # a file, not -c: its newlines would split ps's rows
+            fh.write(CHAIN)
         began = time.monotonic()
         done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", out, *flags,
-                               "--", sys.executable, "-c", CHAIN, "20", why], capture_output=True, text=True,
+                               "--", sys.executable, script, "20", why], capture_output=True, text=True,
                               timeout=60, check=False, env=env(), process_group=0)
         took = time.monotonic() - began
-        group = int(done.stdout.split()[0])
+        group = int(done.stdout.split()[0])  # as the command saw it
         time.sleep(0.3)
-        left = chain_left(group)
-        chain_swept(group)
+        left = chain_left(why, group)
+        chain_swept(why, group)
+        swept = chain_left(why, group, looks=3)
+        for _ in range(10):  # killed, a link may still show while it exits
+            if not swept:
+                break
+            time.sleep(0.1)
+            swept = chain_left(why, group, looks=3)
+        assert swept == [], f"the test's own sweep left part of the chain: {swept}"
         told = ""
         if os.path.exists(why):
             with open(why) as fh:
