@@ -233,6 +233,31 @@ def test_stop_freezes_the_group_before_every_scan_then_kills_it(monkeypatch, gro
         assert out.ended == 0 and run.alive == [21] and run.signals == []
 
 
+@pytest.mark.parametrize("cgroup", [True, False], ids=["its-cgroup", "no-cgroup"])
+def test_the_runs_cgroup_ends_what_left_the_group_after_the_kill(monkeypatch, cgroup):
+    """HL-116: a chain that left the process group (no `whole` reaches it)
+    and outruns every scan is ended by the run's cgroup, asked right after
+    the stop's kill (`exact`), and the stop then scans to check, as always.
+    The twin: with no cgroup, nothing ends it."""
+    clock = Clock(monkeypatch, 0.01)
+    run = Grouped(clock, [21])
+    asked: list[int] = []
+
+    def exact() -> list[str]:
+        asked.append(run.scans)
+        run.alive.clear()
+        return []
+
+    run.whole(signal.SIGCONT)  # never frozen: it left the group
+    out = tree.end(run.scan, run.signal, run.named, grace=0.1, exact=exact if cgroup else None,
+                   unsure=lambda: bool(run.alive))
+    print(cgroup, out, asked, run.alive)
+    if cgroup:
+        assert len(asked) == 1 and out.exact == [] and run.alive == [] and out.left == []
+    else:
+        assert asked == [] and out.exact is None and run.alive == [21]
+
+
 def test_end_freezes_the_group_then_finds_names_and_asks_what_is_in_it(monkeypatch):
     """HL-89: the group frozen first, the chain holds still and the first
     scan finds it: asked (SIGTERM) while frozen, by pid and by group, then

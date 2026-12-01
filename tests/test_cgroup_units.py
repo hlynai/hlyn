@@ -489,3 +489,54 @@ def test_a_run_group_already_gone_ends_the_wait_at_once(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cgroup.os, "rmdir", gone)
     assert cgroup.sweep(str(tmp_path)) == ONE and len(tries) == 1
+
+
+# --- end: every process in run/ at once (DESIGN §5 step 3, HL-116) -----------
+
+@pytest.mark.parametrize(("case", "want", "killed", "waited"), [
+    ("emptied", [], [], 0.0),
+    ("a-thread-left", [], [41, 42], 1.0),
+    ("still-there", ["40"], [41, 42], 2.0),
+    ("kill-refused", ["cgroup.kill: Is a directory"], [], 0.0),
+], ids=["emptied", "a-thread-left", "still-there", "kill-refused"])
+def test_end_kills_run_at_once_waits_for_it_to_empty_then_each_thread(monkeypatch, tmp_path, case, want,
+                                                                       killed, waited):
+    """No new process (pids.max 0), cgroup.kill, then up to 1 s for
+    `populated 0`. Still populated: each thread in cgroup.threads is killed
+    (a process whose main thread exited survived cgroup.kill, measured) and
+    it waits again; what is left is said, never assumed gone. Only run/."""
+    clock = Clock(monkeypatch)
+    group = cgroup.Group(str(tmp_path))
+    os.mkdir(group.run)
+    (tmp_path / "run" / "pids.max").write_text("max")
+    (tmp_path / "run" / "cgroup.procs").write_text("40\n")
+    (tmp_path / "run" / "cgroup.threads").write_text("41\n42\n")
+    events = tmp_path / "run" / "cgroup.events"
+    events.write_text("populated 1\nfrozen 0\n")
+    if case == "kill-refused":
+        os.mkdir(tmp_path / "run" / "cgroup.kill")
+    sent: list[int] = []
+
+    def kill(pid, number):
+        sent.append(pid)
+        if case == "a-thread-left" and pid == 42:
+            events.write_text("populated 0\nfrozen 0\n")
+
+    monkeypatch.setattr(cgroup.os, "kill", kill)
+    began = clock.now
+    if case == "emptied":
+        real = cgroup.Group.read
+
+        def read(self, name):
+            if name == "cgroup.events" and (tmp_path / "run" / "cgroup.kill").read_text() == "1":
+                return "populated 0\n"
+            return real(self, name)
+
+        monkeypatch.setattr(cgroup.Group, "read", read)
+    got = group.end()
+    asked = (tmp_path / "run" / "cgroup.kill").read_text() if case != "kill-refused" else None
+    print(case, got, f"kill file {asked!r}, pids.max {(tmp_path / 'run' / 'pids.max').read_text()!r}, "
+          f"threads killed {sent}, waited {clock.now - began:.2f} s")
+    assert got == want and sent == killed and round(clock.now - began, 2) == waited
+    assert (tmp_path / "run" / "pids.max").read_text() == "0"
+    assert asked in ("1", None)

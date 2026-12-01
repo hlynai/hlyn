@@ -38,6 +38,13 @@ def plant(name, file, old, new, *expect, on=None):
 
 
 PLANTS = [
+    plant("the run's cgroup has no pass over each thread (HL-116)", "src/hlyn/cgroup.py",
+          "                os.kill(int(tid), 9)  # SIGKILL to one thread ends its whole process\n",
+          "                pass\n",
+          "test_a_process_whose_main_thread_exited_is_ended_by_the_runs_cgroup[its-cgroup]", on="linux"),
+    # Runs only where the run has a cgroup (tools/sdtest.sh, CI): elsewhere skipped.
+    plant("the run's cgroup isn't asked to end it (HL-116)", TREE, "            out.exact = exact()\n",
+          "            pass\n", "test_a_chain_that_leaves_the_group_is_ended_by_the_runs_cgroup", on="linux"),
     plant("the ending doesn't reap as it goes (HL-115)", CLI, REAP, SCANS, REAPS, on="linux"),
     plant("never end leftovers", CLI, ENDS, "        if False:\n",
           SAVES + "[launcher]", DEAF + "[launcher]", CLI_DEFAULT, MAC_DEFAULT, BACKGROUND, KEPT, MAC_KEPT,

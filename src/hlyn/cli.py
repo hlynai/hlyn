@@ -1183,10 +1183,13 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 tree.reap(held)
                 return tree.members(os.getpid(), helpers, found_one)
 
-            return how(scan, tree.send, tree.named, whole=whole)
+            # The run's cgroup, where it has one, ends all of it at once after
+            # each kill: a chain that left the process group too (HL-116).
+            exact = group.end if group is not None else None
+            return how(scan, tree.send, tree.named, whole=whole, exact=exact)
 
         def leftovers(scan: Any, send: Any, named: Any, grace: float = tree.GRACE,
-                      whole: tree.Whole | None = None) -> tree.Ended:
+                      whole: tree.Whole | None = None, exact: tree.Exact | None = None) -> tree.Ended:
             """`tree.end`, not trusting one empty scan (HL-89): on Linux the
             launcher's own children say whether an orphan is left (exact);
             on macOS, which has no such list, more scans are made, and a
@@ -1195,7 +1198,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if marked is not None:
                 return tree.end(scan, send, named, grace=grace, looks=tree.LOOKS, whole=whole,
                                 unsure=lambda: bool(grouped) and grouped[0].live())
-            return tree.end(scan, send, named, grace=grace, whole=whole,
+            return tree.end(scan, send, named, grace=grace, whole=whole, exact=exact,
                             unsure=lambda: (tree.reap(held), tree.adopted(helpers, held))[1])
 
         profiled: list[str] = []
@@ -1364,11 +1367,14 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if full is not None:
             # hlyn stopped the run: what the command left goes too, after the
             # rest of the grace they were all given (a child may be saving).
-            def rest(scan: Any, send: Any, named: Any, whole: tree.Whole | None = None) -> tree.Ended:
-                done = leftovers(scan, send, named, grace=full.left(), whole=whole)
+            def rest(scan: Any, send: Any, named: Any, whole: tree.Whole | None = None,
+                     exact: tree.Exact | None = None) -> tree.Ended:
+                done = leftovers(scan, send, named, grace=full.left(), whole=whole, exact=exact)
                 # One scan can miss a fork-and-exit chain between its links:
                 # finding none is not enough after a stop, the procedure is.
-                return done if done.ended or done.why else tree.stop(scan, send, named, whole=whole)
+                if done.ended or done.why:
+                    return done
+                return tree.stop(scan, send, named, whole=whole, exact=exact)
 
             full.finish(lambda: ending(rest))
         if adopting is None:

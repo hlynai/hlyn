@@ -267,6 +267,42 @@ class Group:
         except OSError:
             return ""
 
+    def end(self, wait: float = 1.0) -> list[str]:
+        """End every process in `run/` at once, as DESIGN §5 step 3 has it:
+        no new one may start (`pids.max` 0, as systemd does), `cgroup.kill`
+        (the kernel kills each, and a child forked meanwhile as it lands:
+        `cgroup_post_fork`; leaving the process group or the session doesn't
+        leave the cgroup), then up to `wait` seconds for `cgroup.events` to
+        say `populated 0`. If not, each thread in `cgroup.threads` is killed
+        (a process whose main thread had exited survived `cgroup.kill` 3 of 3,
+        Linux 7.0) and it waits again. Only `run/`: hlyn's own processes are
+        in `hlyn/` (T37). The pids still there, as text; none when all went
+        (survivors are said, never assumed gone)."""
+        with contextlib.suppress(OSError):
+            self.limit("pids.max", "0")
+        try:
+            with open(os.path.join(self.run, "cgroup.kill"), "w", encoding="ascii") as fh:
+                fh.write("1")
+        except OSError as exc:
+            return [f"cgroup.kill: {exc.strerror or exc}"]
+        if self._emptied(wait):
+            return []
+        for tid in self.read("cgroup.threads").split():
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(tid), 9)  # SIGKILL to one thread ends its whole process
+        if self._emptied(wait):
+            return []
+        return self.read("cgroup.procs").split() or ["populated, with no process listed"]
+
+    def _emptied(self, wait: float) -> bool:
+        """Whether `run/` says `populated 0` within `wait` seconds (a look
+        every 10 ms)."""
+        for _ in range(round(wait / 0.01)):
+            if "populated 0" in self.read("cgroup.events"):
+                return True
+            time.sleep(0.01)
+        return "populated 0" in self.read("cgroup.events")
+
     def close(self, kept: bool = False) -> str | None:
         """Remove `run/` once the run is over; with programs kept running
         (--keep-running) it stays, theirs, and the scope is marked `kept/`

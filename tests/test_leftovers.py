@@ -19,7 +19,7 @@ import textwrap
 import time
 
 import pytest
-from conftest import SRC, enforces, namespaces_ok
+from conftest import SRC, cgroup_ok, enforces, namespaces_ok
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 
@@ -467,6 +467,68 @@ def test_a_chain_no_scan_finds_is_ended_by_its_process_group():
               f"the chain said {why!r}")
         assert status == 0 and apart and survived
         assert bool(beats) is bool(flags)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not cgroup_ok(), reason="no cgroup of the run's own here")
+def test_a_chain_that_leaves_the_group_is_ended_by_the_runs_cgroup():
+    """HL-116: the same chain, each link leaving the group, the scans blind,
+    in a run that has a cgroup of its own (--memory asks for one): the
+    stop's cgroup.kill ends it, setsid or not, and nothing of it beats once
+    hlyn returns. The twin, with no cgroup: the test below."""
+    status, beats, said, why, survived, _ = blind_run("--memory", "4GB", leave=True)
+    print(f"exit {status}; the chain beat {beats} times after hlyn returned; said {said!r}; "
+          f"the chain said {why!r}; hlyn's group's program survived {survived}")
+    assert status == 0 and beats == 0 and survived
+
+
+# A process whose main thread has exited while another runs: it reads as a
+# zombie, and `cgroup.kill` alone misses it (3 of 3, Linux 7.0, FINDINGS).
+LEADERLESS = ("import ctypes, os, sys, threading, time\n"
+              "if os.fork() == 0:\n"
+              "    os.setsid()\n"
+              "    print(os.getpid(), flush=True)\n"
+              "    null = os.open(os.devnull, os.O_RDWR)\n"
+              "    for fd in (0, 1, 2):\n"
+              "        os.dup2(null, fd)\n"
+              "    def keep():\n"
+              "        ctypes.CDLL(None).prctl(15, sys.argv[1].encode())\n"  # PR_SET_NAME: found by it
+              "        time.sleep(30)\n"
+              "    threading.Thread(target=keep, daemon=True).start()\n"
+              "    ctypes.CDLL(None).pthread_exit(None)\n"
+              "time.sleep(0.3)\n")
+
+
+def threads_named(name: str) -> list[str]:
+    """Every live thread here called `name`, as pid/tid."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        with contextlib.suppress(OSError):
+            for tid in os.listdir(f"/proc/{pid}/task"):
+                with contextlib.suppress(OSError), open(f"/proc/{pid}/task/{tid}/comm") as fh:
+                    if fh.read().strip() == name:
+                        found.append(f"{pid}/{tid}")
+    return found
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not cgroup_ok(), reason="no cgroup of the run's own here")
+@pytest.mark.parametrize("cgroup", [True, False], ids=["its-cgroup", "no-cgroup"])
+def test_a_process_whose_main_thread_exited_is_ended_by_the_runs_cgroup(cgroup):
+    """HL-116: left by the command, the scans blind: `cgroup.kill` misses
+    it, and the cgroup's pass over each thread ends it. The twin: with no
+    cgroup nothing reaches it, and it runs on."""
+    name = f"hl-lead-{os.getpid() % 100000}"
+    flags = ["--memory", "4GB"] if cgroup else []
+    with tempfile.TemporaryDirectory() as out:
+        done = subprocess.run([sys.executable, "-c", BLIND, "run", "--no-log", "--write", out, *flags, "--",
+                               sys.executable, "-c", LEADERLESS, name], capture_output=True, text=True,
+                              timeout=60, check=False, env=env(), process_group=0)
+    time.sleep(0.3)
+    found = threads_named(name)
+    for each in found:
+        with contextlib.suppress(OSError):
+            os.kill(int(each.split("/")[0]), 9)
+    print(f"exit {done.returncode}; its threads after hlyn returned: {found}; said {done.stderr!r}")
+    assert done.returncode == 0 and bool(found) is not cgroup
 
 
 def test_a_chain_that_leaves_the_group_is_not_reached_by_it():

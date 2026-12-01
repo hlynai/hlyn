@@ -217,6 +217,7 @@ class Ended:
     left: list[str] = field(default_factory=list)  # survivors, by name (and why, where known)
     why: str = ""  # why the run's processes couldn't be told: nothing was ended by the scan
     names: list[str] = field(default_factory=list)  # the first few ended, by name (`end`)
+    exact: list[str] | None = None  # what the run's cgroup held after its kill (`stop`); None: not asked
 
     @property
     def done(self) -> bool:
@@ -234,11 +235,15 @@ Send = Callable[[int, Any, int], bool]
 # The command's whole process group, signalled at once while it is surely the
 # run's (`pgroup.Group.send`): whether it was sent.
 Whole = Callable[[int], bool]
+# Every process of the run ended at once, where the kernel can (the run's
+# cgroup): what is left, as text; none when all went.
+Exact = Callable[[], list[str]]
 
 
 def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 20,
          settle: float = 1.0, budget: float = 30.0, quiet_for: float = 0.3,
-         killed: set[tuple[int, Hashable]] | None = None, whole: Whole | None = None) -> Ended:
+         killed: set[tuple[int, Hashable]] | None = None, whole: Whole | None = None,
+         exact: Exact | None = None) -> Ended:
     """End every process the run has (DESIGN-resource-limits.md §5): freeze
     each one `scan` finds, the moment it finds it, again and again until no
     scan finds a new one for `quiet_for` seconds and ten scans (a process can
@@ -253,7 +258,10 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
     `killed`, if given, collects each process sent SIGKILL. `whole`, if
     given, freezes the command's process group before every scan, so a
     fork-and-exit chain in it, which a scan can't catch, is frozen where it
-    is and found, and kills the group with the rest (HL-89)."""
+    is and found, and kills the group with the rest (HL-89). `exact`, where
+    the run has a cgroup of its own, ends everything in it at once after
+    each kill (`cgroup.Group.end`): what left the process group, faster than
+    any scan, too (HL-116); the scans then check, as everywhere."""
     out = Ended()
     left: Sequence[tuple[int, Hashable]] = ()
     deadline = time.monotonic() + budget
@@ -289,6 +297,8 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
                     killed.add((pid, who))
         if whole is not None:
             whole(signal.SIGKILL)  # what is in the group and no scan found: frozen, so still there
+        if exact is not None:
+            out.exact = exact()
         end = time.monotonic() + settle
         left = []
         while time.monotonic() < end:  # the whole time: one empty scan can miss a chain
@@ -312,11 +322,13 @@ GRACE = 2.0  # seconds a leftover has to save its work after SIGTERM (T40)
 LOOKS = 2
 
 
-def ask(scan: Scan, signal_: Send, named: Callable[[int], str], whole: Whole | None = None) -> Ended:
+def ask(scan: Scan, signal_: Send, named: Callable[[int], str], whole: Whole | None = None,
+        exact: Exact | None = None) -> Ended:
     """Ask every process of the run to go (SIGTERM), each once, as a stop
     begins (T8): the command's children too, which may not hear it from
     the command, and (`whole`) its process group at once. `Ended.ended`
-    counts those sent it by pid."""
+    counts those sent it by pid. `exact` is taken as `stop` takes it, and
+    not used: asking ends nothing."""
     if whole is not None:
         whole(signal.SIGTERM)
     found = scan(lambda pid, who: None)
@@ -326,7 +338,8 @@ def ask(scan: Scan, signal_: Send, named: Callable[[int], str], whole: Whole | N
 
 
 def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = GRACE,
-        looks: int = 0, unsure: Callable[[], bool] | None = None, whole: Whole | None = None) -> Ended:
+        looks: int = 0, unsure: Callable[[], bool] | None = None, whole: Whole | None = None,
+        exact: Exact | None = None) -> Ended:
     """End what the command left running when it ended (T36): SIGTERM to
     each, `grace` seconds to exit by itself (a daemon saving its work), then
     the stop procedure for whatever is left, forks made meanwhile included.
@@ -358,7 +371,7 @@ def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = G
             if unsure is None or not unsure():
                 return Ended()
             caught: set[tuple[int, Hashable]] = set()
-            out = stop(scan, signal_, named, killed=caught, whole=whole)
+            out = stop(scan, signal_, named, killed=caught, whole=whole, exact=exact)
             out.ended = len(caught)
             return out
         asked: set[tuple[int, Hashable]] = {(pid, who) for pid, who in found
@@ -376,7 +389,7 @@ def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = G
             break
         time.sleep(0.05)
     killed: set[tuple[int, Hashable]] = set()
-    out = stop(scan, signal_, named, killed=killed, whole=whole)
+    out = stop(scan, signal_, named, killed=killed, whole=whole, exact=exact)
     out.ended = len(asked | killed)
     out.names = names
     return out
