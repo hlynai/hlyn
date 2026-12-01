@@ -161,10 +161,10 @@ def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
 # chain gone too soon is told, not guessed at.
 CHAIN = textwrap.dedent("""
     import os, signal, sys, time
-    END, why = time.time() + float(sys.argv[1]), sys.argv[2]
+    END = time.time() + float(sys.argv[1])
+    told = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)  # now: later it may not open
     def said(text):
-        with open(why, "a") as fh:
-            fh.write(f"{os.getpid()} {text}\\n")
+        os.write(told, f"{os.getpid()} {text}\\n".encode())
     print(os.getpgrp(), flush=True)
     if os.fork() == 0:
         null = os.open(os.devnull, os.O_RDWR)
