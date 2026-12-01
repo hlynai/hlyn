@@ -162,15 +162,17 @@ def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
 # saw one). So the chain says so itself: a beat, the time, every 10 ms (the
 # last beat's time passes from link to link), and why a link ended early (an
 # exception, a signal it can catch), to a file opened before its loop. With
-# "leave", every link leaves the group (`setsid`). With "slow", links come
-# 5 ms apart: at full speed, while hlyn's ending runs, its zombies (which the
-# launcher reaps only between scans) fill a bed's process limit (4096) and
-# its forks fail (EAGAIN, HL-115), which would end it for a reason no real
-# machine promises.
+# "leave", every link leaves the group (`setsid`). With "deaf", links ignore
+# SIGTERM, so the ending's grace runs with the chain going. With "slow", links
+# come 5 ms apart: where the ending's scans are blinded (below), nothing
+# reaps the zombies its links leave under the launcher (the scan does,
+# HL-115), and at full speed they fill a bed's process limit (4096): its
+# forks fail (EAGAIN), which would end it for a reason no real machine
+# promises.
 CHAIN = textwrap.dedent("""
     import os, signal, sys, time
     END = time.time() + float(sys.argv[1])
-    leave, slow = "leave" in sys.argv[3:], "slow" in sys.argv[3:]
+    leave, slow, deaf = "leave" in sys.argv[3:], "slow" in sys.argv[3:], "deaf" in sys.argv[3:]
     told = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)  # now: later it may not open
     def said(text):
         os.write(told, f"{os.getpid()} {text}\\n".encode())
@@ -181,6 +183,8 @@ CHAIN = textwrap.dedent("""
             os.dup2(null, fd)
         for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
             signal.signal(number, lambda n, _: (said(f"signal {n}"), os._exit(0)))
+        if deaf:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         beat = 0.0
         try:
             while (now := time.time()) < END:
@@ -291,6 +295,58 @@ def test_keep_running_leaves_the_chain_running_and_says_so_every_time():
             silent.append(n + 1)
     print(f"said nothing in runs {silent} of {RUNS}")
     assert silent == []
+
+
+def zombies(pid: int) -> int:
+    """How many of `pid`'s children have exited and wait to be reaped."""
+    count = 0
+    for task in os.listdir(f"/proc/{pid}/task"):
+        with open(f"/proc/{pid}/task/{task}/children") as fh:
+            kids = fh.read().split()
+        for kid in kids:
+            with contextlib.suppress(OSError), open(f"/proc/{kid}/stat") as fh:
+                count += fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+    return count
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux: the launcher is a subreaper")
+def test_the_ending_reaps_what_the_chain_leaves_as_it_goes():
+    """A chain's links exit under the launcher (a subreaper) while hlyn ends
+    them: each a zombie, counted against the user's processes until reaped.
+    Reaped only when hlyn returned, ~360 stayed through the ending on the
+    root bed (2026-12-02); a long ending's grew until forks failed (EAGAIN,
+    HL-115). The chain ignores SIGTERM: where the ending asks it, it runs
+    on through the 2 s grace, its zombies coming all along. The stop kills
+    it, then scans for a second: in hlyn's last 0.5 s nothing of it waits,
+    but the launcher's own child, held unreaped to the last (`pgroup`)."""
+    with tempfile.TemporaryDirectory() as out:
+        told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
+        with open(script, "w") as fh:
+            fh.write(CHAIN)
+        hlyn = subprocess.Popen([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", out, "--",
+                                 sys.executable, script, "20", told, "deaf"], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env(), process_group=0)
+        seen: list[tuple[float, int]] = []
+        while hlyn.poll() is None:
+            with contextlib.suppress(OSError):
+                seen.append((time.monotonic(), zombies(hlyn.pid)))
+            time.sleep(0.002)
+        returned = time.monotonic()  # within 2 ms of hlyn's exit
+        said = hlyn.stderr.read()
+        group = int(hlyn.stdout.read().split()[0])
+        chain_swept(group, told)
+        words = chain_said(told)
+    most = max(count for _, count in seen)
+    last = max(count for at, count in seen if at > returned - 0.5)
+    each: dict[float, int] = {}
+    for at, count in seen:
+        tenth = round(at - seen[0][0], 1)
+        each[tenth] = max(each.get(tenth, 0), count)
+    print(f"exit {hlyn.returncode}; zombies under hlyn, most each 0.1 s: {each}")
+    print(f"most {most}, in its last 0.5 s {last}; said {said!r}; the chain said {words!r}")
+    assert hlyn.returncode == 0
+    assert most >= 50, "the chain left no pile to reap: the test proves nothing"
+    assert last <= 1
 
 
 # The same chain with hlyn's scans blinded: `tree.end` and `tree.stop` are

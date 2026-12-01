@@ -1173,8 +1173,17 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                            marked.named, whole=whole)
             if adopting is not None:
                 return tree.Ended(why=adopting)
-            return how(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send, tree.named,
-                       whole=whole)
+
+            def scan(found_one: Any) -> Any:
+                # The run's orphans exit under the launcher while it ends
+                # them, and nothing else reaps them until it returns: a
+                # fork-and-exit chain's links piled up there (455 at once on
+                # the root bed), each counting against the user's processes
+                # (HL-115). Reaped before every scan, the held child never.
+                tree.reap(held)
+                return tree.members(os.getpid(), helpers, found_one)
+
+            return how(scan, tree.send, tree.named, whole=whole)
 
         def leftovers(scan: Any, send: Any, named: Any, grace: float = tree.GRACE,
                       whole: tree.Whole | None = None) -> tree.Ended:

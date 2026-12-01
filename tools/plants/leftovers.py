@@ -3,7 +3,7 @@
 python3 tools/plant.py tools/plants/leftovers.py"""
 
 ARGS = ["tests/test_leftovers.py", "tests/test_cli.py", "tests/test_canary.py", "tests/test_report_run.py",
-        "-k", "daemon or keep_running or detached or background_child or cant_be_told or ended"]
+        "-k", "daemon or keep_running or detached or background_child or cant_be_told or ended or reaps"]
 
 CLI, TREE, PROCNS = "src/hlyn/cli.py", "src/hlyn/tree.py", "src/hlyn/procns.py"
 ENDS = "        if not failed and not (full is not None and full.stopped is not None):\n"
@@ -27,6 +27,9 @@ BACKGROUND = "test_a_background_child_does_not_hold_the_run_open"
 CHAIN = "test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time"
 CHAIN_KEPT = "test_keep_running_leaves_the_chain_running_and_says_so_every_time"
 BLIND = "test_a_chain_no_scan_finds_is_ended_by_its_process_group"  # ended, and its --keep-running twin
+REAPS = "test_the_ending_reaps_what_the_chain_leaves_as_it_goes"
+SCANS = "                return tree.members(os.getpid(), helpers, found_one)\n"
+REAP = "                tree.reap(held)\n" + SCANS
 
 
 def plant(name, file, old, new, *expect, on=None):
@@ -35,6 +38,7 @@ def plant(name, file, old, new, *expect, on=None):
 
 
 PLANTS = [
+    plant("the ending doesn't reap as it goes (HL-115)", CLI, REAP, SCANS, REAPS, on="linux"),
     plant("never end leftovers", CLI, ENDS, "        if False:\n",
           SAVES + "[launcher]", DEAF + "[launcher]", CLI_DEFAULT, MAC_DEFAULT, BACKGROUND, KEPT, MAC_KEPT,
           CHAIN, CHAIN_KEPT, BLIND),
