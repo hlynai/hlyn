@@ -583,3 +583,27 @@ def test_a_process_gone_at_the_signal_is_not_counted_sent(monkeypatch):
     monkeypatch.setattr(tree, "_under", lambda pid, root: True)
     monkeypatch.setattr(tree.os, "kill", gone)
     assert tree.send(4242, 7, 9) is False
+
+
+@pytest.mark.parametrize(("held", "want"), [
+    (["4242"], ["pid 4242, still in the run's cgroup after its kill"]),
+    (["cgroup.kill: Permission denied"], ["the run's cgroup: cgroup.kill: Permission denied"]),
+    ([], [])],
+    ids=["a-pid-left", "the-kill-refused", "emptied"])
+def test_what_the_runs_cgroup_still_held_is_a_survivor(monkeypatch, held, want):
+    """HL-116.1: a process the cgroup's kill didn't end, or why the kill
+    couldn't be made, is said with the scan's survivors (the report, the
+    record, the stop's line), even where no scan sees it; the run is not
+    `done`. The twin: an emptied cgroup adds nothing."""
+    clock = Clock(monkeypatch, 0.01)
+    run = Grouped(clock, [21])
+    out = tree.end(run.scan, run.signal, run.named, grace=0.1, exact=lambda: list(held),
+                   unsure=lambda: bool(run.alive))
+    print(out, out.survivors, out.done)
+    assert out.left == [] and out.exact == held
+    assert out.survivors == want and out.done is (not want)
+    from hlyn import cli
+
+    record = cli._ended(out)  # the record's `left_running`, and the report's row from it
+    print(record)
+    assert record.get("survivors", []) == want

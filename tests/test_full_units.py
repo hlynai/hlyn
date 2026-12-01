@@ -86,12 +86,13 @@ def test_the_grace_is_10_seconds_then_the_run_is_ended(world, capsys):
     watch.tick(None, "", PID, None, end=lambda: ends.append(1) or Ended())
     assert ends == [] and not watch.killed
     world.now = began + 10
-    two = Ended(left=["sleep (pid 5)", "cat (pid 6)"])
+    two = Ended(left=["sleep (pid 5)", "cat (pid 6)"], exact=["7"])  # the cgroup held one more
     watch.tick(None, "", PID, None, end=lambda: ends.append(1) or two)
     out = said(capsys)
     print(out, world.signals)
     assert ends == [1] and watch.killed and world.signals == []
-    assert out == "hlyn: these could not be ended: sleep (pid 5), cat (pid 6).\n"
+    assert out == ("hlyn: these could not be ended: sleep (pid 5), cat (pid 6), "
+                   "pid 7, still in the run's cgroup after its kill.\n")
     world.now = began + 12
     assert watch.left() == 0.0
     watch.tick(None, "", PID, None, end=lambda: ends.append(1) or Ended())
@@ -135,11 +136,13 @@ def test_finish_ends_what_the_command_left_once_after_a_stop(world, capsys):
     assert ends == [], "no stop: nothing to finish"
     watch = stopped(world)
     said(capsys)
-    watch.finish(lambda: ends.append(1) or Ended(left=["a (pid 1)", "b (pid 2)"], why="a test"))
+    watch.finish(lambda: ends.append(1) or Ended(left=["a (pid 1)", "b (pid 2)"], why="a test",
+                                                      exact=["cgroup.kill: Permission denied"]))
     out = said(capsys)
     print(out)
     assert ends == [1] and watch.killed
-    assert out == ("hlyn: these could not be ended: a (pid 1), b (pid 2).\n"
+    assert out == ("hlyn: these could not be ended: a (pid 1), b (pid 2), "
+                   "the run's cgroup: cgroup.kill: Permission denied.\n"
                    "hlyn: programs the command left in the background may still run, confined: a test.\n")
     watch.finish(lambda: ends.append(1) or Ended())
     assert ends == [1]
@@ -262,10 +265,12 @@ def test_memory_with_no_stop_procedure_and_no_gate_kills_the_child(world, capsys
 def test_what_an_emergency_stop_could_not_end_is_named(world, capsys):
     watch = full.Full(None, clock=world.clock)
     watch.memory = Over(512 << 20, 600 << 20)
-    watch.tick(None, "", PID, None, end=lambda: Ended(left=["sleep (pid 5)", "cat (pid 6)"]))
+    watch.tick(None, "", PID, None, end=lambda: Ended(left=["sleep (pid 5)", "cat (pid 6)"],
+                                                                exact=["7"]))
     out = said(capsys)
     print(out)
-    assert out.splitlines()[-1] == "hlyn: these could not be ended: sleep (pid 5), cat (pid 6)."
+    assert out.splitlines()[-1] == ("hlyn: these could not be ended: sleep (pid 5), cat (pid 6), "
+                                    "pid 7, still in the run's cgroup after its kill.")
 
 
 class Floor:

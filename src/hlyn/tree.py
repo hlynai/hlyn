@@ -220,8 +220,17 @@ class Ended:
     exact: list[str] | None = None  # what the run's cgroup held after its kill (`stop`); None: not asked
 
     @property
+    def survivors(self) -> list[str]:
+        """What wasn't ended, as said: the scan's, then what the run's
+        cgroup still held after its last kill (a pid each, or why the kill
+        couldn't be made), which no scan may see."""
+        held = [f"pid {item}, still in the run's cgroup after its kill" if item.isdigit()
+                else f"the run's cgroup: {item}" for item in self.exact or []]
+        return [*self.left, *held]
+
+    @property
     def done(self) -> bool:
-        return not self.why and not self.left
+        return not self.why and not self.survivors
 
 
 # A scan: the run's processes, each with who it is (its start time on Linux,

@@ -110,8 +110,8 @@ class Full:
             return
         self.killed = True
         ended = end()
-        if ended.left:
-            print(f"hlyn: these could not be ended: {', '.join(ended.left)}.", file=sys.stderr)
+        if ended.survivors:
+            print(f"hlyn: these could not be ended: {', '.join(ended.survivors)}.", file=sys.stderr)
         if ended.why:
             print(f"hlyn: programs the command left in the background may still run, confined: "
                   f"{ended.why}.", file=sys.stderr)
@@ -143,8 +143,8 @@ class Full:
                     os.killpg(command, signal.SIGKILL)
                 else:
                     os.kill(pid, signal.SIGKILL)
-        if ended is not None and ended.left:
-            print(f"hlyn: these could not be ended: {', '.join(ended.left)}.", file=sys.stderr)
+        if ended is not None and ended.survivors:
+            print(f"hlyn: these could not be ended: {', '.join(ended.survivors)}.", file=sys.stderr)
 
     def hear(self, helper: str, seconds: float) -> None:
         """A helper says its oldest record has waited `seconds` (0: none waits)."""
@@ -250,8 +250,8 @@ class Full:
         elif not self.killed and now - self.stopped >= GRACE:
             self.killed = True
             ended = end() if end is not None else None
-            if ended is not None and ended.left:
-                print(f"hlyn: these could not be ended: {', '.join(ended.left)}.", file=sys.stderr)
+            if ended is not None and ended.survivors:
+                print(f"hlyn: these could not be ended: {', '.join(ended.survivors)}.", file=sys.stderr)
             if ended is None or ended.why:
                 # The command, never its gate: a dead gate can't say how it ended.
                 with contextlib.suppress(OSError):
