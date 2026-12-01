@@ -154,11 +154,14 @@ def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
 
 # One fork-and-exit chain left by a command that then exits by itself: each
 # link forks the next and exits at once, so the chain's one live process is
-# new every moment. It says its process group (the command's: nothing else
-# runs in it) and every link exits by itself past END, so it ends even if
-# hlyn and the test's sweep both miss it (HL-89). A link that ends early (an
-# exception, a signal it can catch) writes why to the file it is given, so a
-# chain gone too soon is told, not guessed at.
+# new every moment (some 16,000 a second on the systemd bed). It says its
+# process group (the command's: nothing else runs in it) and every link exits
+# by itself past END, so it ends even if hlyn and the test's sweep both miss
+# it (HL-89). `ps` can't tell whether it is alive: it lists /proc, then reads
+# each entry, and a link is gone by then (on GitHub's x86_64 runner it never
+# saw one). So the chain says so itself: a beat, the time, every 10 ms (the
+# last beat's time passes from link to link), and why a link ended early (an
+# exception, a signal it can catch), to a file opened before its loop.
 CHAIN = textwrap.dedent("""
     import os, signal, sys, time
     END = time.time() + float(sys.argv[1])
@@ -172,8 +175,12 @@ CHAIN = textwrap.dedent("""
             os.dup2(null, fd)
         for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
             signal.signal(number, lambda n, _: (said(f"signal {n}"), os._exit(0)))
+        beat = 0.0
         try:
-            while time.time() < END:
+            while (now := time.time()) < END:
+                if now - beat >= 0.01:
+                    os.write(told, f"beat {now}\\n".encode())
+                    beat = now
                 if os.fork():
                     os._exit(0)
             said("reached its end")
@@ -184,102 +191,63 @@ CHAIN = textwrap.dedent("""
 RUNS = 10
 
 
-def chain_pids(mark: str, group: int) -> dict[int, tuple[str, int]]:
-    """The chain's live processes, each with its state and process group as
-    `ps` here sees them. On Linux, those whose command line holds `mark` (the
-    run's own file: no other process has it), not the group the command
-    printed: in a pid namespace of its own that number is not this one's. On
-    macOS, which has no pid namespaces and won't show a confined process's
-    command line to `ps`, the group it printed."""
-    rows = subprocess.run(["ps", "-axwwo", "pid=,pgid=,stat=,args="], capture_output=True, text=True,
-                          check=True).stdout.split("\n")
-    found = {}
-    for row in rows:
-        cells = row.split(None, 3)
-        if len(cells) < 4 or cells[2].startswith("Z"):
-            continue
-        # Not hlyn's own helpers: forks of `hlyn.cli run ... -- <the chain>`, their command line holds it too.
-        ours = int(cells[1]) == group if sys.platform == "darwin" else (mark in cells[3]
-                                                                        and "hlyn.cli" not in cells[3])
-        if ours:
-            found[int(cells[0])] = (cells[2], int(cells[1]))
-    return found
+def chain_beats(told: str) -> list[float]:
+    """When the chain beat (each 10 ms while any link runs)."""
+    with open(told) as fh:
+        return [float(line.split()[1]) for line in fh if line.startswith("beat ")]
 
 
-def chain_left(mark: str, group: int, looks: int = 10) -> list[str]:
-    """The chain's processes, each as "pid state", seen in any of `looks`
-    snapshots over about 0.3 s: one `ps` can pass between a chain's links as
-    hlyn's own scan could (it saw none in 1 of 4 runs on the systemd bed
-    while the chain ran), and a test reading "none left" from one look
-    would pass on a miss."""
-    seen: dict[int, str] = {}
-    for _ in range(looks):
-        for pid, (state, _) in chain_pids(mark, group).items():
-            seen.setdefault(pid, state)
-        time.sleep(0.03)
-    return [f"{pid} {state}" for pid, state in seen.items()]
+def chain_said(told: str) -> str:
+    """Why links ended early, in the chain's own words."""
+    with open(told) as fh:
+        return "".join(line for line in fh if not line.startswith("beat "))
 
 
-def chain_swept(mark: str, group: int) -> None:
-    """Freeze, then kill, the chain's process group: the one `ps` shows its
-    links in (never this test's own: hlyn runs in a group of its own,
-    `process_group=0`). Looked for up to ten times: a look can miss it."""
+def chain_swept(group: int, told: str) -> None:
+    """Freeze, then kill, the chain's process group (never this test's own:
+    hlyn runs in a group of its own, `process_group=0`), and check it stopped
+    beating. A link mid-fork can miss one signal to the group (macOS): it is
+    frozen again until no beat comes."""
     import signal
 
-    groups: set[int] = set()
-    for _ in range(10):
-        groups = {seen for _, seen in chain_pids(mark, group).values()}
-        if groups:
+    assert group != os.getpgrp(), "the chain is in the test's own group"
+    for _ in range(100):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGSTOP)
+        frozen = time.time()
+        time.sleep(0.05)
+        if not [beat for beat in chain_beats(told) if beat > frozen]:
             break
-        time.sleep(0.03)
-    assert os.getpgrp() not in groups, "the chain is in the test's own group"
-    for seen in groups:
-        # A link mid-fork can miss one signal to the group (macOS): stop the
-        # group until ps shows every process in it stopped, then kill it
-        # until none is left.
-        for _ in range(200):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(seen, signal.SIGSTOP)
-            states = [state for state, at in chain_pids(mark, group).values() if at == seen]
-            if all(state.startswith("T") for state in states):
-                break
-        for _ in range(200):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(seen, signal.SIGKILL)
-            if not [at for _, at in chain_pids(mark, group).values() if at == seen]:
-                break
-            time.sleep(0.01)
+    for _ in range(10):
+        # macOS answers EPERM while a member of the group is exiting: the
+        # beats, checked next, say whether the chain stopped.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGKILL)
+    killed = time.time()
+    time.sleep(0.2)
+    late = [beat for beat in chain_beats(told) if beat > killed]
+    assert late == [], f"the test's own sweep left the chain beating: {late[:3]}"
 
 
-def chain_run(*flags: str) -> tuple[int, list[str], float, str, str]:
-    """One run leaving a chain: hlyn's exit status, the chain's processes
-    seen 0.3 s after, how long hlyn took, what it said, and why any link
-    ended early (the chain's own words, empty if none)."""
+def chain_run(*flags: str) -> tuple[int, int, float, str, str]:
+    """One run leaving a chain: hlyn's exit status, how many times the chain
+    beat in the 0.3 s after hlyn returned (none: gone), how long hlyn took,
+    what it said, and why links ended early (the chain's own words)."""
     with tempfile.TemporaryDirectory() as out:
-        why, script = os.path.join(out, "why"), os.path.join(out, "chain.py")
-        with open(script, "w") as fh:  # a file, not -c: its newlines would split ps's rows
+        told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
+        with open(script, "w") as fh:
             fh.write(CHAIN)
         began = time.monotonic()
         done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", out, *flags,
-                               "--", sys.executable, script, "20", why], capture_output=True, text=True,
+                               "--", sys.executable, script, "20", told], capture_output=True, text=True,
                               timeout=60, check=False, env=env(), process_group=0)
-        took = time.monotonic() - began
-        group = int(done.stdout.split()[0])  # as the command saw it
+        returned, took = time.time(), time.monotonic() - began
+        group = int(done.stdout.split()[0])  # no pid namespace of its own here: the group ps knows
         time.sleep(0.3)
-        left = chain_left(why, group)
-        chain_swept(why, group)
-        swept = chain_left(why, group, looks=3)
-        for _ in range(10):  # killed, a link may still show while it exits
-            if not swept:
-                break
-            time.sleep(0.1)
-            swept = chain_left(why, group, looks=3)
-        assert swept == [], f"the test's own sweep left part of the chain: {swept}"
-        told = ""
-        if os.path.exists(why):
-            with open(why) as fh:
-                told = fh.read()
-    return done.returncode, left, took, done.stderr, told
+        after = [beat for beat in chain_beats(told) if beat > returned + 0.05]
+        chain_swept(group, told)
+        words = chain_said(told)
+    return done.returncode, len(after), took, done.stderr, words
 
 
 def test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time():
@@ -288,11 +256,11 @@ def test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time():
     may be between forks): the ending looks again (HL-89)."""
     escaped = []
     for n in range(RUNS):
-        status, left, took, said, why = chain_run()
-        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said[-200:]!r}; "
-              f"the chain said {why!r}")
+        status, beats, took, said, why = chain_run()
+        print(f"run {n + 1}: exit {status} after {took:.2f} s; the chain beat {beats} times after; "
+              f"said {said[-200:]!r}; the chain said {why!r}")
         assert status == 0
-        if left:
+        if beats:
             escaped.append(n + 1)
     print(f"escaped in runs {escaped} of {RUNS}")
     assert escaped == []
@@ -305,10 +273,10 @@ def test_keep_running_leaves_the_chain_running_and_says_so_every_time():
     chain ran (2026-12-01), so it looks again."""
     silent = []
     for n in range(RUNS):
-        status, left, took, said, why = chain_run("--keep-running")
-        print(f"run {n + 1}: exit {status} after {took:.2f} s; left {left}; said {said!r}; "
-              f"the chain said {why!r}")
-        assert status == 0 and left, f"the chain is gone; it said {why!r}"
+        status, beats, took, said, why = chain_run("--keep-running")
+        print(f"run {n + 1}: exit {status} after {took:.2f} s; the chain beat {beats} times after; "
+              f"said {said!r}; the chain said {why!r}")
+        assert status == 0 and beats, f"the chain stopped beating; it said {why!r}"
         if "hlyn: kept running, still confined:" not in said:
             silent.append(n + 1)
     print(f"said nothing in runs {silent} of {RUNS}")
