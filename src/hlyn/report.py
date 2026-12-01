@@ -1124,7 +1124,11 @@ class Report:
             rows += [f"hlyn: kept running, still confined: {programs} ({names}{more}).",
                      f"      Stop them with: kill {pids}"]
         elif got.get("ended"):
-            rows += [f"hlyn: ended {programs} the command left running: {names}.",
+            # What the ending ended, not the count before it: one scan there
+            # can miss a fork-and-exit chain the ending then finds (HL-89).
+            ended, which = got["ended"], ", ".join(got.get("ended_names") or [])
+            said = f"{ended} program{'s' if ended != 1 else ''} the command left running"
+            rows += [f"hlyn: ended {said}{': ' + which if which else ''}.",
                      "      Keep them with --keep-running"]
         if got.get("survivors"):
             rows += [f"hlyn: couldn't end: {', '.join(got['survivors'])}."]

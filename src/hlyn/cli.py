@@ -1356,7 +1356,7 @@ def _tellable(adopting: str | None, marked: Any, grants: Policy, tag: str | None
 
 def _ended(done: Any) -> dict[str, Any]:
     """`tree.Ended` from ending the leftovers, for the record and the report."""
-    out: dict[str, Any] = {"ended": done.ended}
+    out: dict[str, Any] = {"ended": done.ended, "ended_names": done.names}
     if done.left:
         out["survivors"] = done.left
     if done.why:
