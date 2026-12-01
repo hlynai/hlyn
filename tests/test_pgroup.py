@@ -56,6 +56,12 @@ def exists(group: int) -> str:
     return "0"
 
 
+# macOS before Python 3.13 has no waitid: the leader is reaped at its exit and
+# its group isn't held (pgroup.HOLD), so nothing pins it there (HL-117).
+held_only = pytest.mark.skipif(not pgroup.HOLD, reason="no waitid on this Python (macOS before 3.13): HL-117")
+
+
+@held_only
 def test_a_group_is_signalled_while_its_leader_is_held_and_not_once_it_is_reaped():
     """Held (exited, not reaped), the leader pins its group: SIGKILL to it
     ends the member. Reaped, with no other child of ours in it, the group is
@@ -139,6 +145,7 @@ def test_on_linux_a_child_still_in_the_group_pins_it():
     assert not group.pinned()
 
 
+@held_only
 def test_a_stop_is_a_stop_and_an_exit_is_seen_without_reaping_it():
     """A stopped child is a stop (macOS's waitid answers one asked only for
     exits: not an exit), then a resume; its exit is seen and its group stays

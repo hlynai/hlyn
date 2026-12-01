@@ -1134,9 +1134,10 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 os.write(w, b"x")
                 os._exit(1)
 
-            if lone:
-                with contextlib.suppress(OSError):  # not led: the launcher then sends nothing by group
-                    pgroup.lead(tty)
+            if way is None and not minded:
+                if lone:
+                    with contextlib.suppress(OSError):  # not led: the launcher then sends nothing by group
+                        pgroup.lead(tty)
                 start()
             # This child becomes the gate for the command: CLI -> gate -> agent.
             gate.become(start, forward=True, isolate=True, close=[*([way.life] if way else []), w, leave],

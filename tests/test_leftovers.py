@@ -343,6 +343,8 @@ def blind_run(*flags: str, leave: bool = False) -> tuple[int, int, str, str, boo
     return done.returncode, len(after), done.stderr, words, survived, group != outsider.pid
 
 
+@pytest.mark.skipif(sys.platform == "darwin" and not hasattr(os, "waitid"),
+                    reason="macOS before Python 3.13: nothing pins the group there (HL-117)")
 def test_a_chain_no_scan_finds_is_ended_by_its_process_group():
     """No scan finds the chain: its group, signalled whole, ends it, and the
     program sharing hlyn's own group is never touched. The twin: with
