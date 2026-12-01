@@ -1089,7 +1089,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         # No gate: the command leads a process group of its own, with the
         # terminal if hlyn has it, so the run's programs can be ended whole
         # (`pgroup`, HL-89); a gate does the same for the command behind it.
-        lone = way is None and not minded
+        # Not in the agent's own process view (Linux), whose pid 1, a helper
+        # of hlyn's, would be in that group, and whose end ends them all.
+        lone = way is None and not minded and not (own and sys.platform == "linux")
         tty = pgroup.terminal() if lone else None
         pid = os.fork()
         if pid == 0:
@@ -1146,7 +1148,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         os.set_blocking(left, False)
         if way is not None or minded:
             helpers.add(pid)  # the gate, which stands before the command
-        elif not own:
+        elif lone:
             with contextlib.suppress(OSError):
                 os.setpgid(pid, pid)  # both sides set it, as shells do, so neither order loses
             grouped.extend(pgroup.led(pid, child.held))
