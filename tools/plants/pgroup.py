@@ -57,7 +57,7 @@ PLANTS = [
     plant("the leader is reaped at its exit (Linux: the launcher's other children still pin)", PGROUP,
           'HOLD = hasattr(os, "waitid")\n', "HOLD = False\n", HELD, STOPS, on="linux"),
     plant("the leader is reaped at its exit (macOS: nothing else pins)", PGROUP,
-          'HOLD = hasattr(os, "waitid")\n', "HOLD = False\n", HELD, STOPS, BLIND, on="darwin"),
+          'HOLD = hasattr(os, "waitid")\n', "HOLD = False\n", HELD, STOPS, BLIND, KILLS, on="darwin"),
     plant("macOS: a stopped child is taken for an exit", PGROUP,
           "            if seen is not None and seen.si_code in _EXITS:\n",
           "            if seen is not None:\n", STOPS, KEYS, on="darwin"),
@@ -72,10 +72,10 @@ PLANTS = [
     # edit plants that (either alone is enough, as shells do).
     plant("the command's group is never found (Linux)", PGROUP,
           "    return [Group(number, held)] if leads and number != os.getpgrp() else []\n", "    return []\n",
-          BLIND, "test_led_is_a_group_its_number_leads_and_none_other", on="linux"),
+          BLIND, KILLS, "test_led_is_a_group_its_number_leads_and_none_other", on="linux"),
     plant("the command's group is never found (macOS)", PGROUP,
           "    return [Group(number, held)] if leads and number != os.getpgrp() else []\n", "    return []\n",
-          BLIND, KEYS, "test_led_is_a_group_its_number_leads_and_none_other", on="darwin"),
+          BLIND, KEYS, KILLS, "test_led_is_a_group_its_number_leads_and_none_other", on="darwin"),
     plant("the terminal's keys aren't passed on", CLI, "        if lone and tty is None and grouped:\n",
           "        if False:\n", KEYS, on="darwin"),
     # HL-113: the kill lines name the command's group while any of it runs.
@@ -89,5 +89,5 @@ PLANTS = [
           "            os.killpg(self.number, 0)\n        except OSError:\n            return False\n",
           "            os.killpg(self.number, 0)\n        except ProcessLookupError:\n"
           "            return False\n        except PermissionError:\n            return True\n",
-          LIVE, DAEMON, on="darwin"),
+          LIVE, DAEMON, "test_a_chain_that_leaves_the_group_is_not_reached_by_it", on="darwin"),
 ]

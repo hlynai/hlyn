@@ -58,7 +58,10 @@ def exists(group: int) -> str:
 
 # macOS before Python 3.13 has no waitid: the leader is reaped at its exit and
 # its group isn't held (pgroup.HOLD), so nothing pins it there (HL-117).
-held_only = pytest.mark.skipif(not pgroup.HOLD, reason="no waitid on this Python (macOS before 3.13): HL-117")
+# Asked of the system, not of `pgroup.HOLD`: a plant setting HOLD False must
+# meet these tests, not skip them.
+held_only = pytest.mark.skipif(not hasattr(os, "waitid"),
+                               reason="no waitid on this Python (macOS before 3.13): HL-117")
 
 
 @held_only
