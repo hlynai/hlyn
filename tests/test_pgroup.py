@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: Apache-2.0
+"""pgroup.py on real processes: the command's process group is signalled
+whole only while it is surely the run's (HL-89).
+
+Each test makes its own groups, from children of this test only; nothing
+else is signalled. A member's death is seen by the pipe it holds closing.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import select
+import signal
+import sys
+import time
+
+import pytest
+
+from hlyn import pgroup
+
+
+def group_of_two() -> tuple[int, int]:
+    """A child leading a group of its own, with one member, its child, that
+    holds a pipe's write end until it dies, and sleeps. The leader exits at
+    once. Returns the leader (this test's child, unreaped) and the pipe's
+    read end."""
+    read, write = os.pipe()
+    leader = os.fork()
+    if leader == 0:
+        os.setpgid(0, 0)
+        if os.fork() == 0:
+            os.close(read)
+            time.sleep(30)
+            os._exit(0)
+        os._exit(0)
+    os.close(write)
+    with contextlib.suppress(OSError):
+        os.setpgid(leader, leader)
+    return leader, read
+
+
+def dead(read: int, wait: float = 2.0) -> bool:
+    """Whether the member holding `read`'s other end has died (EOF)."""
+    if not select.select([read], [], [], wait)[0]:
+        return False
+    return os.read(read, 1) == b""
+
+
+def exists(group: int) -> str:
+    try:
+        os.killpg(group, 0)
+    except OSError as exc:
+        return errno.errorcode[exc.errno]
+    return "0"
+
+
+def test_a_group_is_signalled_while_its_leader_is_held_and_not_once_it_is_reaped():
+    """Held (exited, not reaped), the leader pins its group: SIGKILL to it
+    ends the member. Reaped, with no other child of ours in it, the group is
+    no longer surely the run's: nothing is sent, and the member lives."""
+    leader, read = group_of_two()
+    child = pgroup.Child(leader)
+    time.sleep(0.2)
+    seen = child.event()
+    held = pgroup.Group(leader, child.held)
+    sent = held.send(signal.SIGKILL)
+    ended = dead(read)
+    print(f"held: exit seen {seen!r}, group {exists(leader)} before, sent {sent}, member ended {ended}")
+    assert seen == "exit" and sent and ended
+    status, _ = child.reap()
+    os.close(read)
+
+    leader, read = group_of_two()
+    child = pgroup.Child(leader)
+    time.sleep(0.2)
+    child.reap()
+    later = pgroup.Group(leader, child.held)
+    sent = later.send(signal.SIGKILL)
+    ended = dead(read, 0.5)
+    print(f"reaped: exit {os.waitstatus_to_exitcode(status)}, pinned {later.pinned()}, sent {sent}, "
+          f"member ended {ended}")
+    try:
+        assert not sent and not ended
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(leader, signal.SIGKILL)  # the member, this test's own
+        os.close(read)
+
+
+def test_hlyns_own_group_is_never_signalled():
+    """Not this process's group, held or not, nor 0 or 1 (every process it
+    may signal). Asked in a child leading a group of its own, so its group
+    is neither 0 nor 1 wherever the test runs (a container's pytest is pid
+    1). The twin: a group a held child leads is."""
+    asker = os.fork()
+    if asker == 0:
+        os.setpgid(0, 0)
+        refused = [not pgroup.Group(number, lambda: True).send(0) for number in (os.getpgrp(), 0, 1)]
+        os._exit(sum(1 << n for n, ok in enumerate(refused) if ok))
+    _, status = os.waitpid(asker, 0)
+    refused = os.waitstatus_to_exitcode(status)
+    leader, read = group_of_two()
+    child = pgroup.Child(leader)
+    try:
+        twin = pgroup.Group(leader, child.held).send(0)
+        print(f"refused (its own, 0, 1): {[bool(refused >> n & 1) for n in range(3)]}; a held child's {twin}")
+        assert refused == 0b111 and twin
+    finally:
+        os.killpg(leader, signal.SIGKILL)
+        child.reap()
+        os.close(read)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux's own pin: a child of the launcher in the group")
+def test_on_linux_a_child_still_in_the_group_pins_it():
+    """The leader reaped, a child of this process still in its group (as
+    an orphan of the run is the launcher's): the group is pinned, and a
+    signal to it ends that child. The twin: that child gone too, it isn't."""
+    leader = os.fork()
+    if leader == 0:
+        os.setpgid(0, 0)
+        time.sleep(0.5)
+        os._exit(0)
+    os.setpgid(leader, leader)
+    member = os.fork()
+    if member == 0:
+        time.sleep(30)
+        os._exit(0)
+    os.setpgid(member, leader)
+    os.waitpid(leader, 0)
+    group = pgroup.Group(leader, lambda: False)
+    pinned, sent = group.pinned(), group.send(signal.SIGKILL)
+    _, status = os.waitpid(member, 0)
+    print(f"member in the group: pinned {pinned}, sent {sent}, member {os.waitstatus_to_exitcode(status)}; "
+          f"gone: pinned {group.pinned()}")
+    assert pinned and sent and os.waitstatus_to_exitcode(status) == -signal.SIGKILL
+    assert not group.pinned()
+
+
+def test_a_stop_is_a_stop_and_an_exit_is_seen_without_reaping_it():
+    """A stopped child is a stop (macOS's waitid answers one asked only for
+    exits: not an exit), then a resume; its exit is seen and its group stays
+    while it is held; reaping gives its status."""
+    kid = os.fork()
+    if kid == 0:
+        os.setpgid(0, 0)
+        os.kill(os.getpid(), signal.SIGSTOP)
+        time.sleep(0.3)  # resumed: long enough for the resume to be seen before the exit
+        os._exit(7)
+    with contextlib.suppress(OSError):
+        os.setpgid(kid, kid)
+    child = pgroup.Child(kid)
+    end = time.monotonic() + 5
+    events = []
+    while len(events) < 3 and time.monotonic() < end:
+        got = child.event(continued=True)
+        if got is not None:
+            events.append(got)
+            if got == "stop":
+                os.kill(kid, signal.SIGCONT)
+        time.sleep(0.01)
+    group = exists(kid)
+    status, used = child.reap()
+    print(f"events {events}; group while held {group}, after reaping {exists(kid)}; "
+          f"exit {os.waitstatus_to_exitcode(status)}, cpu {used.ru_utime:.3f} s")
+    assert events == ["stop", "continue", "exit"]
+    assert group in ("0", "EPERM") and exists(kid) == "ESRCH" and os.waitstatus_to_exitcode(status) == 7
+
+
+def test_led_is_a_group_its_number_leads_and_none_other():
+    """A child leading a group of its own gives one; this process (which
+    doesn't lead the test's group) and a gone process give none."""
+    leader, read = group_of_two()
+    child = pgroup.Child(leader)
+    try:
+        mine = os.getpid() if os.getpgrp() != os.getpid() else None
+        found = [len(pgroup.led(leader, child.held)), len(pgroup.led(mine, child.held)) if mine else 0]
+        print(f"led: the child's {found[0]}, this process's {found[1]}")
+        assert found == [1, 0]
+    finally:
+        os.killpg(leader, signal.SIGKILL)
+        child.reap()
+        os.close(read)
+    print(f"gone: {pgroup.led(leader, child.held)}")
+    assert pgroup.led(leader, child.held) == []

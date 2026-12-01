@@ -189,6 +189,79 @@ def test_end_stops_the_run_when_its_own_check_is_unsure(monkeypatch, unsure):
         assert out == tree.Ended() and run.scans == 1 and run.signals == []
 
 
+class Grouped(Run):
+    """A fork-and-exit chain in the command's process group that no scan
+    catches between its links, until the group is frozen (`whole`): then its
+    one process holds still and is found. Each signal to the group is kept,
+    with the number of scans made before it."""
+
+    def __init__(self, clock: Clock, alive: list[int]) -> None:
+        super().__init__(clock, alive)
+        self.frozen = False
+        self.grouped: list[tuple[int, int]] = []
+
+    def whole(self, number: int) -> bool:
+        self.grouped.append((self.scans, number))
+        self.frozen = (self.frozen or number == signal.SIGSTOP) and number != signal.SIGCONT
+        if number == signal.SIGKILL:
+            self.alive.clear()
+        return True
+
+    def scan(self, found_one):
+        if not self.frozen:
+            self.clock.tick()
+            self.scans += 1
+            return []
+        return super().scan(found_one)
+
+
+@pytest.mark.parametrize("grouped", [True, False], ids=["its-group", "no-group"])
+def test_stop_freezes_the_group_before_every_scan_then_kills_it(monkeypatch, grouped):
+    """HL-89: the chain outruns every scan. Frozen whole before each scan,
+    it is found, killed and counted, and the group killed with it. The twin:
+    with no group to signal, no scan ever finds it and nothing is ended."""
+    clock = Clock(monkeypatch, 0.01)
+    run = Grouped(clock, [21])
+    out = tree.stop(run.scan, run.signal, run.named, whole=run.whole if grouped else None)
+    print(grouped, out, run.scans, run.grouped, run.signals)
+    if grouped:
+        stops = [scans for scans, number in run.grouped if number == signal.SIGSTOP]
+        assert run.grouped[0] == (0, signal.SIGSTOP) and stops == list(range(len(stops)))
+        assert (21, signal.SIGKILL) in run.signals and signal.SIGKILL in [n for _, n in run.grouped]
+        assert out.ended == 1 and out.left == [] and run.alive == []
+    else:
+        assert out.ended == 0 and run.alive == [21] and run.signals == []
+
+
+def test_end_freezes_the_group_then_finds_names_and_asks_what_is_in_it(monkeypatch):
+    """HL-89: the group frozen first, the chain holds still and the first
+    scan finds it: asked (SIGTERM) while frozen, by pid and by group, then
+    let go to answer (SIGCONT), named and counted; what is left is stopped
+    whole. `ask`, as a stop begins, asks the group too."""
+    clock = Clock(monkeypatch, 0.01)
+    run = Grouped(clock, [21])
+    out = tree.end(run.scan, run.signal, run.named, grace=0.1, whole=run.whole)
+    print(out, run.grouped, run.signals)
+    assert run.grouped[:3] == [(0, signal.SIGSTOP), (1, signal.SIGTERM), (1, signal.SIGCONT)]
+    assert run.signals[0] == (21, signal.SIGTERM) and out.names == ["p21 (pid 21)"]
+    assert out.ended == 1 and run.alive == []
+    asking = Grouped(clock, [31])
+    tree.ask(asking.scan, asking.signal, asking.named, whole=asking.whole)
+    print(asking.grouped)
+    assert asking.grouped == [(0, signal.SIGTERM)]
+
+
+def test_end_with_nothing_in_the_group_lets_it_go_as_it_was(monkeypatch):
+    """A clean run: the group frozen, nothing found, nothing unsure: let go
+    at once (SIGCONT), nothing asked or killed."""
+    clock = Clock(monkeypatch, 0.01)
+    run = Grouped(clock, [])
+    out = tree.end(run.scan, run.signal, run.named, unsure=lambda: False, whole=run.whole)
+    print(out, run.grouped, run.signals)
+    assert out == tree.Ended() and run.grouped == [(0, signal.SIGSTOP), (1, signal.SIGCONT)]
+    assert run.signals == []
+
+
 @pytest.mark.parametrize(("kids", "want"), [
     ({}, False), ({7: (1, "S", 70)}, False), ({7: (1, "S", 70), 8: (1, "S", 80)}, True),
     ({8: (1, "Z", 80)}, True), ({8: None}, True)],

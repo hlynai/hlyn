@@ -89,6 +89,7 @@ PROMISES: list[dict[str, object]] = [
                   "test_nproc.py::test_a_namespace_of_the_agents_own_does_not_reset_the_count",
                   "test_leftovers.py::test_a_daemon_that_ignores_being_asked_is_ended_anyway",
                   "test_leftovers.py::test_a_fork_and_exit_chain_left_by_a_finished_command_is_ended_every_time",
+                  "test_leftovers.py::test_a_chain_no_scan_finds_is_ended_by_its_process_group",
                   "test_canary.py::test_by_default_a_detached_program_is_ended_when_the_command_ends",
                   "test_limits_escape.py::test_as_root_the_command_cant_raise_its_limits_back",
                   "test_limits_escape.py::test_as_root_the_command_has_no_cap_sys_resource"],

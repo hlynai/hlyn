@@ -224,9 +224,14 @@ Scan = Callable[[Callable[[int, Any], object]], "Sequence[tuple[int, Any]] | str
 Send = Callable[[int, Any, int], bool]
 
 
+# The command's whole process group, signalled at once while it is surely the
+# run's (`pgroup.Group.send`): whether it was sent.
+Whole = Callable[[int], bool]
+
+
 def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 20,
          settle: float = 1.0, budget: float = 30.0, quiet_for: float = 0.3,
-         killed: set[tuple[int, Hashable]] | None = None) -> Ended:
+         killed: set[tuple[int, Hashable]] | None = None, whole: Whole | None = None) -> Ended:
     """End every process the run has (DESIGN-resource-limits.md §5): freeze
     each one `scan` finds, the moment it finds it, again and again until no
     scan finds a new one for `quiet_for` seconds and ten scans (a process can
@@ -238,7 +243,10 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
     when it can't tell the run's processes: then nothing is ended by it.
     Never longer than about `budget` seconds: past it, what is frozen is
     killed and what still runs is listed, so a run can't hold hlyn forever.
-    `killed`, if given, collects each process sent SIGKILL."""
+    `killed`, if given, collects each process sent SIGKILL. `whole`, if
+    given, freezes the command's process group before every scan, so a
+    fork-and-exit chain in it, which a scan can't catch, is frozen where it
+    is and found, and kills the group with the rest (HL-89)."""
     out = Ended()
     left: Sequence[tuple[int, Hashable]] = ()
     deadline = time.monotonic() + budget
@@ -255,6 +263,8 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
         quiet, since = 0, time.monotonic()
         while (quiet < 10 or time.monotonic() - since < quiet_for) and time.monotonic() < deadline:
             before = len(frozen)
+            if whole is not None:
+                whole(signal.SIGSTOP)  # each time: on macOS a member mid-fork can miss one
             found = scan(freeze)
             if isinstance(found, str):
                 out.why = found
@@ -270,6 +280,8 @@ def stop(scan: Scan, signal_: Send, named: Callable[[int], str], passes: int = 2
                 out.ended += 1
                 if killed is not None:
                     killed.add((pid, who))
+        if whole is not None:
+            whole(signal.SIGKILL)  # what is in the group and no scan found: frozen, so still there
         end = time.monotonic() + settle
         left = []
         while time.monotonic() < end:  # the whole time: one empty scan can miss a chain
@@ -293,10 +305,13 @@ GRACE = 2.0  # seconds a leftover has to save its work after SIGTERM (T40)
 LOOKS = 2
 
 
-def ask(scan: Scan, signal_: Send, named: Callable[[int], str]) -> Ended:
+def ask(scan: Scan, signal_: Send, named: Callable[[int], str], whole: Whole | None = None) -> Ended:
     """Ask every process of the run to go (SIGTERM), each once, as a stop
     begins (T8): the command's children too, which may not hear it from
-    the command. `Ended.ended` counts those sent it."""
+    the command, and (`whole`) its process group at once. `Ended.ended`
+    counts those sent it by pid."""
+    if whole is not None:
+        whole(signal.SIGTERM)
     found = scan(lambda pid, who: None)
     if isinstance(found, str):
         return Ended(why=found)
@@ -304,7 +319,7 @@ def ask(scan: Scan, signal_: Send, named: Callable[[int], str]) -> Ended:
 
 
 def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = GRACE,
-        looks: int = 0, unsure: Callable[[], bool] | None = None) -> Ended:
+        looks: int = 0, unsure: Callable[[], bool] | None = None, whole: Whole | None = None) -> Ended:
     """End what the command left running when it ended (T36): SIGTERM to
     each, `grace` seconds to exit by itself (a daemon saving its work), then
     the stop procedure for whatever is left, forks made meanwhile included.
@@ -317,22 +332,35 @@ def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = G
     own (Linux: an orphan the launcher has taken in, `adopted`), says
     whether one may still be there, and if so the stop procedure, whose
     scans go on until quiet, ends it. A run that left nothing pays only
-    those looks."""
-    found = scan(lambda pid, who: None)
-    for _ in range(looks):
-        if isinstance(found, str) or found:
-            break
+    those looks.
+
+    `whole`: the command's process group is first frozen, every member at
+    once, so a chain in it holds still and the scans find it, named and
+    counted; asked while frozen (each found, and the group), then let go to
+    answer; and frozen and killed whole by the stop procedure (`stop`)."""
+    held = whole is not None and whole(signal.SIGSTOP)
+    try:
         found = scan(lambda pid, who: None)
-    if isinstance(found, str):
-        return Ended(why=found)
-    if not found:
-        if unsure is None or not unsure():
-            return Ended()
-        caught: set[tuple[int, Hashable]] = set()
-        out = stop(scan, signal_, named, killed=caught)
-        out.ended = len(caught)
-        return out
-    asked: set[tuple[int, Hashable]] = {(pid, who) for pid, who in found if signal_(pid, who, signal.SIGTERM)}
+        for _ in range(looks):
+            if isinstance(found, str) or found:
+                break
+            found = scan(lambda pid, who: None)
+        if isinstance(found, str):
+            return Ended(why=found)
+        if not found:
+            if unsure is None or not unsure():
+                return Ended()
+            caught: set[tuple[int, Hashable]] = set()
+            out = stop(scan, signal_, named, killed=caught, whole=whole)
+            out.ended = len(caught)
+            return out
+        asked: set[tuple[int, Hashable]] = {(pid, who) for pid, who in found
+                                            if signal_(pid, who, signal.SIGTERM)}
+        if whole is not None:
+            whole(signal.SIGTERM)
+    finally:
+        if held and whole is not None:
+            whole(signal.SIGCONT)  # let go: to answer SIGTERM, or as it was, with nothing found
     names = [named(pid) for pid, _ in list(found)[:5]]
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
@@ -341,7 +369,7 @@ def end(scan: Scan, signal_: Send, named: Callable[[int], str], grace: float = G
             break
         time.sleep(0.05)
     killed: set[tuple[int, Hashable]] = set()
-    out = stop(scan, signal_, named, killed=killed)
+    out = stop(scan, signal_, named, killed=killed, whole=whole)
     out.ended = len(asked | killed)
     out.names = names
     return out

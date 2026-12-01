@@ -75,7 +75,8 @@ docstrings, and in the error messages:
 - **macOS: the start folder's names.** A program may read the folder it starts
   in (its path and the names in it, not the files), because macOS reports a
   folder's path only to a program that may read it.
-- **Linux before 7.2: a confined program can signal its own process group.** A kernel flaw lets some signals pass Landlock's signal scope. `hlyn.run(fn)` and runs through the gate keep the command in a group of its own; `hlyn.on()`, and a direct `hlyn run` with no gate, leave it in the caller's, so anything else in that group can be signalled. Fixed in the kernel from 7.2; until then use `hlyn.run(fn)` for code you don't trust.
+- **Linux before 7.2: a confined program can signal its own process group.** A kernel flaw lets some signals pass Landlock's signal scope. `hlyn.run(fn)` and `hlyn run` keep the command in a group of its own; `hlyn.on()` leaves it in the caller's, so anything else in that group can be signalled. Fixed in the kernel from 7.2; until then use `hlyn.run(fn)` for code you don't trust.
+- **A program that leaves the command's process group can outrun the ending where the run has no cgroup or pid namespace of its own.** What the command leaves is found by scanning, and its process group is frozen and ended whole, which a program that forks and exits over and over can't outrun while it stays in that group. One that also leaves the group (`setsid`) in every new process is left to the scans, and on a machine fast enough can outlive the run. Linux with your user's systemd (a cgroup), or a run in its own pid namespace, ends everything; macOS has neither.
 - **Resource limits are off unless asked, and the watched ones act within a
   margin.** No limit applies by default. Where the kernel can't hold one (no
   cgroup of the run's own, and on macOS), hlyn watches it: a run growing fast

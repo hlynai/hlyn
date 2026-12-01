@@ -161,10 +161,16 @@ def test_keep_running_in_the_agents_own_process_view_is_refused(tmp_path):
 # each entry, and a link is gone by then (on GitHub's x86_64 runner it never
 # saw one). So the chain says so itself: a beat, the time, every 10 ms (the
 # last beat's time passes from link to link), and why a link ended early (an
-# exception, a signal it can catch), to a file opened before its loop.
+# exception, a signal it can catch), to a file opened before its loop. With
+# "leave", every link leaves the group (`setsid`). With "slow", links come
+# 5 ms apart: at full speed, while hlyn's ending runs, its zombies (which the
+# launcher reaps only between scans) fill a bed's process limit (4096) and
+# its forks fail (EAGAIN, HL-115), which would end it for a reason no real
+# machine promises.
 CHAIN = textwrap.dedent("""
     import os, signal, sys, time
     END = time.time() + float(sys.argv[1])
+    leave, slow = "leave" in sys.argv[3:], "slow" in sys.argv[3:]
     told = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)  # now: later it may not open
     def said(text):
         os.write(told, f"{os.getpid()} {text}\\n".encode())
@@ -178,6 +184,10 @@ CHAIN = textwrap.dedent("""
         beat = 0.0
         try:
             while (now := time.time()) < END:
+                if leave:
+                    os.setsid()
+                if slow:
+                    time.sleep(0.005)
                 if now - beat >= 0.01:
                     os.write(told, f"beat {now}\\n".encode())
                     beat = now
@@ -281,3 +291,77 @@ def test_keep_running_leaves_the_chain_running_and_says_so_every_time():
             silent.append(n + 1)
     print(f"said nothing in runs {silent} of {RUNS}")
     assert silent == []
+
+
+# The same chain with hlyn's scans blinded: `tree.end` and `tree.stop` are
+# given a scan that finds nothing, as GitHub's x86_64 runner's scans were in
+# 3 runs of 10 (HL-89). What ends the chain then is only its process group,
+# signalled whole (`pgroup`): a deterministic proof of that layer, where the
+# runs above are proof only on a machine fast enough to outrun the scans.
+# Slow ("slow", above): blind, its speed doesn't matter.
+BLIND = ("import sys\nfrom hlyn import cli, tree\n"
+         "def blind(fn):\n"
+         "    return lambda scan, *a, **k: fn(lambda found_one: [], *a, **k)\n"
+         "tree.end, tree.stop = blind(tree.end), blind(tree.stop)\n"
+         "sys.exit(cli.main(sys.argv[1:]))\n")
+
+
+def blind_run(*flags: str, leave: bool = False) -> tuple[int, int, str, str, bool, bool]:
+    """One run, its scans blind, in a process group it shares with a
+    program of this test's (as a shell's job shares one with hlyn). Returns
+    hlyn's status, the chain's beats 50 ms or more after hlyn returned, what
+    hlyn said, the chain's words, whether that program survived, and
+    whether the chain was in a group of its own, not hlyn's."""
+    outsider = subprocess.Popen(["sleep", "60"], process_group=0)
+    seconds = "3" if leave else "20"  # a chain that leaves the group ends by itself
+    try:
+        with tempfile.TemporaryDirectory() as out:
+            told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
+            with open(script, "w") as fh:
+                fh.write(CHAIN)
+            chain = [sys.executable, script, seconds, told, "slow", *(["leave"] if leave else [])]
+            done = subprocess.run([sys.executable, "-c", BLIND, "run", "--no-log", "--write", out, *flags,
+                                   "--", *chain], capture_output=True, text=True, timeout=60, check=False,
+                                  env=env(), process_group=outsider.pid)
+            returned = time.time()
+            group = int(done.stdout.split()[0])
+            time.sleep(0.3)
+            after = [beat for beat in chain_beats(told) if beat > returned + 0.05]
+            survived = outsider.poll() is None
+            if leave:
+                time.sleep(float(seconds))
+                final = time.time()
+                time.sleep(0.2)
+                late = [beat for beat in chain_beats(told) if beat > final]
+                assert late == [], f"the chain went on past its end: {late[:3]}"
+            else:
+                chain_swept(group, told)
+            words = chain_said(told)
+    finally:
+        outsider.kill()
+        outsider.wait()
+    return done.returncode, len(after), done.stderr, words, survived, group != outsider.pid
+
+
+def test_a_chain_no_scan_finds_is_ended_by_its_process_group():
+    """No scan finds the chain: its group, signalled whole, ends it, and the
+    program sharing hlyn's own group is never touched. The twin: with
+    --keep-running nothing is sent to the group, and it runs on."""
+    for flags in ((), ("--keep-running",)):
+        status, beats, said, why, survived, apart = blind_run(*flags)
+        print(f"{' '.join(flags) or 'ended'}: exit {status}; the chain beat {beats} times after; in a group "
+              f"of its own {apart}; hlyn's group's program survived {survived}; said {said!r}; "
+              f"the chain said {why!r}")
+        assert status == 0 and apart and survived
+        assert bool(beats) is bool(flags)
+
+
+def test_a_chain_that_leaves_the_group_is_not_reached_by_it():
+    """What the group can't do: each link leaves it (`setsid`), and with the
+    scans blind nothing ends the chain (it ends by itself, 3 s on). Unblinded
+    the scans are all there is for such a chain (SECURITY.md); where they are
+    outrun, only a cgroup or the run's own pid namespace ends it (HL-116)."""
+    status, beats, said, why, survived, _ = blind_run(leave=True)
+    print(f"exit {status}; the chain beat {beats} times after hlyn returned; said {said!r}; "
+          f"the chain said {why!r}; hlyn's group's program survived {survived}")
+    assert status == 0 and beats and survived

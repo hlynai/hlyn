@@ -25,7 +25,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any, NoReturn
 
-from . import __version__, agents, caps, jail, limits, spec, terminal
+from . import __version__, agents, caps, jail, limits, pgroup, spec, terminal
 from .error import Error, Invalid
 from .policy import Policy, plain, ports, preset, presets
 
@@ -1019,6 +1019,11 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     left = -1  # the opening record, when the command's process couldn't write it
     estate = b""
     command: int | None = None  # the command's process, which a gate may stand before
+    # The launcher's child (the command, or its gate), held unreaped until the
+    # run is over: a command leading its own group holds it (`pgroup`).
+    pid = 0
+    child: pgroup.Child | None = None
+    grouped: list[pgroup.Group] = []  # the command's own process group, once known
     # With one thread, the gate can serve in the forked process rather than
     # start a fresh interpreter (gate.become's `fresh`, as `hlyn.run(fn)`
     # does): no other thread can have held a lock across the fork.
@@ -1081,6 +1086,11 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         from . import cpu
 
         reaped_before = cpu.children()
+        # No gate: the command leads a process group of its own, with the
+        # terminal if hlyn has it, so the run's programs can be ended whole
+        # (`pgroup`, HL-89); a gate does the same for the command behind it.
+        lone = way is None and not minded
+        tty = pgroup.terminal() if lone else None
         pid = os.fork()
         if pid == 0:
             signal.set_wakeup_fd(-1)
@@ -1122,17 +1132,28 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 os.write(w, b"x")
                 os._exit(1)
 
-            if way is None and not minded:
+            if lone:
+                with contextlib.suppress(OSError):  # not led: the launcher then sends nothing by group
+                    pgroup.lead(tty)
                 start()
             # This child becomes the gate for the command: CLI -> gate -> agent.
             gate.become(start, forward=True, isolate=True, close=[*([way.life] if way else []), w, leave],
                         fresh=not alone, log=told[0], events=told[1])
 
+        child = pgroup.Child(pid)
         os.close(w)
         os.close(leave)
         os.set_blocking(left, False)
         if way is not None or minded:
             helpers.add(pid)  # the gate, which stands before the command
+        elif not own:
+            with contextlib.suppress(OSError):
+                os.setpgid(pid, pid)  # both sides set it, as shells do, so neither order loses
+            grouped.extend(pgroup.led(pid, child.held))
+
+        def whole(number: int) -> bool:
+            """The command's process group, signalled at once (`pgroup`)."""
+            return bool(grouped) and grouped[0].send(number)
 
         def ending(how: Callable[..., tree.Ended] = tree.stop) -> tree.Ended:
             """Stop every process of the run (`tree.stop`), or end what the
@@ -1142,18 +1163,23 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
 
                 profile = mac.profile(grants, ear.tag, jail._port(way) if way is not None else None)
                 return how(lambda found_one: marked.members(profile, found_one=found_one), marked.send,
-                           marked.named)
+                           marked.named, whole=whole)
             if adopting is not None:
                 return tree.Ended(why=adopting)
-            return how(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send, tree.named)
+            return how(lambda found_one: tree.members(os.getpid(), helpers, found_one), tree.send, tree.named,
+                       whole=whole)
 
-        def leftovers(scan: Any, send: Any, named: Any, grace: float = tree.GRACE) -> tree.Ended:
+        def leftovers(scan: Any, send: Any, named: Any, grace: float = tree.GRACE,
+                      whole: tree.Whole | None = None) -> tree.Ended:
             """`tree.end`, not trusting one empty scan (HL-89): on Linux the
             launcher's own children say whether an orphan is left (exact);
-            on macOS, which has no such list, more scans are made."""
+            on macOS, which has no such list, more scans are made, and a
+            member of the command's group that can still be signalled says
+            so (`pgroup.Group.live`)."""
             if marked is not None:
-                return tree.end(scan, send, named, grace=grace, looks=tree.LOOKS)
-            return tree.end(scan, send, named, grace=grace,
+                return tree.end(scan, send, named, grace=grace, looks=tree.LOOKS, whole=whole,
+                                unsure=lambda: bool(grouped) and grouped[0].live())
+            return tree.end(scan, send, named, grace=grace, whole=whole,
                             unsure=lambda: (tree.reap(pid), tree.adopted(helpers))[1])
 
         profiled: list[str] = []
@@ -1194,18 +1220,24 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         # waits. A signal sent to this process by pid is passed on, so killing
         # hlyn kills the command it launched.
         old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
-        reaped = False
 
         def forward(num: int, _frame: object) -> None:
             # Only while the command is ours: once reaped, its pid may be
-            # another process's (ares 2026-11-18, finding 11).
-            if not reaped:
-                with contextlib.suppress(ProcessLookupError):
+            # another process's (ares 2026-11-18, finding 11). Held as a
+            # zombie, macOS refuses it (EPERM).
+            if child.held():
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, num)
 
         restore[signal.SIGINT] = old_int
         for sig in (signal.SIGTERM, signal.SIGHUP):
             restore[sig] = signal.signal(sig, forward)
+        if lone and tty is None and grouped:
+            # The terminal's keys reach hlyn's group, no longer the command's:
+            # passed on to all of it, as the terminal would have (`pgroup.KEYS`).
+            for sig in pgroup.KEYS:
+                restore.setdefault(sig, signal.getsignal(sig))
+                signal.signal(sig, lambda num, _frame: whole(num))
 
         if not isinstance(plan.log, str):  # a file: from the start (`_launch`)
             _log(plan)
@@ -1231,6 +1263,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 command = named or command
                 if own and named is not None:
                     helpers.add(named, outer=True)  # outside the command's namespace (`procns`)
+                elif named is not None and named != pid:
+                    # Behind a gate, which led it into a group of its own.
+                    grouped[:] = grouped or pgroup.led(named, lambda: False)
                 if not more:
                     os.close(left)
                     left = -1
@@ -1246,14 +1281,20 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 ticker.tick()
             if adopting is None:
                 tree.reap(pid)
-            done, found, used = os.wait4(pid, os.WNOHANG | os.WUNTRACED)
-            if done and os.WIFSTOPPED(found) and full is not None and full.killed:
+            event = child.event()
+            if event == "exit":
+                # Seen, not reaped where it can be: held, its group can't
+                # become another's while the run's programs are ended
+                # (`pgroup`). Reaped last.
+                status = 0
+                break
+            if event is not None and full is not None and full.killed:
                 # hlyn is ending the run, and froze the command: its gate
                 # stopped with it. Not the user's stop: wake the gate, which
                 # then sees the command end, and don't stop too (T39).
                 os.kill(pid, signal.SIGCONT)
-                done = 0
-            while done and os.WIFSTOPPED(found):
+                event = None
+            while event is not None:
                 # The command was stopped (Ctrl-Z) and its gate with it: stop
                 # too, so the shell sees the job stop.
                 os.kill(os.getpid(), signal.SIGSTOP)
@@ -1261,17 +1302,16 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 # which hands the command back its terminal and wakes it. Wake
                 # the gate only if nothing did (a SIGCONT to this process
                 # alone): sent anyway, it woke a command that had stopped again
-                # meanwhile, and the shell never saw that stop (HL-87).
-                done, found, used = os.wait4(pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
-                if not done:
-                    os.kill(pid, signal.SIGCONT)
-            if done and os.WIFCONTINUED(found):
-                done = 0
-            if done:
-                reaped = True
-                status = found
-                if spent is not None:
-                    spent.ended(found, used)
+                # meanwhile, and the shell never saw that stop (HL-87). A
+                # command in a group of its own (no gate) is never woken by
+                # the shell: hlyn does, giving it back the terminal.
+                event = child.event(continued=True)
+                if event is None:
+                    pgroup.wake(pid, grouped[0] if grouped else None, tty)
+                elif event != "stop":
+                    event = None  # resumed by the shell; or it exited: seen above next time
+        if tty is not None:
+            pgroup.give(tty, os.getpgrp())  # the terminal back, for the report and the shell
         while left >= 0:  # a command that ended before its last word was read
             estate, more, _ = log.inherit(left, estate)
             if not more:
@@ -1296,20 +1336,25 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if full is not None:
             # hlyn stopped the run: what the command left goes too, after the
             # rest of the grace they were all given (a child may be saving).
-            def rest(scan: Any, send: Any, named: Any) -> tree.Ended:
-                done = leftovers(scan, send, named, grace=full.left())
+            def rest(scan: Any, send: Any, named: Any, whole: tree.Whole | None = None) -> tree.Ended:
+                done = leftovers(scan, send, named, grace=full.left(), whole=whole)
                 # One scan can miss a fork-and-exit chain between its links:
                 # finding none is not enough after a stop, the procedure is.
-                return done if done.ended or done.why else tree.stop(scan, send, named)
+                return done if done.ended or done.why else tree.stop(scan, send, named, whole=whole)
 
             full.finish(lambda: ending(rest))
         if adopting is None:
             tree.reap(pid)
+        status, used = child.reap()  # the run is over: its group may go (`pgroup`)
         if spent is not None:
+            spent.ended(status, used)
             spent.failed = failed
             spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way)
         return failed, status
     finally:
+        if child is not None and child.held():  # an error on the way: not left a zombie
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(pid, os.WNOHANG)
         for fd in (r, left):
             if fd >= 0:
                 os.close(fd)

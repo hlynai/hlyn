@@ -47,6 +47,9 @@ import socket
 import sys
 from collections.abc import Callable, Sequence
 
+from .pgroup import give as _give
+from .pgroup import terminal as _terminal
+
 # `typing` itself costs a helper's start ~5 ms, and every use here is an
 # annotation; mypy reads this flag as it reads typing's.
 TYPE_CHECKING = False
@@ -87,28 +90,6 @@ TAKE = 15.0
 
 def _all() -> set[signal.Signals]:
     return set(signal.valid_signals()) - {signal.SIGKILL, signal.SIGSTOP}
-
-
-def _terminal() -> int | None:
-    """Standard input's descriptor, if it is a terminal this process group
-    has in the foreground; otherwise None (nothing to hand over)."""
-    try:
-        if os.isatty(0) and os.tcgetpgrp(0) == os.getpgrp():
-            return 0
-    except OSError:
-        pass
-    return None
-
-
-def _give(tty: int, group: int) -> None:
-    """Put `group` in the terminal's foreground. From a background group this
-    raises SIGTTOU, which is ignored for the call, as tini does."""
-    old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-    try:
-        with contextlib.suppress(OSError):
-            os.tcsetpgrp(tty, group)
-    finally:
-        signal.signal(signal.SIGTTOU, old)
 
 
 def become(

@@ -77,6 +77,44 @@ def test_a_resume_sent_to_hlyn_alone_still_wakes_the_command():
     assert code == 0 and out == "back\n"
 
 
+def test_the_terminals_keys_reach_the_command_when_no_terminal_is_handed_over():
+    """Standard input not a terminal: the command leads a process group of
+    its own (HL-89), which no terminal signals, and the terminal's Ctrl-Z
+    and Ctrl-C reach hlyn's group only. hlyn passes them on to the
+    command's group whole (`pgroup.KEYS`): Ctrl-Z stops the command and
+    hlyn with it, the shell's resume continues both, Ctrl-C ends it."""
+    code = ("import signal, sys, time\n"
+            "signal.signal(signal.SIGINT, lambda *_: (print('heard INT', flush=True), sys.exit(3)))\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(30)\n")
+    hlyn = subprocess.Popen(confined(code), env=env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            process_group=0)
+    pid, read = hlyn.pid, hlyn.stdout.fileno()
+    try:
+        ready = os.read(read, 64).decode()
+        os.killpg(pid, signal.SIGTSTP)  # Ctrl-Z, sent to the job as a terminal sends it
+        end = time.monotonic() + 10
+        while not (seen := os.waitpid(pid, os.WNOHANG | os.WUNTRACED))[0] and time.monotonic() < end:
+            time.sleep(0.05)
+        stopped = bool(seen[0]) and os.WIFSTOPPED(seen[1])
+        os.killpg(pid, signal.SIGCONT)  # the shell's fg
+        time.sleep(0.3)
+        os.killpg(pid, signal.SIGINT)  # Ctrl-C
+        end = time.monotonic() + 30
+        while not (got := os.waitpid(pid, os.WNOHANG))[0]:
+            if time.monotonic() > end:
+                os.killpg(pid, signal.SIGKILL)
+                pytest.fail("the command never heard Ctrl-C")
+            time.sleep(0.05)
+        out = ready + os.read(read, 1024).decode()
+    finally:
+        hlyn.returncode = 0  # waited for above
+        hlyn.stdout.close()
+    code = os.waitstatus_to_exitcode(got[1])
+    print(f"stopped with the command: {stopped}; then exit {code}, said {out!r}")
+    assert stopped and out == "ready\nheard INT\n" and code == 3
+
+
 # The stop procedure (`tree.stop`, HL-17.12), against a process table of the
 # test's own: nothing forks, so each race is the same every run, on both
 # systems. Each scan moves a fake clock on by `step`. A real run's chains are
