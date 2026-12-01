@@ -112,6 +112,19 @@ def read(path, within=5.0):
 METHOD = "hlyn's descendants, its own processes left out, found in /proc (a subreaper)"
 
 
+def tier(kept: bool = False) -> dict:
+    """What the record says ends the run's processes here (HL-116.2): the
+    run's cgroup where the user's systemd makes one, else the scans, with
+    why not (this machine's own reason, or --keep-running's)."""
+    from hlyn import cgroup
+
+    if kept:
+        return {"ended_by": "scans",
+                "cgroup_why": "--keep-running: what the command leaves is left where it is"}
+    why = cgroup.manager()
+    return {"ended_by": "cgroup"} if why is None else {"ended_by": "scans", "cgroup_why": why}
+
+
 @LINUX
 @pytest.mark.parametrize("net", ["", "example.com"], ids=["plain", "hosts"])
 @pytest.mark.parametrize("exit_code", [0, 3])
@@ -123,7 +136,7 @@ def test_a_detached_program_comes_to_hlyn_and_is_counted_as_left_running(tmp_pat
         assert code == exit_code, err
         assert parent == launcher
         assert usage["left_running"] == {"value": 1, "names": [NAME], "pids": [left], "method": METHOD,
-                                         "kept": True}
+                                         "kept": True, **tier(kept=True)}
         assert not gone(left, within=0.5), "kept running"
     finally:
         os.kill(left, signal.SIGKILL)
@@ -164,7 +177,8 @@ def test_a_command_that_leaves_nothing_running_is_counted_so(tmp_path):
     code, _, usage, err, _ = launch(tmp_path, waits)
     print(f"exit {code}; usage {usage}")
     assert code == 0, err
-    assert usage["left_running"] == {"value": 0, "names": [], "pids": [], "method": METHOD, "ended": 0}
+    assert usage["left_running"] == {"value": 0, "names": [], "pids": [], "method": METHOD, "ended": 0,
+                                     **tier()}
 
 
 @LINUX
@@ -240,6 +254,8 @@ def test_a_refused_subreaper_is_said_not_counted_as_none(tmp_path):
     assert code == 0, err
     assert parent != launcher
     refused = "refused for this test"
+    # Nothing ends them, so no tier is named: not even the run's cgroup,
+    # which `ending` doesn't ask when the run's processes can't be told.
     assert usage["left_running"] == {"off": refused, "ended": 0, "unended": refused}
 
 

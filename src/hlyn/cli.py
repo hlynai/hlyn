@@ -527,7 +527,7 @@ def _machine(out: dict[str, object]) -> str:
     ]
     if linux:
         delegated = out.get("cgroup_controllers")
-        rows.append(("a cgroup of each run's own, for its memory and process limits", out.get("cgroup"),
+        rows.append(("a cgroup per run: ends it whole, holds its limits", out.get("cgroup"),
                      f": {out['cgroup_why']}" if out.get("cgroup_why") else ""))
         if out.get("cgroup") and isinstance(delegated, list):
             rows[-1] = (rows[-1][0] + f" ({' '.join(map(str, delegated))})", True, "")
@@ -628,6 +628,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         if hits:  # said whatever --no-report says: a start-up warning, as later.py's
             print(caps.warning(hits), file=sys.stderr)
     group, chosen, own = _tier(plan, chosen, own)
+    ends, unended = _ends(plan, chosen, group)
     from . import tmpfs
 
     plan, chosen, own, scratched = tmpfs.prepare(plan, chosen, own)  # --scratch (HL-17.39)
@@ -689,7 +690,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
         book.silent = quiet
         book.blocked = blocked
         failed, status = _wait(cmd, ear.grant(plan), ear, book, plan, own, keep, ticker, full, spent,
-                               chosen=chosen, group=group)
+                               chosen=chosen, group=group, ends=ends, unended=unended)
         finished = True
     finally:
         tmpfs.remove(scratched)
@@ -719,6 +720,10 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
                                       "proportional shares" if sys.platform == "darwin" else
                             "watched by hlyn: the most read; under the cap the run's RSS added "
                             "up (an upper bound), past it its PSS"}
+        if ends is not None:  # the group made only to end the run: removed as the limits' is
+            gone = ends.close()
+            if gone is not None:
+                print(f"hlyn: {gone}.", file=sys.stderr)
         if group is not None:
             oomed = _capped(group, chosen, book, spent)
         elif watched is not None:  # the most hlyn counted at once; the backstop keeps no count of refusals
@@ -851,6 +856,20 @@ def _tier(plan: Policy, chosen: limits.Limits, own: bool) -> tuple[Any, limits.L
     return made, chosen, own
 
 
+def _ends(plan: Policy, chosen: limits.Limits, group: Any) -> tuple[Any, str]:
+    """Linux: the run's cgroup only to end it (`cgroup.ending`, HL-116.2),
+    where no limit made one (`_tier`), and why there is none: the group,
+    else None and the reason, for the record. Off Linux: neither."""
+    if sys.platform != "linux" or group is not None:
+        return None, ""
+    if chosen.processes is not None or chosen.memory is not None:  # asked for the limits, and refused
+        return None, chosen.memory_why or chosen.nproc_why or "no cgroup for the limits"
+    from . import cgroup
+
+    got = cgroup.ending(plan.writes(), chosen.keep_running)
+    return (None, got) if isinstance(got, str) else (got, "")
+
+
 def _capped(group: Any, chosen: limits.Limits, book: Any, spent: Any) -> str | None:
     """After the run: what --processes refused (`pids.events`) and the most
     there were at once (`pids.peak`); whether the kernel ended the run for
@@ -958,11 +977,12 @@ def _own(grants: Policy) -> Policy:
 def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
           own: bool = False, keep: tuple[int, ...] = (), ticker: Any = None,
           full: Any = None, spent: Any = None, chosen: limits.Limits = limits.DEFAULT,
-          group: Any = None) -> tuple[bool, int]:
+          group: Any = None, ends: Any = None, unended: str = "") -> tuple[bool, int]:
     """Fork, seal and start the command, then listen until it exits, sealing
     the record as it goes (`ticker`, a `seal.Every`) and stopping the command
     if it can't be written (`full`, a `full.Full`). What it used goes to
-    `spent`, a `usage.Run`.
+    `spent`, a `usage.Run`. `group`: the run's cgroup for its limits; `ends`:
+    one made only to end it (`_ends`), or why none (`unended`).
 
     Returns whether it failed to start, and its wait status.
     """
@@ -970,6 +990,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     import signal
 
     from . import log, procns, tree  # imported now: nothing may be after the fork
+
+    joined = group if group is not None else ends  # the cgroup the command joins and is ended by
 
     # SIGCHLD wakes the wait below the moment the command exits, instead of
     # on the next poll. Set up before the fork so an instant exit is not missed.
@@ -1115,8 +1137,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                                     "made.\n      Run without --scratch")
                     mine = _own(grants) if own else grants
                     chosen.first()  # out of memory, the agent goes first (not procns's pid 1)
-                    if group is not None:
-                        group.join()  # the command alone, before its seal: hlyn's own stay out (T4)
+                    if joined is not None:
+                        joined.join()  # the command alone, before its seal: hlyn's own stay out (T4)
                     if way is None:
                         jail._spawn(cmd, mine, where, ear.tag, keep=keep, last=chosen.apply)
                     else:
@@ -1185,7 +1207,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
 
             # The run's cgroup, where it has one, ends all of it at once after
             # each kill: a chain that left the process group too (HL-116).
-            exact = group.end if group is not None else None
+            exact = joined.end if joined is not None else None
             return how(scan, tree.send, tree.named, whole=whole, exact=exact)
 
         def leftovers(scan: Any, send: Any, named: Any, grace: float = tree.GRACE,
@@ -1384,6 +1406,12 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             spent.ended(status, used)
             spent.failed = failed
             spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way, held=held)
+            # Which tier ends the run's processes (HL-116.2); none where they
+            # can't be told at all (`adopting`: `unended` says why, and the
+            # cgroup isn't asked either, `ending`).
+            if sys.platform == "linux" and adopting is None:
+                spent.left = {**spent.left, "ended_by": "cgroup" if joined is not None else "scans",
+                              **({"cgroup_why": unended} if joined is None and unended else {})}
         return failed, status
     finally:
         if child is not None and child.held():  # an error on the way: not left a zombie

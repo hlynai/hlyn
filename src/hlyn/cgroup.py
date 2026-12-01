@@ -43,6 +43,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from typing import Literal
 
 ROOT = "/sys/fs/cgroup"
 WANTED = ("memory", "pids")  # what the run's limits need of a delegated group
@@ -50,6 +51,10 @@ WAIT = 15  # seconds `systemd-run` or `busctl` may take to answer (13 and 17 ms 
 MOVED = 2.0  # seconds a process may take to show in its new scope after systemd's answer
 SETTLED = 3.0  # seconds the scope may take to be handed over whole after that: owner, then controllers
 BUSY = 1000  # tries at enabling the controllers while the kernel says EBUSY (crun: 1000 x 1 ms)
+# Seconds systemd may take to answer for a group made only to end the run
+# (`ending`): every run on a machine with a user manager asks, and falling
+# back costs nothing but exactness, so a slow bus can't hold each run 15 s.
+QUICK = 2
 
 
 def manager(env: Mapping[str, str] = os.environ,
@@ -91,10 +96,10 @@ def wrap(argv: list[str]) -> list[str]:
     return ["systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes", "--", *argv]
 
 
-def attach(pid: int) -> str | None:
+def attach(pid: int, wait: float = WAIT) -> str | None:
     """Put the running process `pid` in a new delegated scope of its own
-    (`busctl`, on the session bus). Why not, or None once `/proc/PID/cgroup`
-    names the new scope."""
+    (`busctl`, on the session bus), systemd given `wait` seconds to answer.
+    Why not, or None once `/proc/PID/cgroup` names the new scope."""
     name = f"hlyn-{pid}-{secrets.token_hex(4)}.scope"
     argv = ["busctl", "--user", "call", "org.freedesktop.systemd1",
             "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit",
@@ -104,7 +109,7 @@ def attach(pid: int) -> str | None:
             "MemoryAccounting", "b", "true", "TasksAccounting", "b", "true", "0"]
     try:
         done = subprocess.run(  # noqa: S603 - systemd's own tool, fixed arguments and this pid
-            argv, capture_output=True, text=True, timeout=WAIT, check=False)
+            argv, capture_output=True, text=True, timeout=wait, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"systemd did not answer: {exc}"
     if done.returncode != 0:
@@ -149,7 +154,7 @@ def here(proc: str = "/proc/self/cgroup", root: str = ROOT) -> dict[str, object]
     return {"ok": True, "path": path, "controllers": controllers, "offered": offered}
 
 
-def _settled(proc: str = "/proc/self/cgroup") -> dict[str, object]:
+def _settled(proc: str = "/proc/self/cgroup", wanted: tuple[str, ...] = WANTED) -> dict[str, object]:
     """`here`, once the scope is handed over whole, or what it says after
     SETTLED seconds: systemd moves the process in first, then gives the
     scope's folder to the user and its controllers (measured, now and then on
@@ -157,18 +162,20 @@ def _settled(proc: str = "/proc/self/cgroup") -> dict[str, object]:
     memory, pids"). Only a failure waits."""
     end = time.monotonic() + SETTLED
     got = here(proc)
-    while _checked(got) is not None and time.monotonic() < end:
+    while _checked(got, wanted) is not None and time.monotonic() < end:
         time.sleep(0.01)
         got = here(proc)
     return got
 
 
-def _checked(got: dict[str, object]) -> str | None:
-    """Why a scope `here` saw can't hold a run's limits, or None."""
+def _checked(got: dict[str, object], wanted: tuple[str, ...] = WANTED) -> str | None:
+    """Why a scope `here` saw can't serve: delegated to this user with the
+    controllers `wanted` (a run's limits need memory and pids; ending it,
+    none: `cgroup.kill` is the core's own). None when it can."""
     if not got.get("ok"):
         return str(got.get("why"))
     controllers = got.get("controllers")
-    missing = [name for name in WANTED if not isinstance(controllers, list) or name not in controllers]
+    missing = [name for name in wanted if not isinstance(controllers, list) or name not in controllers]
     if not missing:
         return None
     return (f"the scope was delegated without {', '.join(missing)} "
@@ -215,13 +222,15 @@ class Group:
         self.run = os.path.join(folder, "run")
 
     @classmethod
-    def make(cls) -> Group | str:
-        """Put this process in a scope of its own and divide it, or why not."""
-        why = manager() or attach(os.getpid())
+    def make(cls, wanted: tuple[str, ...] = WANTED, wait: float = WAIT) -> Group | str:
+        """Put this process in a scope of its own and divide it, with the
+        controllers `wanted` handed down to its groups, or why not. `wait`:
+        the seconds systemd may take to answer."""
+        why = manager() or attach(os.getpid(), wait=wait)
         if why is not None:
             return why
-        got = _settled()
-        why = _checked(got)
+        got = _settled(wanted=wanted)
+        why = _checked(got, wanted)
         if why is not None:
             return why
         group = cls(ROOT + str(got["path"]))
@@ -229,19 +238,20 @@ class Group:
             os.mkdir(group.hlyn)
             with open(os.path.join(group.hlyn, "cgroup.procs"), "w", encoding="ascii") as fh:
                 fh.write(str(os.getpid()))
-            group._enable()
+            if wanted:
+                group._enable(wanted)
             os.mkdir(group.run)
         except OSError as exc:
             return f"hlyn couldn't divide its scope {group.folder}: {exc.strerror or exc}"
         return group
 
-    def _enable(self) -> None:
-        """Hand memory and pids down to the scope's groups, once no process
-        is in the scope's own (until then the kernel says EBUSY)."""
+    def _enable(self, wanted: tuple[str, ...] = WANTED) -> None:
+        """Hand the controllers `wanted` down to the scope's groups, once no
+        process is in the scope's own (until then the kernel says EBUSY)."""
         for _ in range(BUSY):
             try:
                 with open(os.path.join(self.folder, "cgroup.subtree_control"), "w", encoding="ascii") as fh:
-                    fh.write(" ".join(f"+{name}" for name in WANTED))
+                    fh.write(" ".join(f"+{name}" for name in wanted))
                 return
             except OSError as exc:
                 if exc.errno != errno.EBUSY:
@@ -322,6 +332,29 @@ class Group:
                     return f"its group {self.run} was left: {exc.strerror}"
                 time.sleep(0.01)
         return f"its group {self.run} was left: processes are still in it"
+
+
+def ending(writes: tuple[str, ...] | Literal[True], kept: bool) -> Group | str:
+    """A run with no limit that needs a cgroup still has one where the
+    user's systemd can make it, only to end the run (HL-116): `cgroup.kill`
+    ends every process in `run/` at once, a fork-and-exit chain that left
+    the command's process group and outruns every scan too. No controller is
+    needed for that, so none is asked for (a scope delegated without memory
+    would cost each run SETTLED seconds, then be lost), and systemd is given
+    QUICK seconds: without the group a run is ended as before, by its
+    process group and /proc scans. Why not, said in the record:
+    - `kept` (--keep-running): nothing is ended at the command's end, and
+      a scope kept for its programs would never be swept (`kept/`);
+    - a write grant covering /sys/fs/cgroup: the command could move itself
+      out of `run/`, so its kill would end what remains and claim all (T43).
+    The group, or why not."""
+    if kept:
+        return "--keep-running: what the command leaves is left where it is"
+    covering = [w for w in writes if w == ROOT or ROOT.startswith(w.rstrip("/") + "/")] \
+        if writes is not True else ["(everything)"]
+    if covering:
+        return f"--write {covering[0]} covers {ROOT}, where the command could leave its group"
+    return Group.make(wanted=(), wait=QUICK)
 
 
 KEPT = "kept"  # an empty group in a scope whose programs --keep-running kept: not swept

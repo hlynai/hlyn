@@ -62,7 +62,7 @@ def test_probe_says_it_in_a_row():
     done = subprocess.run([sys.executable, "-m", "hlyn.cli", "probe"], capture_output=True, text=True,
                           timeout=60, check=False, env={**os.environ, "PYTHONPATH": SRC})
     print(done.stdout)
-    row = [line for line in done.stdout.splitlines() if "cgroup of each run" in line]
+    row = [line for line in done.stdout.splitlines() if "a cgroup per run" in line]
     assert len(row) == 1 and row[0].lstrip().startswith("yes ") and "memory" in row[0] and "pids" in row[0]
 
 
@@ -143,7 +143,7 @@ def test_probe_says_why_not_where_there_is_no_user_manager():
     done = subprocess.run([sys.executable, "-m", "hlyn.cli", "probe", "--quick"], capture_output=True,
                           text=True, timeout=60, check=False, env={**os.environ, "PYTHONPATH": SRC})
     print(done.stdout)
-    row = [line for line in done.stdout.splitlines() if "cgroup of each run" in line]
+    row = [line for line in done.stdout.splitlines() if "a cgroup per run" in line]
     assert len(row) == 1 and row[0].lstrip().startswith("no ")
     assert row[0].endswith(f": {cgroup.manager()}")
 

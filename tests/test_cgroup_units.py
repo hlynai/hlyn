@@ -240,9 +240,9 @@ def test_probe_says_a_refused_scope(monkeypatch):
                                                                        "no words of its own")])
 def test_a_scope_that_cant_be_divided_says_why(monkeypatch, tmp_path, exc, said):
     monkeypatch.setattr(cgroup, "manager", lambda: None)
-    monkeypatch.setattr(cgroup, "attach", lambda pid: None)
-    monkeypatch.setattr(cgroup, "_settled", lambda: {"ok": True, "path": "/s.scope",
-                                                     "controllers": ["memory", "pids"]})
+    monkeypatch.setattr(cgroup, "attach", lambda pid, wait: None)
+    monkeypatch.setattr(cgroup, "_settled", lambda wanted: {"ok": True, "path": "/s.scope",
+                                                            "controllers": ["memory", "pids"]})
     monkeypatch.setattr(cgroup, "ROOT", str(tmp_path))
 
     def refuse(path, *a, **k):
@@ -437,9 +437,9 @@ def test_off_linux_there_is_no_cgroup_tier(monkeypatch):
 
 def test_a_scope_without_its_controllers_is_never_divided(monkeypatch, tmp_path):
     monkeypatch.setattr(cgroup, "manager", lambda: None)
-    monkeypatch.setattr(cgroup, "attach", lambda pid: None)
+    monkeypatch.setattr(cgroup, "attach", lambda pid, wait: None)
     scope = {"ok": True, "path": "/s.scope", "controllers": ["cpu"], "offered": ""}
-    monkeypatch.setattr(cgroup, "_settled", lambda: scope)
+    monkeypatch.setattr(cgroup, "_settled", lambda wanted: scope)
     monkeypatch.setattr(cgroup, "ROOT", str(tmp_path))
     monkeypatch.setattr(cgroup.os, "mkdir", lambda *a: pytest.fail("divided a scope that can't hold limits"))
     assert cgroup.Group.make() == ("the scope was delegated without memory, pids "
@@ -540,3 +540,49 @@ def test_end_kills_run_at_once_waits_for_it_to_empty_then_each_thread(monkeypatc
     assert got == want and sent == killed and round(clock.now - began, 2) == waited
     assert (tmp_path / "run" / "pids.max").read_text() == "0"
     assert asked in ("1", None)
+
+
+# --- ending: a group only to end the run (HL-116.2) ------------------------
+
+def test_a_group_only_to_end_the_run_asks_for_no_controller_and_waits_2_seconds(monkeypatch, tmp_path):
+    """Made with nothing handed down (`cgroup.kill` needs no controller), and
+    taken from a scope delegated with none, which a run's limits refuse (the
+    twin, `test_a_scope_without_its_controllers_is_never_divided`); systemd
+    is given QUICK seconds, the limits' group WAIT."""
+    asked: list = []
+    monkeypatch.setattr(cgroup, "manager", lambda: None)
+    monkeypatch.setattr(cgroup, "attach", lambda pid, wait: asked.append(wait))
+    bare = {"ok": True, "path": "/s.scope", "controllers": [], "offered": ""}
+    monkeypatch.setattr(cgroup, "_settled", lambda wanted: asked.append(wanted) or bare)
+    monkeypatch.setattr(cgroup, "ROOT", str(tmp_path))
+    os.mkdir(tmp_path / "s.scope")
+    writes = Writes(monkeypatch, [])
+    got = cgroup.ending(("/home/me/work",), kept=False)
+    print(got, asked, writes.written)
+    assert isinstance(got, cgroup.Group) and got.run == f"{tmp_path}/s.scope/run"
+    assert asked == [cgroup.QUICK, ()] and cgroup.QUICK == 2
+    assert writes.written == [(f"{tmp_path}/s.scope/hlyn/cgroup.procs", str(os.getpid()))], "none handed down"
+    assert cgroup._checked(bare, ()) is None
+    assert cgroup._checked(bare) == ("the scope was delegated without memory, pids "
+                                     "(its slice hands down: nothing)")
+
+
+LEAVES = "covers /sys/fs/cgroup, where the command could leave its group"
+
+
+@pytest.mark.parametrize(("writes", "kept", "why"), [
+    (("/home/me/work",), True, "--keep-running: what the command leaves is left where it is"),
+    (("/sys/fs/cgroup",), False, f"--write /sys/fs/cgroup {LEAVES}"),
+    (("/home/me", "/sys/"), False, f"--write /sys/ {LEAVES}"),
+    (("/",), False, f"--write / {LEAVES}"),
+    (True, False, f"--write (everything) {LEAVES}")],
+    ids=["kept", "the-tree", "a-parent", "root", "everything"])
+def test_no_group_to_end_the_run_where_it_would_claim_too_much(monkeypatch, writes, kept, why):
+    """--keep-running ends nothing at the command's end, and its kept scope
+    is never swept; a write grant over /sys/fs/cgroup lets the command move
+    itself out of `run/` (T43). systemd isn't asked; the reason goes to the
+    record. The twin: a grant elsewhere gets its group (above)."""
+    monkeypatch.setattr(cgroup.Group, "make", classmethod(lambda cls, **k: pytest.fail("asked systemd")))
+    got = cgroup.ending(writes, kept)
+    print(got)
+    assert got == why

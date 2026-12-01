@@ -61,6 +61,12 @@ def env() -> dict[str, str]:
     return {**os.environ, "PYTHONPATH": SRC}
 
 
+def unmanaged() -> dict[str, str]:
+    """`env()` with no user session to ask systemd in: no cgroup of the
+    run's own (`cgroup.manager`), as on a machine without one."""
+    return {k: v for k, v in env().items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+
+
 def alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -417,7 +423,8 @@ BLIND = ("import sys\nfrom hlyn import cli, tree\n"
          "sys.exit(cli.main(sys.argv[1:]))\n")
 
 
-def blind_run(*flags: str, leave: bool = False) -> tuple[int, int, str, str, bool, bool]:
+def blind_run(*flags: str, leave: bool = False,
+              environ: dict[str, str] | None = None) -> tuple[int, int, str, str, bool, bool]:
     """One run, its scans blind, in a process group it shares with a
     program of this test's (as a shell's job shares one with hlyn). Returns
     hlyn's status, the chain's beats 50 ms or more after hlyn returned, what
@@ -433,7 +440,7 @@ def blind_run(*flags: str, leave: bool = False) -> tuple[int, int, str, str, boo
             chain = [sys.executable, script, seconds, told, "slow", *(["leave"] if leave else [])]
             done = subprocess.run([sys.executable, "-c", BLIND, "run", "--no-log", "--write", out, *flags,
                                    "--", *chain], capture_output=True, text=True, timeout=60, check=False,
-                                  env=env(), process_group=outsider.pid)
+                                  env=environ or env(), process_group=outsider.pid)
             returned = time.time()
             group = int(done.stdout.split()[0])
             time.sleep(0.3)
@@ -470,12 +477,14 @@ def test_a_chain_no_scan_finds_is_ended_by_its_process_group():
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not cgroup_ok(), reason="no cgroup of the run's own here")
-def test_a_chain_that_leaves_the_group_is_ended_by_the_runs_cgroup():
+@pytest.mark.parametrize("flags", [("--memory", "4GB"), ()], ids=["its-limits-cgroup", "by-default"])
+def test_a_chain_that_leaves_the_group_is_ended_by_the_runs_cgroup(flags):
     """HL-116: the same chain, each link leaving the group, the scans blind,
-    in a run that has a cgroup of its own (--memory asks for one): the
-    stop's cgroup.kill ends it, setsid or not, and nothing of it beats once
-    hlyn returns. The twin, with no cgroup: the test below."""
-    status, beats, said, why, survived, _ = blind_run("--memory", "4GB", leave=True)
+    in a run that has a cgroup of its own: the one --memory asks for, or,
+    with no limit, the one every run has where the user's systemd makes it
+    (HL-116.2). The stop's cgroup.kill ends it, setsid or not, and nothing
+    of it beats once hlyn returns. The twin, with no cgroup: the test below."""
+    status, beats, said, why, survived, _ = blind_run(*flags, leave=True)
     print(f"exit {status}; the chain beat {beats} times after hlyn returned; said {said!r}; "
           f"the chain said {why!r}; hlyn's group's program survived {survived}")
     assert status == 0 and beats == 0 and survived
@@ -511,17 +520,18 @@ def threads_named(name: str) -> list[str]:
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not cgroup_ok(), reason="no cgroup of the run's own here")
-@pytest.mark.parametrize("cgroup", [True, False], ids=["its-cgroup", "no-cgroup"])
-def test_a_process_whose_main_thread_exited_is_ended_by_the_runs_cgroup(cgroup):
+@pytest.mark.parametrize(("flags", "cgroup"), [(["--memory", "4GB"], True), ([], True), ([], False)],
+                         ids=["its-cgroup", "by-default", "no-cgroup"])
+def test_a_process_whose_main_thread_exited_is_ended_by_the_runs_cgroup(flags, cgroup):
     """HL-116: left by the command, the scans blind: `cgroup.kill` misses
-    it, and the cgroup's pass over each thread ends it. The twin: with no
-    cgroup nothing reaches it, and it runs on."""
+    it, and the cgroup's pass over each thread ends it, the limits' cgroup
+    or the one every run has by default (HL-116.2). The twin: with no user
+    manager to make a cgroup nothing reaches it, and it runs on."""
     name = f"hl-lead-{os.getpid() % 100000}"
-    flags = ["--memory", "4GB"] if cgroup else []
     with tempfile.TemporaryDirectory() as out:
         done = subprocess.run([sys.executable, "-c", BLIND, "run", "--no-log", "--write", out, *flags, "--",
                                sys.executable, "-c", LEADERLESS, name], capture_output=True, text=True,
-                              timeout=60, check=False, env=env(), process_group=0)
+                              timeout=60, check=False, env=env() if cgroup else unmanaged(), process_group=0)
     time.sleep(0.3)
     found = threads_named(name)
     for each in found:
@@ -535,8 +545,43 @@ def test_a_chain_that_leaves_the_group_is_not_reached_by_it():
     """What the group can't do: each link leaves it (`setsid`), and with the
     scans blind nothing ends the chain (it ends by itself, 3 s on). Unblinded
     the scans are all there is for such a chain (SECURITY.md); where they are
-    outrun, only a cgroup or the run's own pid namespace ends it (HL-116)."""
-    status, beats, said, why, survived, _ = blind_run(leave=True)
+    outrun, only a cgroup or the run's own pid namespace ends it (HL-116).
+    No user manager here: where one runs, every run has a cgroup (above)."""
+    status, beats, said, why, survived, _ = blind_run(leave=True, environ=unmanaged())
     print(f"exit {status}; the chain beat {beats} times after hlyn returned; said {said!r}; "
           f"the chain said {why!r}; hlyn's group's program survived {survived}")
     assert status == 0 and beats and survived
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux's tiers; macOS's is its canary")
+@pytest.mark.parametrize(("flags", "managed", "want"), [
+    ((), True, "cgroup"), (("--keep-running",), True, "--keep-running"), ((), False, "no user session")],
+    ids=["by-default", "keep-running", "no-user-manager"])
+def test_the_record_says_which_tier_ends_the_runs_programs(tmp_path, flags, managed, want):
+    """HL-116.2: `left_running.ended_by` is `cgroup` where the run had one to
+    end it with, else `scans` (its process group and /proc), and
+    `cgroup_why` says why not. Where no user manager runs at all (Docker),
+    every case is `scans` with systemd's absence said."""
+    import json
+
+    log = tmp_path / "run.jsonl"
+    starts = "import sys\nfrom hlyn.cli import main\nsys.exit(main())"
+    done = subprocess.run([sys.executable, "-c", starts, "run", "--log", str(log), *flags, "--", "true"],
+                          capture_output=True, text=True, timeout=60, check=False,
+                          env=env() if managed else unmanaged())
+    print(f"exit {done.returncode}; said {done.stderr!r}")
+    assert done.returncode == 0
+    row = next(json.loads(line) for line in log.read_text().splitlines() if '"kind": "usage"' in line)
+    left = row["left_running"]
+    print(f"left_running {left}")
+    from hlyn import cgroup
+
+    if not managed:  # this machine's own reason, as `cgroup.manager` gives it in the run's environment
+        assert left["ended_by"] == "scans" and left["cgroup_why"] == cgroup.manager(unmanaged())
+        assert want in left["cgroup_why"] or not cgroup_ok()  # a user manager here: none, for this run
+    elif want == "cgroup" and not cgroup_ok():
+        assert left["ended_by"] == "scans" and left["cgroup_why"] == cgroup.manager()
+    elif want == "cgroup":
+        assert left["ended_by"] == "cgroup" and "cgroup_why" not in left
+    else:
+        assert left["ended_by"] == "scans" and want in left["cgroup_why"]
