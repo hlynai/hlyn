@@ -613,13 +613,19 @@ def test_by_default_a_detached_child_is_ended_with_the_command(tmp_path):
     script = tmp_path / "linger.py"
     script.write_text(
         "import os, sys, time\n"
-        "if os.fork():\n    os._exit(0)\n"
-        "os.setsid()\n"
-        "null = os.open(os.devnull, os.O_RDWR)\n"
-        "for fd in (0, 1, 2):\n    os.dup2(null, fd)\n"
-        "if os.fork():\n    os._exit(0)\n"
-        "open(sys.argv[1] + '/pid', 'w').write(str(os.getpid()))\n"
-        "time.sleep(60)\n"
+        "if os.fork() == 0:\n"
+        "    os.setsid()\n"
+        "    null = os.open(os.devnull, os.O_RDWR)\n"
+        "    for fd in (0, 1, 2):\n        os.dup2(null, fd)\n"
+        "    if os.fork():\n        os._exit(0)\n"
+        "    open(sys.argv[1] + '/pid.new', 'w').write(str(os.getpid()))\n"
+        "    os.rename(sys.argv[1] + '/pid.new', sys.argv[1] + '/pid')  # whole, or not there\n"
+        "    time.sleep(60)\n"
+        "    os._exit(0)\n"
+        "# The command ends once its child has said its pid: ended before, the\n"
+        "# test had nothing to look for (an empty pid file, root bed, 2026-12-01).\n"
+        "end = time.time() + 10\n"
+        "while not os.path.exists(sys.argv[1] + '/pid') and time.time() < end:\n    time.sleep(0.02)\n"
     )
     done = hlyn("run", "--no-log", "--write", str(out), "--read", str(script), "--",
                 sys.executable, str(script), str(out))
