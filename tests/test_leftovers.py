@@ -319,6 +319,22 @@ def test_the_ending_reaps_what_the_chain_leaves_as_it_goes():
     on through the 2 s grace, its zombies coming all along. The stop kills
     it, then scans for a second: in hlyn's last 0.5 s nothing of it waits,
     but the launcher's own child, held unreaped to the last (`pgroup`)."""
+    for tries in range(1, 6):
+        status, most, last, each, said, words = reaped_run()
+        print(f"run {tries}: exit {status}; zombies under hlyn, most each 0.1 s: {each}")
+        print(f"most {most}, in its last 0.5 s {last}; said {said!r}; the chain said {words!r}")
+        assert status == 0 and last <= 1
+        if most >= 50:
+            break
+    # Where the ending's first look misses the chain, the stop freezes it at
+    # once and nothing piles: such a run shows nothing either way.
+    assert most >= 50, "no run of 5 left a pile to reap: the test proves nothing"
+
+
+def reaped_run() -> tuple[int, int, int, dict[float, int], str, str]:
+    """One run leaving a chain deaf to SIGTERM; zombies under hlyn sampled
+    every 2 ms: its exit, the most at once, the most in its last 0.5 s, the
+    most each 0.1 s, what it said, and the chain's words."""
     with tempfile.TemporaryDirectory() as out:
         told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
         with open(script, "w") as fh:
@@ -336,17 +352,13 @@ def test_the_ending_reaps_what_the_chain_leaves_as_it_goes():
         group = int(hlyn.stdout.read().split()[0])
         chain_swept(group, told)
         words = chain_said(told)
-    most = max(count for _, count in seen)
-    last = max(count for at, count in seen if at > returned - 0.5)
     each: dict[float, int] = {}
     for at, count in seen:
         tenth = round(at - seen[0][0], 1)
         each[tenth] = max(each.get(tenth, 0), count)
-    print(f"exit {hlyn.returncode}; zombies under hlyn, most each 0.1 s: {each}")
-    print(f"most {most}, in its last 0.5 s {last}; said {said!r}; the chain said {words!r}")
-    assert hlyn.returncode == 0
-    assert most >= 50, "the chain left no pile to reap: the test proves nothing"
-    assert last <= 1
+    most = max(count for _, count in seen)
+    last = max(count for at, count in seen if at > returned - 0.5)
+    return hlyn.returncode, most, last, each, said, words
 
 
 def test_the_kill_lines_stop_a_kept_chain():
