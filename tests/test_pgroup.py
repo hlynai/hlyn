@@ -249,3 +249,29 @@ def test_the_keep_running_count_never_reaps_the_held_child(monkeypatch):
     cli._count(None, tree.Helpers(), None, None, None, None, kept=True, held=tree.Held(4242))
     print(asked[:4], len(asked))
     assert asked and all(skip == 4242 for _, skip in asked)
+
+
+@held_only
+@pytest.mark.parametrize("exited", [True, False], ids=["exited-between", "no-exit-to-see"])
+def test_an_exit_between_the_two_looks_is_an_exit(monkeypatch, exited):
+    """`event` looks for an exit (kept), then for a stop (taken). Exited in
+    between, the child is a zombie, and Linux answers a wait for stops only
+    with ECHILD: hlyn exited 1 with that traceback, 1 run in 300 on the root
+    bed. It is an exit. The twin: ECHILD with no exit to see is raised."""
+    # waitid_result: pid, uid, signo, status, code
+    gone = os.waitid_result((4242, os.getuid(), signal.SIGCHLD, 0, os.CLD_EXITED))
+    looks: list[int] = []
+
+    def waitid(idtype, pid, options):
+        looks.append(options)
+        if options & os.WSTOPPED:
+            raise ChildProcessError(errno.ECHILD, "No child processes")
+        return gone if exited and len(looks) > 1 else None
+
+    monkeypatch.setattr(pgroup.os, "waitid", waitid)
+    try:
+        got = pgroup.Child(4242).event()
+    except ChildProcessError as exc:
+        got = f"raised {exc.errno}"
+    print(f"{got} after {len(looks)} looks")
+    assert got == ("exit" if exited else f"raised {errno.ECHILD}") and len(looks) == 3

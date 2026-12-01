@@ -114,7 +114,17 @@ class Child:
             seen = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if seen is not None and seen.si_code in _EXITS:
                 return "exit"
-            got = os.waitid(os.P_PID, self.pid, os.WSTOPPED | resumes | os.WNOHANG)
+            try:
+                got = os.waitid(os.P_PID, self.pid, os.WSTOPPED | resumes | os.WNOHANG)
+            except ChildProcessError:
+                # It exited between the two: asked for stops only, Linux
+                # answers ECHILD for a child that is a zombie (the kernel's
+                # wait_task_zombie wants WEXITED). hlyn exited 1 with this
+                # traceback, 1 run in 300 on the root bed (2026-12-02).
+                seen = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if seen is not None and seen.si_code in _EXITS:
+                    return "exit"
+                raise
             if got is None:
                 return None
             return "continue" if got.si_code == os.CLD_CONTINUED else "stop"
