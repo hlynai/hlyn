@@ -1335,18 +1335,15 @@ def test_hlyn_run_json_names_why_a_proxy_blocked_a_host(tmp_path):
 
 
 @pytest.mark.parametrize(("leftovers", "want"), [
-    ({"value": 2, "names": ["a", "b"], "ended": 2, "ended_names": ["a", "b"]},
-     "hlyn: ended 2 programs the command left running: a, b."),
-    ({"value": 0, "names": [], "ended": 3, "ended_names": ["sh", "sh", "sh"]},
-     "hlyn: ended 3 programs the command left running: sh, sh, sh."),
-    ({"value": 1, "names": ["sh"], "ended": 1, "ended_names": []},
-     "hlyn: ended 1 program the command left running."),
-], ids=["as-counted", "the-count-missed-a-chain", "found-only-by-the-stop"])
+    ({"value": 2, "names": ["a", "b"], "ended": 2}, "hlyn: ended 2 programs the command left running: a, b."),
+    ({"value": 0, "names": [], "ended": 3}, "hlyn: ended 3 programs the command left running."),
+    ({"value": 1, "names": ["sh"], "ended": 4}, "hlyn: ended 4 programs the command left running."),
+], ids=["as-counted", "the-count-missed-a-chain", "the-count-saw-fewer"])
 def test_the_ended_row_says_what_the_ending_ended(leftovers, want):
     """HL-89: the count before the ending is one scan and can miss a
-    fork-and-exit chain the ending then finds; the row says what was ended,
-    by the ending's own count and names, and no empty list (it said `ended
-    0 programs the command left running: .` on the systemd bed)."""
+    fork-and-exit chain the ending then finds; the row says how many were
+    ended, and the count's names only where it agrees (it said `ended 0
+    programs the command left running: .` on the systemd bed)."""
     report = Report(Policy())
     report.leftovers = leftovers
     rows = report._left()

@@ -1126,7 +1126,9 @@ class Report:
         elif got.get("ended"):
             # What the ending ended, not the count before it: one scan there
             # can miss a fork-and-exit chain the ending then finds (HL-89).
-            ended, which = got["ended"], ", ".join(got.get("ended_names") or [])
+            # Its names only where the two agree; the record keeps both.
+            ended = got["ended"]
+            which = names if count == ended else ""
             said = f"{ended} program{'s' if ended != 1 else ''} the command left running"
             rows += [f"hlyn: ended {said}{': ' + which if which else ''}.",
                      "      Keep them with --keep-running"]
