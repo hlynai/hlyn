@@ -10,6 +10,7 @@ in 30, Linux 4). It now wakes the gate only when nothing else did.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -77,6 +78,82 @@ def test_a_resume_sent_to_hlyn_alone_still_wakes_the_command():
     assert code == 0 and out == "back\n"
 
 
+def states(root: int) -> str:
+    """Each process from `root` down (Linux): pid, group, state, and its
+    pending, blocked, ignored and caught signals. Elsewhere, `root` only."""
+    if sys.platform != "linux":
+        return f"{root} (Linux only)"
+    rows, todo = [], [root]
+    while todo:
+        pid = todo.pop()
+        fields = {}
+        try:
+            with open(f"/proc/{pid}/status") as fh:
+                for line in fh:
+                    key, _, value = line.partition(":")
+                    if key in ("State", "SigPnd", "ShdPnd", "SigBlk", "SigIgn", "SigCgt", "NSpgid"):
+                        fields[key] = value.split()[0]
+            todo += tree.children(pid)
+        except OSError:
+            fields["gone"] = "yes"
+        rows.append(f"{pid} {fields}")
+    return "\n".join(rows)
+
+
+def test_ctrl_z_sent_to_hlyn_alone_stops_the_whole_run():
+    """`kill -TSTP` to hlyn's pid: hlyn passes it on, as it does SIGTERM,
+    and stops only once the command has; never first (the shell would take
+    the job for stopped while the command ran). The command ticks every
+    20 ms: none while stopped; the twin, the shell's resume, and it ticks
+    again; then Ctrl-C ends it."""
+    code = ("import signal, sys, time\n"
+            "signal.signal(signal.SIGINT, lambda *_: (print('heard INT', flush=True), sys.exit(3)))\n"
+            "print('ready', flush=True)\n"
+            "while True:\n"
+            "    print('tick', flush=True)\n"
+            "    time.sleep(0.02)\n")
+    hlyn = subprocess.Popen(confined(code), env=env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            process_group=0)
+    pid, read = hlyn.pid, hlyn.stdout.fileno()
+    os.set_blocking(read, False)
+
+    def ticks(wait: float) -> int:
+        time.sleep(wait)
+        got = b""
+        with contextlib.suppress(BlockingIOError):
+            while chunk := os.read(read, 65536):
+                got += chunk
+        return got.count(b"tick")
+
+    try:
+        while not ticks(0.05):
+            pass
+        os.kill(pid, signal.SIGTSTP)  # hlyn alone
+        end = time.monotonic() + 10
+        while not (seen := os.waitpid(pid, os.WNOHANG | os.WUNTRACED))[0] and time.monotonic() < end:
+            time.sleep(0.001)
+        stopped = bool(seen[0]) and os.WIFSTOPPED(seen[1])
+        ticks(0.05)  # what was on its way
+        while_stopped = ticks(0.5)
+        os.killpg(pid, signal.SIGCONT)  # the shell's fg
+        resumed = ticks(0.5)
+        os.killpg(pid, signal.SIGINT)
+        end = time.monotonic() + 30
+        while not (got := os.waitpid(pid, os.WNOHANG))[0]:
+            if time.monotonic() > end:
+                found = states(pid)
+                os.killpg(pid, signal.SIGKILL)
+                pytest.fail(f"the command never heard Ctrl-C; the run:\n{found}")
+            time.sleep(0.05)
+    finally:
+        hlyn.returncode = 0  # waited for above
+        hlyn.stdout.close()
+    ended = os.waitstatus_to_exitcode(got[1])
+    print(f"hlyn stopped: {stopped}; ticks while stopped {while_stopped}, after the resume {resumed}; "
+          f"exit {ended}")
+    assert stopped and while_stopped == 0 and resumed > 5 and ended == 3
+
+
 def test_the_terminals_keys_reach_the_command_when_no_terminal_is_handed_over():
     """Standard input not a terminal: the command leads a process group of
     its own (HL-89), which no terminal signals, and the terminal's Ctrl-Z
@@ -95,24 +172,30 @@ def test_the_terminals_keys_reach_the_command_when_no_terminal_is_handed_over():
         os.killpg(pid, signal.SIGTSTP)  # Ctrl-Z, sent to the job as a terminal sends it
         end = time.monotonic() + 10
         while not (seen := os.waitpid(pid, os.WNOHANG | os.WUNTRACED))[0] and time.monotonic() < end:
-            time.sleep(0.05)
+            time.sleep(0.001)  # a shell sees the stop at once
         stopped = bool(seen[0]) and os.WIFSTOPPED(seen[1])
-        os.killpg(pid, signal.SIGCONT)  # the shell's fg
+        # A shell knows hlyn only: once hlyn has stopped, the job has, and
+        # fg may come at once. So everything below hlyn must have stopped
+        # first (Linux: its gate; it once hadn't, and the run stayed stopped).
+        below = states(pid).splitlines()[1:]
+        os.killpg(pid, signal.SIGCONT)  # the shell's fg, at once
         time.sleep(0.3)
         os.killpg(pid, signal.SIGINT)  # Ctrl-C
         end = time.monotonic() + 30
         while not (got := os.waitpid(pid, os.WNOHANG))[0]:
             if time.monotonic() > end:
+                found = states(pid)
                 os.killpg(pid, signal.SIGKILL)
-                pytest.fail("the command never heard Ctrl-C")
+                pytest.fail(f"the command never heard Ctrl-C; stopped with it {stopped}; the run:\n{found}")
             time.sleep(0.05)
         out = ready + os.read(read, 1024).decode()
     finally:
         hlyn.returncode = 0  # waited for above
         hlyn.stdout.close()
     code = os.waitstatus_to_exitcode(got[1])
-    print(f"stopped with the command: {stopped}; then exit {code}, said {out!r}")
+    print(f"stopped with the command: {stopped}; below it then: {below}; then exit {code}, said {out!r}")
     assert stopped and out == "ready\nheard INT\n" and code == 3
+    assert (below or sys.platform != "linux") and all("'State': 'T'" in row for row in below)
 
 
 # The stop procedure (`tree.stop`, HL-17.12), against a process table of the

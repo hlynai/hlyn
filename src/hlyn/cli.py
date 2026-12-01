@@ -1254,6 +1254,17 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             for sig in pgroup.KEYS:
                 restore.setdefault(sig, signal.getsignal(sig))
                 signal.signal(sig, lambda num, _frame: whole(num))
+        elif way is not None or minded:
+            # Ctrl-Z reaching this process (hlyn's group, with no terminal
+            # handed over; or hlyn alone) is passed to the gate, which passes
+            # it on and stops with the command; this process stops when it
+            # sees that (the loop below), never first. Stopped at once by
+            # default, it told the shell the job had stopped while the gate
+            # still ran: a quick `fg` came before the gate stopped, the gate
+            # stopped after it, and the run stayed stopped (CI x86_64
+            # 2026-12-01; the bed, 2 runs of 120); sent to hlyn alone, the
+            # command ran on.
+            restore.setdefault(signal.SIGTSTP, signal.signal(signal.SIGTSTP, forward))
 
         if not isinstance(plan.log, str):  # a file: from the start (`_launch`)
             _log(plan)

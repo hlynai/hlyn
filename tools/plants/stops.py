@@ -3,7 +3,7 @@
 its own test. Run: python3 tools/plant.py tools/plants/stops.py"""
 
 ARGS = ["tests/test_stops.py", "tests/test_canary.py", "tests/test_tree.py",
-        "-k", "scans or chain or kill or wont_die or quiet or mid_scan or told_before"]
+        "-k", "scans or chain or kill or wont_die or quiet or mid_scan or told_before or alone_stops"]
 
 TREE, CANARY = "src/hlyn/tree.py", "src/hlyn/canary.py"
 LOOP = "        while (quiet < 10 or time.monotonic() - since < quiet_for) and time.monotonic() < deadline:"
@@ -33,6 +33,11 @@ def plant(name, file, old, new, *expect, on=None):
 
 
 PLANTS = [
+    # Linux before 7.1: a gate stands before every `hlyn run`; behind it,
+    # hlyn stopped on Ctrl-Z by itself, before the command (CI 2026-12-01).
+    plant("hlyn stops on Ctrl-Z before the gate has", "src/hlyn/cli.py",
+          "            restore.setdefault(signal.SIGTSTP, signal.signal(signal.SIGTSTP, forward))\n",
+          "            pass\n", "test_ctrl_z_sent_to_hlyn_alone_stops_the_whole_run", on="linux"),
     plant("quiet after three scans", TREE, LOOP, LOOP.replace("quiet < 10", "quiet < 3"), MISSED),
     plant("quiet by count alone", TREE, LOOP,
           "        while quiet < 10 and time.monotonic() < deadline:", TIMED),
