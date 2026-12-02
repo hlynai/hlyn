@@ -30,8 +30,8 @@ def env() -> dict[str, str]:
     return {**os.environ, "PYTHONPATH": SRC, "TERM": "xterm"}
 
 
-def confined(code: str) -> list[str]:
-    return [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", "--",
+def confined(code: str, *flags: str) -> list[str]:
+    return [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report", *flags, "--",
             sys.executable, "-c", code]
 
 
@@ -100,19 +100,21 @@ def states(root: int) -> str:
     return "\n".join(rows)
 
 
-def test_ctrl_z_sent_to_hlyn_alone_stops_the_whole_run():
+@pytest.mark.parametrize("net", [(), ("--net", "example.com")], ids=["no-gate", "behind-a-gate"])
+def test_ctrl_z_sent_to_hlyn_alone_stops_the_whole_run(net):
     """`kill -TSTP` to hlyn's pid: hlyn passes it on, as it does SIGTERM,
     and stops only once the command has; never first (the shell would take
     the job for stopped while the command ran). The command ticks every
     20 ms: none while stopped; the twin, the shell's resume, and it ticks
-    again; then Ctrl-C ends it."""
+    again; then Ctrl-C ends it. Behind --net's gate too, which on macOS
+    takes the command's stop without reaping its exit (HL-117.1)."""
     code = ("import signal, sys, time\n"
             "signal.signal(signal.SIGINT, lambda *_: (print('heard INT', flush=True), sys.exit(3)))\n"
             "print('ready', flush=True)\n"
             "while True:\n"
             "    print('tick', flush=True)\n"
             "    time.sleep(0.02)\n")
-    hlyn = subprocess.Popen(confined(code), env=env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    hlyn = subprocess.Popen(confined(code, *net), env=env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             process_group=0)
     pid, read = hlyn.pid, hlyn.stdout.fileno()
     os.set_blocking(read, False)

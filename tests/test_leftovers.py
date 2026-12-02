@@ -681,3 +681,32 @@ def test_behind_a_gate_a_group_no_longer_held_is_never_signalled(gate_killed):
         finally:
             with contextlib.suppress(OSError):
                 os.killpg(group, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("net", [(), ("--net", "example.com")], ids=["no-gate", "behind-a-gate"])
+def test_a_time_stop_ends_a_chain_in_the_commands_group(net):
+    """--time stops a command still running with a chain in its group (deaf
+    to being asked, the scans blind): the group, pinned the whole run, is
+    frozen and ended with it, exit 124, and the run isn't left stopped.
+    Behind --net's gate too (HL-117.1: there the stop freezes the gate with
+    the group, and hlyn wakes it). No user manager: every run's cgroup would
+    end the chain there."""
+    with tempfile.TemporaryDirectory() as out:
+        told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
+        with open(script, "w") as fh:
+            fh.write(CHAIN)
+        # The command waits on after starting the chain: the stop meets it running.
+        waits = (f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, {script!r}, '20', "
+                 f"{told!r}, 'deaf'])\ntime.sleep(30)\n")
+        started = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", BLIND, "run", "--no-log", "--write", out, *net,
+                               "--time", "2s", "--", sys.executable, "-c", waits],
+                              capture_output=True, text=True, timeout=90, check=False, env=unmanaged(),
+                              process_group=0)
+        took = time.monotonic() - started
+        returned = time.time()
+        time.sleep(0.5)
+        after = [beat for beat in chain_beats(told) if beat > returned + 0.1]
+        print(f"exit {done.returncode} after {took:.1f} s; the chain beat {len(after)} times after hlyn "
+              f"returned; said {done.stderr!r}")
+    assert done.returncode == 124 and after == [] and took < 60

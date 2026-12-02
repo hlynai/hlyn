@@ -1324,16 +1324,20 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if heard >= 0 and heard in ready:
                 proxied = _proxied(heard, proxied, book, helpers)
             if hold >= 0 and hold in ready:
-                with contextlib.suppress(OSError):
+                try:
                     got = os.read(hold, 64)
-                    holdbuf = holdbuf + got if got else holdbuf + b"\n!"  # "!": the gate's end closed
-                named_by, newline, after = holdbuf.partition(b"\n")
+                except OSError:
+                    got = b""  # unreadable: as closed, never read again (it would spin)
+                holdbuf += got or b"\n!"  # "!": the gate's end closed
+                named_by, newline, _ = holdbuf.partition(b"\n")
                 if newline and named_by.isdigit() and not grouped and int(named_by) != os.getpgrp():
                     grouped[:] = [pgroup.Group(int(named_by), holding)]  # the gate led it into its own
-                if b"x" in after:
+                # Each anywhere: the pid line is digits alone, so a line lost
+                # can't leave the exit unseen, both sides waiting for good.
+                if b"x" in holdbuf:
                     status = 0  # the command exited: held by the gate until `hold` closes
                     break
-                if b"!" in after:
+                if b"!" in holdbuf:
                     os.close(hold)  # the gate died: nothing is held (`holding`); its exit is seen below
                     hold = -1
             if wake_r in ready:
