@@ -47,6 +47,7 @@ import socket
 import sys
 from collections.abc import Callable, Sequence
 
+from . import waitid
 from .pgroup import give as _give
 from .pgroup import terminal as _terminal
 
@@ -102,6 +103,7 @@ def become(
     fresh: bool = True,
     log: int | None = None,
     events: int | None = None,
+    hold: int | None = None,
 ) -> NoReturn:
     """Fork. The child runs `body`, which must seal and exec or exit; the
     parent becomes the gate for it and exits as the child does.
@@ -128,6 +130,12 @@ def become(
     (`core/guard.Reporter`): hlyn's log, and `hlyn run`'s report pipe. The
     gate takes them over; the child never has them.
 
+    `hold` (macOS, `hlyn run`): a socket on which the gate says the child's
+    pid, then one byte when the child has exited, which it then holds,
+    unreaped, until the other end closes (`relay`), so its process group
+    stays the run's while the launcher ends what the child left (HL-117).
+    The child never has it.
+
     Every signal is blocked across the fork and the exec that follows, so
     one sent in between waits for the gate's handlers instead of killing it
     and leaving the child without a parent.
@@ -153,7 +161,8 @@ def become(
                           *(["--group"] if whole else []),
                           *(["--notify", str(gate_end.fileno())] if gate_end is not None else []),
                           *(["--log", str(log)] if log is not None else []),
-                          *(["--events", str(events)] if events is not None else []))
+                          *(["--events", str(events)] if events is not None else []),
+                          *(["--hold", str(hold)] if hold is not None else []))
     where = {key: value for key, value in os.environ.items() if key in ("PATH", "LANG", "LC_ALL")}
     if getattr(sys, "frozen", False):
         where = dict(os.environ)
@@ -166,7 +175,7 @@ def become(
             if gate_end is not None:
                 gate_end.close()
                 _handoff, pid = agent_end, me
-            for fd in (log, events):
+            for fd in (log, events, hold):
                 if fd is not None:
                     os.close(fd)
             signal.pthread_sigmask(signal.SIG_SETMASK, before)
@@ -196,7 +205,7 @@ def become(
             os.close(fd)
     if not forward and not DUTY:
         # Nothing to do but wait: stay in this process (see DUTY).
-        os._exit(relay(child, forward=False, terminal=None))
+        os._exit(relay(child, forward=False, terminal=None, hold=hold))
     if agent_end is not None and gate_end is not None:
         agent_end.close()
         if not fresh:
@@ -207,11 +216,11 @@ def become(
             # close the gate's socket instead.
             gc.disable()
             guard = _take(gate_end.detach(), _reporter(log, events), child if forward else 0, tty, whole)
-            os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole))
+            os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole, hold=hold))
         gate_end.set_inheritable(True)
-        for fd in (log, events):
-            if fd is not None:
-                os.set_inheritable(fd, True)
+    for fd in (log, events, hold):  # across the exec only: the gate's, and made so here
+        if fd is not None:
+            os.set_inheritable(fd, True)
     argv[argv.index("--child") + 1] = str(child)
     try:
         os.execve(argv[0], argv, where)  # noqa: S606 - our own helper, argument vector built above
@@ -220,7 +229,7 @@ def become(
         # caller's other threads, if any, live on beside it until it exits.
         guard = (_take(gate_end.detach(), _reporter(log, events), child if forward else 0, tty, whole)
                  if gate_end is not None else None)
-        os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole))
+        os._exit(relay(child, forward=forward, terminal=tty, guard=guard, whole=whole, hold=hold))
 
 
 def _powerless(lib: ctypes.CDLL, keep: tuple[int, ...] | None = ()) -> bool:
@@ -489,17 +498,21 @@ def _quiet() -> None:
 
 
 def relay(child: int, *, forward: bool, terminal: int | None, guard: Guard | None = None,
-          whole: bool = False) -> int:
+          whole: bool = False, hold: int | None = None) -> int:
     """Wait for `child`, forwarding signals, and die or exit as it does.
     With `guard`, answer the child's connection checks meanwhile (Linux).
     `whole`: the child leads a process group no terminal signals (`become`'s
     `group`), so a signal is passed to all of it, as the terminal would have,
     and what the child started ends with it.
 
+    `hold` (no `guard`): the child's exit is seen without reaping it, said
+    on `hold`, and held until its other end closes (`_held_until`).
+
     Returns only when dying by the child's signal didn't take (a signal
     whose default is to be ignored), with 128 + the signal, as shells report.
     """
     group = None
+    live = [True]  # forwarding to the child: never once it is reaped, when its pid may be another's
     if terminal is not None:
         try:
             group = os.getpgid(child)
@@ -512,6 +525,8 @@ def relay(child: int, *, forward: bool, terminal: int | None, guard: Guard | Non
     _quiet()  # a gate kept in the caller's own process too; `forward` overrides below
 
     def pass_on(number: int, _frame: object) -> None:
+        if not live[0]:
+            return
         with contextlib.suppress(ProcessLookupError, PermissionError):
             if whole:
                 os.killpg(child, number)
@@ -534,6 +549,12 @@ def relay(child: int, *, forward: bool, terminal: int | None, guard: Guard | Non
         if found is None:
             return 1  # reaped elsewhere: nothing left to report
         status = found
+    elif hold is not None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, set())
+        held = _held_until(child, hold, forward, terminal, live)
+        if held is None:
+            return 1  # reaped elsewhere: nothing left to report
+        status = held
     else:
         signal.pthread_sigmask(signal.SIG_SETMASK, set())
         while True:
@@ -570,6 +591,47 @@ def relay(child: int, *, forward: bool, terminal: int | None, guard: Guard | Non
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {death})
     os.kill(os.getpid(), death)
     return 128 + death
+
+
+def _held_until(child: int, hold: int, forward: bool, terminal: int | None, live: list[bool]) -> int | None:
+    """Wait for `child` without reaping its exit (`waitid`, WNOWAIT): a stop
+    is taken (stops only, so an exit meanwhile is never reaped here) and,
+    with `forward`, this gate stops with it, as `relay` does. Says the
+    child's pid on `hold` first, then one byte at its exit; gives the
+    terminal back to hlyn's group then (the launcher ends what is left with
+    it); and reaps only once the launcher's end closes: its release, or
+    its death. Returns the wait status, or None if it was reaped elsewhere."""
+    with contextlib.suppress(OSError):
+        os.write(hold, f"{child}\n".encode())
+    while True:
+        try:
+            seen = waitid.child(child, os.WEXITED | os.WSTOPPED | os.WNOWAIT)
+        except ChildProcessError:
+            return None
+        if seen is not None and seen.si_code in waitid.EXITS:
+            break
+        try:
+            taken = waitid.child(child, os.WSTOPPED | os.WNOHANG)
+        except ChildProcessError:
+            continue  # exited meanwhile (Linux answers a zombie so): seen above next time
+        if taken is not None and forward:
+            os.kill(os.getpid(), signal.SIGSTOP)  # the shell sees the job stop; SIGCONT resumes both
+    if terminal is not None:
+        _give(terminal, os.getpgrp())
+    with contextlib.suppress(OSError):
+        os.write(hold, b"x")
+    while True:  # until the launcher's end closes (EOF), or can't be read
+        try:
+            if not os.read(hold, 64):
+                break
+        except OSError:
+            break
+    live[0] = False
+    try:
+        _, status = os.waitpid(child, 0)
+    except ChildProcessError:
+        return None
+    return status
 
 
 def _serve(child: int, forward: bool, guard: Guard) -> int | None:
@@ -686,6 +748,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--detach", action="store_true")
     parser.add_argument("--log", type=int, default=None)
     parser.add_argument("--events", type=int, default=None)
+    parser.add_argument("--hold", type=int, default=None)
     args = parser.parse_args(argv)
     if args.detach:
         # The classic double fork, with the caller's as the first: say the
@@ -709,4 +772,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         if guard is not None:
             guard.serve()
         return 0
-    return relay(args.child, forward=args.forward, terminal=terminal, guard=guard, whole=args.group)
+    return relay(args.child, forward=args.forward, terminal=terminal, guard=guard, whole=args.group,
+                 hold=args.hold)

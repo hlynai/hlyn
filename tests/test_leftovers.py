@@ -367,7 +367,8 @@ def reaped_run() -> tuple[int, int, int, dict[float, int], str, str]:
     return hlyn.returncode, most, last, each, said, words
 
 
-def test_the_kill_lines_stop_a_kept_chain():
+@pytest.mark.parametrize("net", [(), ("--net", "example.com")], ids=["no-gate", "behind-a-gate"])
+def test_the_kill_lines_stop_a_kept_chain(net):
     """HL-113: with --keep-running the report says how to stop what it
     kept. A fork-and-exit chain's pids were gone before anyone read them
     ('kill 326 327' while 2401 ran, root bed, 2026-12-01); its group, the
@@ -379,12 +380,16 @@ def test_the_kill_lines_stop_a_kept_chain():
     under way is undone, `kernel/fork.c`); macOS makes no such promise, and
     a link mid-fork can leave a child: run again, it ends (20 runs, 2026-12-02:
     12 took one, 7 two, 1 four; up to 10 here). The
-    twin, a daemon that left the group: `test_keep_running_leaves_the_daemon_and_names_it`."""
+    twin, a daemon that left the group: `test_keep_running_leaves_the_daemon_and_names_it`.
+    Behind a gate (--net) too: on macOS the gate holds the command's exit
+    until hlyn is done (HL-117.1), as hlyn holds it with no gate."""
+    if net and sys.platform == "darwin" and not peekable():
+        pytest.skip("no waitid on this system: nothing pins the group")
     with tempfile.TemporaryDirectory() as out:
         told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
         with open(script, "w") as fh:
             fh.write(CHAIN)
-        done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", out,
+        done = subprocess.run([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--write", out, *net,
                                "--keep-running", "--", sys.executable, script, "20", told],
                               capture_output=True, text=True, timeout=60, check=False, env=env(),
                               process_group=0)
@@ -462,14 +467,16 @@ def blind_run(*flags: str, leave: bool = False,
 
 
 @pytest.mark.skipif(not peekable(), reason="no waitid on this system: nothing pins the group")
-def test_a_chain_no_scan_finds_is_ended_by_its_process_group():
+@pytest.mark.parametrize("net", [(), ("--net", "example.com")], ids=["no-gate", "behind-a-gate"])
+def test_a_chain_no_scan_finds_is_ended_by_its_process_group(net):
     """No scan finds the chain: its group, signalled whole, ends it, and the
     program sharing hlyn's own group is never touched. The twin: with
     --keep-running nothing is sent to the group, and it runs on. No user
     manager: where one runs, every run's cgroup ends the chain too (HL-116.2),
-    and this would no longer show the group doing it."""
+    and this would no longer show the group doing it. Behind a gate (--net)
+    as well: on macOS the gate holds the command's exit (HL-117.1)."""
     for flags in ((), ("--keep-running",)):
-        status, beats, said, why, survived, apart = blind_run(*flags, environ=unmanaged())
+        status, beats, said, why, survived, apart = blind_run(*net, *flags, environ=unmanaged())
         print(f"{' '.join(flags) or 'ended'}: exit {status}; the chain beat {beats} times after; in a group "
               f"of its own {apart}; hlyn's group's program survived {survived}; said {said!r}; "
               f"the chain said {why!r}")
@@ -586,3 +593,91 @@ def test_the_record_says_which_tier_ends_the_runs_programs(tmp_path, flags, mana
         assert left["ended_by"] == "cgroup" and "cgroup_why" not in left
     else:
         assert left["ended_by"] == "scans" and want in left["cgroup_why"]
+
+
+def _held_by_gate(hlyn: subprocess.Popen, within: float = 10.0) -> tuple[int, int]:
+    """The chain's group (its first line on hlyn's output: the command's pid,
+    which leads it) and the gate's pid, once the command has exited and the
+    gate holds it unreaped (a zombie whose parent is the gate)."""
+    assert hlyn.stdout is not None
+    group = int(hlyn.stdout.readline().split()[0])
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        got = subprocess.run(["ps", "-o", "stat=,ppid=", "-p", str(group)], capture_output=True, text=True,
+                             check=False).stdout.split()
+        if got and got[0].startswith("Z"):
+            return group, int(got[1])
+        time.sleep(0.02)
+    raise AssertionError(f"the command {group} was never held as a zombie: {got}")
+
+
+gated = pytest.mark.skipif(sys.platform != "darwin" or not peekable(),
+                           reason="macOS's gate holds the command's exit (HL-117.1); Linux pins otherwise")
+
+
+@gated
+def test_behind_a_gate_hlyn_killed_while_the_gate_holds_lets_it_go():
+    """The gate holds the command's exit until hlyn's end of their socket
+    closes: hlyn killed outright closes it too, so the gate reaps and goes
+    at once, and no copy of that end left with the chain keeps it waiting.
+    Shown held first (the command a zombie, the gate its parent)."""
+    import signal
+
+    with tempfile.TemporaryDirectory() as out:
+        told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
+        with open(script, "w") as fh:
+            fh.write(CHAIN)
+        hlyn = subprocess.Popen([sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--no-report",
+                                 "--write", out, "--net", "example.com", "--",
+                                 sys.executable, script, "20", told, "deaf"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=unmanaged(),
+                                process_group=0)
+        try:
+            group, gate = _held_by_gate(hlyn)
+            hlyn.kill()
+            hlyn.wait(10)
+            killed = time.monotonic()
+            while (alive(gate) or alive(group)) and time.monotonic() - killed < 5:
+                time.sleep(0.02)
+            gone = time.monotonic() - killed
+            print(f"held: command {group} a zombie of gate {gate}; hlyn killed; gate alive {alive(gate)}, "
+                  f"command alive {alive(group)} after {gone:.2f} s")
+            assert not alive(gate) and not alive(group) and gone < 5
+        finally:
+            with contextlib.suppress(OSError):
+                os.killpg(group, signal.SIGKILL)
+            hlyn.kill()
+
+
+@gated
+@pytest.mark.parametrize("gate_killed", [True, False], ids=["gate-killed", "gate-left"])
+def test_behind_a_gate_a_group_no_longer_held_is_never_signalled(gate_killed):
+    """The gate killed while it holds the command: launchd reaps the command,
+    its group is no longer surely the run's, and hlyn sends it nothing; the
+    chain (deaf to being asked, the scans blind) runs on. The twin: the gate
+    left alone, the group is ended whole once the grace is over."""
+    import signal
+
+    with tempfile.TemporaryDirectory() as out:
+        told, script = os.path.join(out, "told"), os.path.join(out, "chain.py")
+        with open(script, "w") as fh:
+            fh.write(CHAIN)
+        hlyn = subprocess.Popen([sys.executable, "-c", BLIND, "run", "--no-log", "--no-report",
+                                 "--write", out, "--net", "example.com", "--",
+                                 sys.executable, script, "6", told, "deaf"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=unmanaged(),
+                                process_group=0)
+        try:
+            group, gate = _held_by_gate(hlyn)
+            if gate_killed:
+                os.kill(gate, signal.SIGKILL)
+            _, said = hlyn.communicate(timeout=60)
+            returned = time.time()
+            time.sleep(0.5)
+            after = [beat for beat in chain_beats(told) if beat > returned + 0.1]
+            print(f"gate killed {gate_killed}: exit {hlyn.returncode}; the chain beat {len(after)} times "
+                  f"after hlyn returned; said {said!r}")
+            assert bool(after) is gate_killed
+        finally:
+            with contextlib.suppress(OSError):
+                os.killpg(group, signal.SIGKILL)

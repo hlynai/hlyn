@@ -89,7 +89,7 @@ def led(number: int, held: Callable[[], bool]) -> list[Group]:
 # HL-117). Without it the leader is reaped when it exits, and its group is no
 # longer held (`Child.held`).
 HOLD = waitid.AVAILABLE
-_EXITS = {getattr(os, name) for name in ("CLD_EXITED", "CLD_KILLED", "CLD_DUMPED") if hasattr(os, name)}
+_EXITS = waitid.EXITS
 
 
 class Child:
@@ -104,6 +104,17 @@ class Child:
     def held(self) -> bool:
         """Whether it is still this process's child, not yet reaped."""
         return self.taken is None
+
+    def exited(self) -> bool:
+        """Whether it has exited, seen without taking anything (a stop is
+        left for `event`); reaped or gone counts. Only where `HOLD`."""
+        if self.taken is not None:
+            return True
+        try:
+            seen = waitid.child(self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return True
+        return seen is not None and seen.si_code in _EXITS
 
     def event(self, continued: bool = False) -> str | None:
         """"exit", "stop", "continue" (only if `continued`), or None. A

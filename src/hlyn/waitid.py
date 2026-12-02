@@ -58,6 +58,10 @@ def _libc() -> Callable[..., int] | None:
     return call
 
 
+# An exit's `si_code`s: macOS answers a wait for exits with a stopped child
+# too (CLD_STOPPED), which is none.
+EXITS = {getattr(os, name) for name in ("CLD_EXITED", "CLD_KILLED", "CLD_DUMPED") if hasattr(os, name)}
+
 _OWN: Callable[..., Any] | None = getattr(os, "waitid", None)
 _C = None if _OWN is not None else _libc()
 AVAILABLE = _OWN is not None or _C is not None  # an exit can be seen without reaping it

@@ -1049,6 +1049,10 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
     pid = 0
     child: pgroup.Child | None = None
     grouped: list[pgroup.Group] = []  # the command's own process group, once known
+    # macOS behind a gate: the gate says the command's pid, then its exit,
+    # which it holds unreaped until this end closes (`gate._held_until`,
+    # HL-117): its group stays the run's while what it left is ended.
+    hold, holdbuf = -1, b""
     # With one thread, the gate can serve in the forked process rather than
     # start a fresh interpreter (gate.become's `fresh`, as `hlyn.run(fn)`
     # does): no other thread can have held a lock across the fork.
@@ -1104,6 +1108,13 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if not chosen.keep_running or counted:
             _tellable(adopting, marked, grants, ear.tag, way, counting=chosen.keep_running)
         r, w = os.pipe()  # not inherited, so a successful exec closes `w`
+        theirs = -1
+        if (way is not None or minded) and sys.platform == "darwin" and pgroup.HOLD:
+            import socket
+
+            # Not inheritable: only the gate gets its end, across its own exec.
+            mine_s, theirs_s = socket.socketpair()
+            hold, theirs = mine_s.detach(), theirs_s.detach()
         left, leave = os.pipe()  # the same
         jail._flush()  # else the child writes what this process holds a second time
         # What hlyn reaped before the command (the canary's self-test just
@@ -1122,7 +1133,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if pid == 0:
             signal.set_wakeup_fd(-1)
             signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-            for fd in (r, left, wake_r, wake_w, *([heard] if heard >= 0 else [])):
+            for fd in (r, left, wake_r, wake_w, *(fd for fd in (heard, hold) if fd >= 0)):
                 os.close(fd)
 
             def start() -> NoReturn:
@@ -1166,10 +1177,19 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 start()
             # This child becomes the gate for the command: CLI -> gate -> agent.
             gate.become(start, forward=True, isolate=True, close=[*([way.life] if way else []), w, leave],
-                        fresh=not alone, log=told[0], events=told[1])
+                        fresh=not alone, log=told[0], events=told[1], hold=theirs if theirs >= 0 else None)
 
         child = pgroup.Child(pid)
         held = tree.Held(pid)  # never reaped but by `child` (`tree.reap`, `_left`)
+        if theirs >= 0:
+            os.close(theirs)
+            gate_child = child
+
+            def holding() -> bool:
+                """The command is the gate's, unreaped: the gate is alive (seen
+                without taking anything), so it hasn't been released, and
+                hasn't died (launchd would have reaped the command)."""
+                return gate_child.held() and not gate_child.exited()
         os.close(w)
         os.close(leave)
         os.set_blocking(left, False)
@@ -1296,13 +1316,26 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         failed = False
         status = None
         while status is None:
-            watch = [wake_r, *(fd for fd in (r, left, heard) if fd >= 0)]
+            watch = [wake_r, *(fd for fd in (r, left, heard, hold) if fd >= 0)]
             listening = ear.fileno()
             if listening is not None:
                 watch.append(listening)
             ready, _, _ = select.select(watch, [], [], 0.5)
             if heard >= 0 and heard in ready:
                 proxied = _proxied(heard, proxied, book, helpers)
+            if hold >= 0 and hold in ready:
+                with contextlib.suppress(OSError):
+                    got = os.read(hold, 64)
+                    holdbuf = holdbuf + got if got else holdbuf + b"\n!"  # "!": the gate's end closed
+                named_by, newline, after = holdbuf.partition(b"\n")
+                if newline and named_by.isdigit() and not grouped and int(named_by) != os.getpgrp():
+                    grouped[:] = [pgroup.Group(int(named_by), holding)]  # the gate led it into its own
+                if b"x" in after:
+                    status = 0  # the command exited: held by the gate until `hold` closes
+                    break
+                if b"!" in after:
+                    os.close(hold)  # the gate died: nothing is held (`holding`); its exit is seen below
+                    hold = -1
             if wake_r in ready:
                 with contextlib.suppress(OSError):
                     os.read(wake_r, 512)
@@ -1315,7 +1348,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 command = named or command
                 if own and named is not None:
                     helpers.add(named, outer=True)  # outside the command's namespace (`procns`)
-                elif named is not None and named != pid:
+                elif named is not None and named != pid and hold < 0 and not holdbuf:
                     # Behind a gate, which led it into a group of its own.
                     grouped[:] = grouped or pgroup.led(named, lambda: False)
                 if not more:
@@ -1410,6 +1443,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             full.finish(lambda: ending(rest))
         if adopting is None:
             tree.reap(held)
+        if hold >= 0:  # the gate's release: it reaps the command and exits as it did
+            os.close(hold)
+            hold = -1
         status, used = child.reap()  # the run is over: its group may go (`pgroup`)
         if spent is not None:
             spent.ended(status, used)
@@ -1423,6 +1459,8 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                               **({"cgroup_why": unended} if joined is None and unended else {})}
         return failed, status
     finally:
+        if hold >= 0:  # released however this ends: else the gate, and the command's zombie, wait on
+            os.close(hold)
         if child is not None and child.held():  # an error on the way: not left a zombie
             with contextlib.suppress(ChildProcessError):
                 os.waitpid(pid, os.WNOHANG)
