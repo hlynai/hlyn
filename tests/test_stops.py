@@ -138,7 +138,12 @@ def test_ctrl_z_sent_to_hlyn_alone_stops_the_whole_run(net):
         ticks(0.05)  # what was on its way
         while_stopped = ticks(0.5)
         os.killpg(pid, signal.SIGCONT)  # the shell's fg
-        resumed = ticks(0.5)
+        # Up to 5 s for it to tick on again: 0.5 s gave 5 ticks, not 25, once
+        # on a busy GitHub macOS runner (2026-12-02), and the claim is that it
+        # resumes, not how fast.
+        resumed, until = 0, time.monotonic() + 5
+        while resumed <= 5 and time.monotonic() < until:
+            resumed += ticks(0.1)
         os.killpg(pid, signal.SIGINT)
         end = time.monotonic() + 30
         while not (got := os.waitpid(pid, os.WNOHANG))[0]:

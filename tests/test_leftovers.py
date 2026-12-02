@@ -709,4 +709,5 @@ def test_a_time_stop_ends_a_chain_in_the_commands_group(net):
         after = [beat for beat in chain_beats(told) if beat > returned + 0.1]
         print(f"exit {done.returncode} after {took:.1f} s; the chain beat {len(after)} times after hlyn "
               f"returned; said {done.stderr!r}")
+    # timed: --time 2s, then the 10 s grace at most and the stop's own budget; 60 s is far past both
     assert done.returncode == 124 and after == [] and took < 60
