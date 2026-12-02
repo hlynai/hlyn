@@ -138,3 +138,28 @@ jobs:
           PYTHONPATH=src python -m hlyn.cli probe
       - name: tests
         run: python -m pytest -vv -rA -p no:cacheprovider
+
+  macos-oldest:
+    # macOS on the oldest Python the tests run on (3.11: `process_group`):
+    # it has no os.waitid, so the command is held through the C library's
+    # waitid (src/hlyn/waitid.py, HL-117), a route no other job takes. The
+    # files that hold, stop and end the command's processes.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HLYN_BED_HAS: seal
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+      - name: test dependencies
+        run: python -m pip install pytest pytest-timeout hypothesis aiohttp urllib3
+      - name: no os.waitid here, the C library's taken
+        run: PYTHONPATH=src python -c "import os; from hlyn import pgroup, waitid; print('os.waitid', hasattr(os, 'waitid'), 'held', pgroup.HOLD); assert not hasattr(os, 'waitid') and pgroup.HOLD"
+      - name: tests
+        run: >-
+          python -m pytest -vv -rA -p no:cacheprovider tests/test_waitid.py tests/test_waits.py
+          tests/test_pgroup.py tests/test_leftovers.py tests/test_stops.py tests/test_terminal.py tests/test_cli.py

@@ -36,6 +36,8 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
+from . import waitid
+
 # Raised by the terminal at its foreground group: passed on by the launcher
 # when the command's group doesn't hold the terminal, as the gate does.
 KEYS = (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP)
@@ -83,9 +85,10 @@ def led(number: int, held: Callable[[], bool]) -> list[Group]:
 
 
 # Whether an exit can be seen without reaping it (`waitid` with WNOWAIT):
-# Linux, and macOS from Python 3.13. Without it the leader is reaped when it
-# exits, and its group is no longer held (`Child.held`).
-HOLD = hasattr(os, "waitid")
+# Linux, and macOS (Python's own from 3.13, the C library's before: `waitid`,
+# HL-117). Without it the leader is reaped when it exits, and its group is no
+# longer held (`Child.held`).
+HOLD = waitid.AVAILABLE
 _EXITS = {getattr(os, name) for name in ("CLD_EXITED", "CLD_KILLED", "CLD_DUMPED") if hasattr(os, name)}
 
 
@@ -111,17 +114,17 @@ class Child:
         if HOLD:
             # Only an exit's codes: macOS answers this with a stopped child
             # too (CLD_STOPPED, measured on macOS 27), which is no exit.
-            seen = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            seen = waitid.child(self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if seen is not None and seen.si_code in _EXITS:
                 return "exit"
             try:
-                got = os.waitid(os.P_PID, self.pid, os.WSTOPPED | resumes | os.WNOHANG)
+                got = waitid.child(self.pid, os.WSTOPPED | resumes | os.WNOHANG)
             except ChildProcessError:
                 # It exited between the two: asked for stops only, Linux
                 # answers ECHILD for a child that is a zombie (the kernel's
                 # wait_task_zombie wants WEXITED). hlyn exited 1 with this
                 # traceback, 1 run in 300 on the root bed (2026-12-02).
-                seen = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                seen = waitid.child(self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
                 if seen is not None and seen.si_code in _EXITS:
                     return "exit"
                 raise

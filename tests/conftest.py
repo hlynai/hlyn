@@ -206,3 +206,16 @@ def boot(code: str) -> subprocess.CompletedProcess:
 def killed(done: subprocess.CompletedProcess) -> bool:
     """True if the kernel killed the process for attempting a refused syscall."""
     return done.returncode == -SYS
+
+
+def peekable() -> bool:
+    """An exit can be seen without reaping it here: Python's own os.waitid,
+    or the C library's waitid on macOS (HL-117). Asked of the system, not of
+    `hlyn.waitid`, so a plant there can't skip the tests that catch it."""
+    if hasattr(os, "waitid"):
+        return True
+    if sys.platform != "darwin":
+        return False
+    import ctypes
+
+    return hasattr(ctypes.CDLL(None), "waitid")

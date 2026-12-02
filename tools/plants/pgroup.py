@@ -23,6 +23,8 @@ BLIND = "test_a_chain_no_scan_finds_is_ended_by_its_process_group"
 KEYS = "test_the_terminals_keys_reach_the_command_when_no_terminal_is_handed_over"
 FROZEN = "test_stop_freezes_the_group_before_every_scan_then_kills_it[its-group]"
 FIRST = "test_end_freezes_the_group_then_finds_names_and_asks_what_is_in_it"
+NAMES = "test_the_kept_line_names_the_group_while_a_member_found_is_in_it"
+BETWEEN = "test_an_exit_between_the_two_looks_is_an_exit"
 CLEAN = "test_end_with_nothing_in_the_group_lets_it_go_as_it_was"
 LIVE = "test_live_is_a_member_that_runs_never_the_held_leader"
 KILLS = "test_the_kill_lines_stop_a_kept_chain"
@@ -55,12 +57,15 @@ PLANTS = [
           "        if self.number <= 1 or self.number == os.getpgrp():\n",
           "        if self.number <= 1:\n", OWN),
     plant("the leader is reaped at its exit (Linux: the launcher's other children still pin)", PGROUP,
-          'HOLD = hasattr(os, "waitid")\n', "HOLD = False\n", HELD, STOPS, on="linux"),
+          "HOLD = waitid.AVAILABLE\n", "HOLD = False\n", HELD, STOPS,
+          f"{BETWEEN}[exited-between]", f"{BETWEEN}[no-exit-to-see]", on="linux"),
     plant("the leader is reaped at its exit (macOS: nothing else pins)", PGROUP,
-          'HOLD = hasattr(os, "waitid")\n', "HOLD = False\n", HELD, STOPS, BLIND, KILLS, on="darwin"),
+          "HOLD = waitid.AVAILABLE\n", "HOLD = False\n", HELD, STOPS, BLIND, KILLS,
+          f"{BETWEEN}[exited-between]", f"{BETWEEN}[no-exit-to-see]", on="darwin"),
     plant("macOS: a stopped child is taken for an exit", PGROUP,
-          "            if seen is not None and seen.si_code in _EXITS:\n",
-          "            if seen is not None:\n", STOPS, KEYS, on="darwin"),
+          # the first look; the second, after ECHILD, is 4 deeper (1e77e1c)
+          "WNOWAIT)\n            if seen is not None and seen.si_code in _EXITS:\n",
+          "WNOWAIT)\n            if seen is not None:\n", STOPS, KEYS, on="darwin"),
     plant("the stop doesn't freeze the group before each scan", TREE,
           "                whole(signal.SIGSTOP)  # each time: on macOS a member mid-fork can miss one\n",
           "                pass\n", FROZEN),
@@ -80,8 +85,14 @@ PLANTS = [
           "        if False:\n", KEYS, on="darwin"),
     # HL-113: the kill lines name the command's group while any of it runs.
     plant("the kill lines never name the group", CLI,
-          "    live = group is not None and any(group.live() for _ in range(_LOOKED))\n",
-          "    live = False\n", KILLS),
+          "    named = group is not None and (live or inside)\n", "    named = False\n",
+          KILLS, f"{NAMES}[found-in-it-none-seen-running]", f"{NAMES}[running-and-one-outside]"),
+    # A member found in the pinned group names it, though none was seen running (systemd bed).
+    plant("a member found in the group doesn't name it", CLI, "                inside = True\n",
+          "                outside.append(pid)\n", f"{NAMES}[found-in-it-none-seen-running]",
+          f"{NAMES}[running-and-one-outside]", KILLS),
+    plant("the group named while not pinned", CLI, "    pinned = group is not None and group.pinned()\n",
+          "    pinned = group is not None\n", f"{NAMES}[not-pinned]"),
     plant("live counts the held leader (Linux)", PGROUP,
           '                if got is not None and got[1] != "Z" and _of(kid) == self.number:\n',
           "                if got is not None and _of(kid) == self.number:\n", LIVE, on="linux"),

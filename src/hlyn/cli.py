@@ -1369,6 +1369,15 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if not more:
                 os.close(left)
                 left = -1
+        if heard >= 0:
+            # The gate's word that it left a successor (Linux before 7.1,
+            # programs outliving the command) is written before the gate
+            # exits, so it is here now; read before what was left is
+            # counted, the successor is hlyn's (`Helpers.hear`). Read after,
+            # it was counted as the command's, listed by pid beside the group
+            # (`setsid`) in the kill lines: 6 runs in 200 on the systemd bed,
+            # once on GitHub's x86_64 (HL-113).
+            proxied = _proxied(heard, proxied, book, helpers)
         before = None
         if not failed and not (full is not None and full.stopped is not None):
             # hlyn stopping the run ends these too (`full.finish`). Otherwise,
@@ -1529,15 +1538,24 @@ def _stoppable(pids: list[int], group: pgroup.Group | None) -> dict[str, Any]:
     the first five that still run outside it. A fork-and-exit chain's pids
     are gone by the time anyone reads them, often before their group can be
     read from them; its group isn't (HL-113). One look can pass between the
-    chain's links, as a scan can: up to `_LOOKED`. A group number, like a
-    pid, can be another's once all of it has gone: the line is for now."""
-    live = group is not None and any(group.live() for _ in range(_LOOKED))
-    outside = []
+    chain's links, as a scan can: up to `_LOOKED`. A member found in the
+    group names it too: `live` sees only the launcher's own children, and
+    each of those can be exiting while the link that runs is still below it
+    (2 runs in ~93 on the systemd bed: the line named those pids alone, and
+    the chain ran on). Only while the group is pinned: otherwise it may be
+    another's. A group number, like a pid, can be another's once all of it
+    has gone: the line is for now."""
+    pinned = group is not None and group.pinned()
+    live = pinned and group is not None and any(group.live() for _ in range(_LOOKED))
+    outside, inside = [], False
     for pid in pids:
         with contextlib.suppress(OSError):
-            if not (live and group is not None and os.getpgid(pid) == group.number):
+            if pinned and group is not None and os.getpgid(pid) == group.number:
+                inside = True
+            else:
                 outside.append(pid)
-    return {"pids": outside[:5], **({"group": group.number} if live and group is not None else {})}
+    named = group is not None and (live or inside)
+    return {"pids": outside[:5], **({"group": group.number} if named and group is not None else {})}
 
 
 def _settled(way: Any, limit: float = 0.5) -> None:

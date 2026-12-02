@@ -19,7 +19,7 @@ import textwrap
 import time
 
 import pytest
-from conftest import SRC, cgroup_ok, enforces, namespaces_ok
+from conftest import SRC, cgroup_ok, enforces, namespaces_ok, peekable
 
 pytestmark = pytest.mark.skipif(not enforces(), reason="this machine can't seal (see hlyn probe)")
 
@@ -461,14 +461,15 @@ def blind_run(*flags: str, leave: bool = False,
     return done.returncode, len(after), done.stderr, words, survived, group != outsider.pid
 
 
-@pytest.mark.skipif(sys.platform == "darwin" and not hasattr(os, "waitid"),
-                    reason="macOS before Python 3.13: nothing pins the group there (HL-117)")
+@pytest.mark.skipif(not peekable(), reason="no waitid on this system: nothing pins the group")
 def test_a_chain_no_scan_finds_is_ended_by_its_process_group():
     """No scan finds the chain: its group, signalled whole, ends it, and the
     program sharing hlyn's own group is never touched. The twin: with
-    --keep-running nothing is sent to the group, and it runs on."""
+    --keep-running nothing is sent to the group, and it runs on. No user
+    manager: where one runs, every run's cgroup ends the chain too (HL-116.2),
+    and this would no longer show the group doing it."""
     for flags in ((), ("--keep-running",)):
-        status, beats, said, why, survived, apart = blind_run(*flags)
+        status, beats, said, why, survived, apart = blind_run(*flags, environ=unmanaged())
         print(f"{' '.join(flags) or 'ended'}: exit {status}; the chain beat {beats} times after; in a group "
               f"of its own {apart}; hlyn's group's program survived {survived}; said {said!r}; "
               f"the chain said {why!r}")

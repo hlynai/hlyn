@@ -12,8 +12,9 @@ orphan check counted it as a leftover. Reaping the run's orphans as they exit
 Two checks stop it. The type: `tree.reap` and `tree.adopted` take a
 `tree.Held`, so `reap(0)` fails mypy. This file: every `wait`, `wait3`,
 `waitpid`, `wait4` and `waitid` call (`os.`) in `src/hlyn` names one child, never all
-(-1), a group (0 or below, `P_PGID`) or any (`P_ALL`), and no `Held` is made
-from 0 or below; but where `ALLOWED` says why.
+(-1), a group (0 or below, `P_PGID`) or any (`P_ALL`), no `waitid.child` (the
+C library's waitid where Python has none, HL-117) is asked for 0 or below, and
+no `Held` is made from 0 or below; but where `ALLOWED` says why.
 """
 
 from __future__ import annotations
@@ -59,6 +60,12 @@ def _os(func: ast.expr) -> str:
     return ""
 
 
+def _waitid(func: ast.expr) -> bool:
+    """A call of `waitid.child`, hlyn's own waitid for one child."""
+    return (isinstance(func, ast.Attribute) and func.attr == "child" and isinstance(func.value, ast.Name)
+            and func.value.id == "waitid")
+
+
 def wildcards(source: str, filename: str) -> list[tuple[str, int, str, str]]:
     """Every wait that takes a child it didn't name, and every Held made from
     no pid: (file, line, function, the call's text)."""
@@ -74,7 +81,8 @@ def wildcards(source: str, filename: str) -> list[tuple[str, int, str, str]]:
             bad = (call in _ANY
                    or (call in _BY_PID and first is not None and first <= 0)
                    or (call == "waitid" and bool(args) and _name(args[0]) in _IDTYPES)
-                   or (_name(node.func) == "Held" and first is not None and first <= 0))
+                   or (_name(node.func) == "Held" and first is not None and first <= 0)
+                   or (_waitid(node.func) and first is not None and first <= 0))
             if bad:
                 found.append((filename, node.lineno, where, ast.unparse(node)))
         for child in ast.iter_child_nodes(node):
@@ -108,10 +116,14 @@ PLANTED = [
     ("os.waitid(os.P_PGID, 4, os.WEXITED)", 1),
     ("tree.reap(tree.Held(0))", 1),
     ("tree.adopted(helpers, Held(-1))", 1),
+    ("waitid.child(0, os.WEXITED)", 1),
+    ("waitid.child(-1, os.WEXITED | os.WNOHANG)", 1),
     # The twins: a named child, or a Held from a pid, is fine.
     ("os.waitpid(kid, os.WNOHANG)", 0),
     ("os.waitpid(4242, 0)", 0),
     ("os.wait4(self.pid, 0)", 0),
+    ("waitid.child(self.pid, os.WEXITED | os.WNOWAIT)", 0),
+    ("other.child(0)", 0),  # not hlyn's waitid
     ("os.waitid(os.P_PID, child, os.WEXITED)", 0),
     ("tree.reap(tree.Held(pid))", 0),
     ("process.wait()", 0),  # a Popen's, a thread's: not the os call

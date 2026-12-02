@@ -17,8 +17,9 @@ import sys
 import time
 
 import pytest
+from conftest import peekable
 
-from hlyn import pgroup
+from hlyn import pgroup, waitid
 
 
 def group_of_two() -> tuple[int, int]:
@@ -56,12 +57,12 @@ def exists(group: int) -> str:
     return "0"
 
 
-# macOS before Python 3.13 has no waitid: the leader is reaped at its exit and
-# its group isn't held (pgroup.HOLD), so nothing pins it there (HL-117).
-# Asked of the system, not of `pgroup.HOLD`: a plant setting HOLD False must
-# meet these tests, not skip them.
-held_only = pytest.mark.skipif(not hasattr(os, "waitid"),
-                               reason="no waitid on this Python (macOS before 3.13): HL-117")
+# Where no waitid can be had the leader is reaped at its exit and its group
+# isn't held (pgroup.HOLD), so nothing pins it there. macOS before Python
+# 3.13 has the C library's (`hlyn.waitid`, HL-117). Asked of the system, not
+# of `pgroup.HOLD` or `hlyn.waitid`: a plant there must meet these tests,
+# not skip them.
+held_only = pytest.mark.skipif(not peekable(), reason="no waitid on this system")
 
 
 @held_only
@@ -259,19 +260,44 @@ def test_an_exit_between_the_two_looks_is_an_exit(monkeypatch, exited):
     with ECHILD: hlyn exited 1 with that traceback, 1 run in 300 on the root
     bed. It is an exit. The twin: ECHILD with no exit to see is raised."""
     # waitid_result: pid, uid, signo, status, code
-    gone = os.waitid_result((4242, os.getuid(), signal.SIGCHLD, 0, os.CLD_EXITED))
+    gone = waitid.Result(4242, os.getuid(), signal.SIGCHLD, 0, os.CLD_EXITED)
     looks: list[int] = []
 
-    def waitid(idtype, pid, options):
+    def fake(idtype, pid, options):
         looks.append(options)
         if options & os.WSTOPPED:
             raise ChildProcessError(errno.ECHILD, "No child processes")
         return gone if exited and len(looks) > 1 else None
 
-    monkeypatch.setattr(pgroup.os, "waitid", waitid)
+    monkeypatch.setattr(pgroup.waitid, "child", lambda pid, options: fake(os.P_PID, pid, options))
     try:
         got = pgroup.Child(4242).event()
     except ChildProcessError as exc:
         got = f"raised {exc.errno}"
     print(f"{got} after {len(looks)} looks")
     assert got == ("exit" if exited else f"raised {errno.ECHILD}") and len(looks) == 3
+
+
+@pytest.mark.parametrize(("pinned", "live", "groups", "want"), [
+    (True, False, {21: 900, 22: 900, 23: 900}, {"pids": [], "group": 900}),
+    (True, True, {21: 900, 31: 31}, {"pids": [31], "group": 900}),
+    (True, False, {31: 31}, {"pids": [31]}),
+    (False, False, {21: 900, 31: 31}, {"pids": [21, 31]})],
+    ids=["found-in-it-none-seen-running", "running-and-one-outside", "none-in-it", "not-pinned"])
+def test_the_kept_line_names_the_group_while_a_member_found_is_in_it(monkeypatch, pinned, live, groups, want):
+    """HL-113, the systemd bed (2 runs in ~93): every pid the count found
+    was in the command's pinned group, exiting, while `live` saw no running
+    child of hlyn in it in 50 looks (the running link was below them); the
+    line named those pids alone, and `kill -KILL` of them left the chain
+    running. A member found in the pinned group names the group. The twins:
+    none found in it and none seen running, or the group not pinned (it may
+    be another's): pids only."""
+    from hlyn import cli
+
+    group = pgroup.Group(900, lambda: pinned)
+    monkeypatch.setattr(group, "pinned", lambda: pinned)
+    monkeypatch.setattr(group, "live", lambda: pinned and live)
+    monkeypatch.setattr(cli.os, "getpgid", lambda pid: groups[pid])
+    got = cli._stoppable(list(groups), group)
+    print(got)
+    assert got == want
