@@ -38,6 +38,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -276,6 +277,68 @@ class Group:
                 return fh.read()
         except OSError:
             return ""
+
+    def members(self, found_one: Callable[[int, int], object] | None = None) -> list[tuple[int, int]]:
+        """The run's live processes by its cgroup (pid, start time), where the
+        launcher can't be a subreaper (HL-118): every process in `run/` is
+        the run's, whoever its parent; hlyn's own are in `hlyn/`. One that
+        has exited, the held command among them, is left out, unless other
+        threads of it still run (`tree.members` does the same)."""
+        from . import tree
+
+        found: list[tuple[int, int]] = []
+        for word in self.read("cgroup.procs").split():
+            if not word.isdigit():
+                continue
+            pid = int(word)
+            got = tree.stat(pid)
+            if got is None or (got[1] in ("Z", "X") and not tree._threads(pid)):
+                continue
+            found.append((pid, got[2]))
+            if found_one is not None:
+                found_one(pid, got[2])
+        return found
+
+    def send(self, pid: int, start: int, number: int) -> bool:
+        """Signal `pid` only while it is the process that started at `start`
+        and is still in `run/`, checked through a pidfd taken first, so a pid
+        reused meanwhile is never reached (systemd's way); where pidfds aren't
+        (before Linux 5.3), the same checks, then kill(2)."""
+        from . import tree
+
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return False
+        except (AttributeError, OSError):
+            fd = -1
+        try:
+            if not tree.still(pid, start) or not self._holds(pid):
+                return False
+            if fd >= 0:
+                signal.pidfd_send_signal(fd, number)
+            else:
+                os.kill(pid, number)
+            return True
+        except ProcessLookupError:
+            return False
+        finally:
+            if fd >= 0:
+                os.close(fd)
+
+    def _holds(self, pid: int) -> bool:
+        """Whether `pid` is in `run/` now, by its own /proc/PID/cgroup."""
+        try:
+            with open(f"/proc/{pid}/cgroup", encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            return False
+        here = next((line[3:] for line in lines if line.startswith("0::")), None)
+        return here is not None and ROOT + here == self.run
+
+    def populated(self) -> bool:
+        """Whether any process is still in `run/` (`cgroup.events`)."""
+        return "populated 1" in self.read("cgroup.events")
 
     def end(self, wait: float = 1.0) -> list[str]:
         """End every process in `run/` at once, as DESIGN §5 step 3 has it:

@@ -12,17 +12,19 @@ LEADERLESS = "test_a_process_whose_main_thread_exited_is_ended_by_the_runs_cgrou
 TIER = "test_the_record_says_which_tier_ends_the_runs_programs"
 QUICK = "test_a_group_only_to_end_the_run_asks_for_no_controller_and_waits_2_seconds"
 CLAIM = "test_no_group_to_end_the_run_where_it_would_claim_too_much"
+# HL-118: no subreaper, but a user manager: the run's cgroup ends what it left.
+REFUSED_MANAGED = "test_a_refused_subreaper_is_said_not_counted_as_none[user-manager]"
 
 PLANTS = [
     {"name": "no run has a cgroup only to end it", "file": CLI,
      "old": "    got = cgroup.ending(plan.writes(), chosen.keep_running)\n", "new": "    got = \"planted\"\n",
      # every record's reason is the plant's then, not the tier's
      "expect": [CHAIN, LEADERLESS, f"{TIER}[by-default]", f"{TIER}[keep-running]",
-                f"{TIER}[no-user-manager]"],
+                f"{TIER}[no-user-manager]", REFUSED_MANAGED],
      "on": "linux"},
     {"name": "the command never joins it", "file": CLI,
      "old": "    joined = group if group is not None else ends", "new": "    joined = group",
-     "expect": [CHAIN, LEADERLESS, f"{TIER}[by-default]"], "on": "linux"},
+     "expect": [CHAIN, LEADERLESS, f"{TIER}[by-default]", REFUSED_MANAGED], "on": "linux"},
     {"name": "--keep-running gets one too", "file": CGROUP, "old": "    if kept:\n        return \"--keep",
      "new": "    if False:\n        return \"--keep", "expect": [f"{CLAIM}[kept]", f"{TIER}[keep-running]"]},
     {"name": "a grant over /sys/fs/cgroup gets one too", "file": CGROUP,
@@ -38,7 +40,7 @@ PLANTS = [
      "old": "            if wanted:\n                group._enable(wanted)\n",
      "new": "            group._enable()\n", "expect": [QUICK]},
     {"name": "a tier named where nothing ends them", "file": CLI,
-     "old": "            if sys.platform == \"linux\" and adopting is None:\n",
+     "old": "            if sys.platform == \"linux\" and (adopting is None or joined is not None):\n",
      "new": "            if sys.platform == \"linux\":\n",
-     "expect": ["test_a_refused_subreaper_is_said_not_counted_as_none"], "on": "linux"},
+     "expect": ["test_a_refused_subreaper_is_said_not_counted_as_none[no-user-manager]"], "on": "linux"},
 ]

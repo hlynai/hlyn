@@ -245,18 +245,34 @@ def test_an_adopted_program_that_exits_is_waited_for(tmp_path):
 
 
 @LINUX
-def test_a_refused_subreaper_is_said_not_counted_as_none(tmp_path):
+@pytest.mark.parametrize("managed", [True, False], ids=["user-manager", "no-user-manager"])
+def test_a_refused_subreaper_is_said_not_counted_as_none(tmp_path, managed):
+    """No subreaper: what the command left goes to init, not hlyn, and no
+    scan can tell it. Where the run has a cgroup (a user manager runs, every
+    run has one: HL-116.2) it tells them instead, and ends them (HL-118):
+    counted from the cgroup, ended, the tier named. The twin, with no user
+    manager (and on a bed with none): nothing ends them, and it is said."""
+    from hlyn import cgroup
+
     patch = "from hlyn import tree\ntree.subreaper = lambda on=True: 'refused for this test'\n"
-    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", "0", patch=patch)
+    unmanaged = {"XDG_RUNTIME_DIR": "", "DBUS_SESSION_BUS_ADDRESS": ""}  # empty: no user session
+    code, launcher, usage, err, work = launch(tmp_path, LEAVES, "30", "0", patch=patch,
+                                              env=None if managed else unmanaged)
     left, parent = read(work / "pid"), read(work / "ppid")
-    print(f"exit {code}; the program's parent {parent} (launcher {launcher}); usage {usage}")
-    os.kill(left, signal.SIGKILL)
+    ended = gone(left, within=3.0)
+    print(f"exit {code}; the program's parent {parent} (launcher {launcher}); it was ended: {ended}; "
+          f"usage {usage}")
     assert code == 0, err
     assert parent != launcher
     refused = "refused for this test"
-    # Nothing ends them, so no tier is named: not even the run's cgroup,
-    # which `ending` doesn't ask when the run's processes can't be told.
-    assert usage["left_running"] == {"off": refused, "ended": 0, "unended": refused}
+    if managed and cgroup.manager() is None:
+        got = usage["left_running"]
+        assert ended and got["ended"] == 1 and got["ended_by"] == "cgroup" and got["value"] == 1
+        assert got["method"] == f"the processes in the run's cgroup (no subreaper: {refused})"
+    else:
+        # Nothing ends them, so no tier is named: the run has no cgroup to ask.
+        assert not ended
+        assert usage["left_running"] == {"off": refused, "ended": 0, "unended": refused}
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS's answer")

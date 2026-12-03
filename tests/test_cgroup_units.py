@@ -586,3 +586,50 @@ def test_no_group_to_end_the_run_where_it_would_claim_too_much(monkeypatch, writ
     got = cgroup.ending(writes, kept)
     print(got)
     assert got == why
+
+
+# --- telling the run's processes by its cgroup, with no subreaper (HL-118) --
+
+@pytest.mark.parametrize(("same", "inside", "sent"),
+                         [(True, True, True), (True, False, False), (False, True, False)],
+                         ids=["the-runs", "left-run", "pid-reused"])
+def test_send_reaches_a_process_only_while_it_is_the_same_and_still_in_run(monkeypatch, same, inside, sent):
+    """Checked after a pidfd is taken, so a pid reused between the check and
+    the signal can't be reached: a child of this test's, SIGTERMed only when
+    it is still the process that started then, and still in `run/`."""
+    import signal
+    import subprocess as sp
+
+    from hlyn import tree
+
+    kid = sp.Popen(["/bin/sleep", "30"])
+    try:
+        monkeypatch.setattr(tree, "still", lambda pid, start: same)
+        group = cgroup.Group("/s.scope")
+        monkeypatch.setattr(group, "_holds", lambda pid: inside)
+        got = group.send(kid.pid, 1, signal.SIGTERM)
+        try:
+            code = kid.wait(2)
+        except sp.TimeoutExpired:
+            code = None
+        print(f"sent {got}; the child's exit {code}")
+        assert got is sent and (code == -signal.SIGTERM) is sent
+    finally:
+        kid.kill()
+        kid.wait()
+
+
+def test_members_are_the_live_processes_in_run(monkeypatch):
+    """Every pid in run/'s cgroup.procs, its start time beside it; one that
+    has exited (the held command) left out, and so is one gone meanwhile."""
+    from hlyn import tree
+
+    group = cgroup.Group("/s.scope")
+    monkeypatch.setattr(group, "read", lambda name: "11\n12\n13\nnoise\n" if name == "cgroup.procs" else "")
+    states = {11: (1, "S", 110), 12: (1, "Z", 120), 13: None}
+    monkeypatch.setattr(tree, "stat", lambda pid: states[pid])
+    monkeypatch.setattr(tree, "_threads", lambda pid: False)
+    found: list = []
+    got = group.members(lambda pid, start: found.append(pid))
+    print(got, found)
+    assert got == [(11, 110)] and found == [11]

@@ -1214,7 +1214,12 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                 return how(lambda found_one: marked.members(profile, found_one=found_one), marked.send,
                            marked.named, whole=whole)
             if adopting is not None:
-                return tree.Ended(why=adopting)
+                if joined is None:
+                    return tree.Ended(why=adopting)
+                # No subreaper: the run's cgroup tells its programs instead,
+                # each still in run/ and signalled through a pidfd, and ends
+                # what is left at once, as it does after each kill (HL-118).
+                return how(joined.members, joined.send, tree.named, whole=whole, exact=joined.end)
 
             def scan(found_one: Any) -> Any:
                 # The run's orphans exit under the launcher while it ends
@@ -1240,6 +1245,9 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             if marked is not None:
                 return tree.end(scan, send, named, grace=grace, looks=tree.LOOKS, whole=whole,
                                 unsure=lambda: bool(grouped) and grouped[0].live())
+            if adopting is not None and joined is not None:  # told by the cgroup (HL-118)
+                return tree.end(scan, send, named, grace=grace, whole=whole, exact=exact,
+                                unsure=joined.populated)
             return tree.end(scan, send, named, grace=grace, whole=whole, exact=exact,
                             unsure=lambda: (tree.reap(held), tree.adopted(helpers, held))[1])
 
@@ -1256,7 +1264,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                     profiled.append(mac.profile(grants, ear.tag, port))
                 return marked.members(profiled[0])
             if adopting is not None:
-                return adopting
+                return joined.members() if joined is not None else adopting
             return tree.members(os.getpid(), helpers)
 
         if chosen.disk_floor is not None and full is not None:  # its filesystems' free space (HL-17.38)
@@ -1421,7 +1429,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             # what the command left running: ended (SIGTERM, a grace, then the
             # stop), or with --keep-running left and named (T36).
             before = _left(adopting, helpers, marked, grants, ear.tag, way, kept=chosen.keep_running,
-                           held=held, group=grouped[0] if grouped else None)
+                           held=held, group=grouped[0] if grouped else None, cgroup=joined)
             book.leftovers = {**before, "kept": True} if chosen.keep_running else {
                 **before, **_ended(ending(leftovers))}
         if estate:
@@ -1454,11 +1462,12 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
         if spent is not None:
             spent.ended(status, used)
             spent.failed = failed
-            spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way, held=held)
+            spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way, held=held,
+                                                 cgroup=joined)
             # Which tier ends the run's processes (HL-116.2); none where they
             # can't be told at all (`adopting`: `unended` says why, and the
             # cgroup isn't asked either, `ending`).
-            if sys.platform == "linux" and adopting is None:
+            if sys.platform == "linux" and (adopting is None or joined is not None):
                 spent.left = {**spent.left, "ended_by": "cgroup" if joined is not None else "scans",
                               **({"cgroup_why": unended} if joined is None and unended else {})}
         return failed, status
@@ -1524,7 +1533,7 @@ def _ended(done: Any) -> dict[str, Any]:
 
 def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
           tag: str | None = None, way: Any = None, kept: bool = False, *, held: Held,
-          group: pgroup.Group | None = None) -> dict[str, Any]:
+          group: pgroup.Group | None = None, cgroup: Any = None) -> dict[str, Any]:
     """What the command left running when it ended, for the `usage` row: the
     run's processes still alive (`tree.members` on Linux, `canary` on macOS),
     or why they can't be told. Never raises: the count can't change how the
@@ -1535,7 +1544,7 @@ def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy
     `group`: the command's process group, if it leads one (`pgroup.led`)."""
     try:
         return _count(adopting, helpers, marked, grants, tag, jail._port(way) if way is not None else None,
-                      kept, held=held, group=group)
+                      kept, held=held, group=group, cgroup=cgroup)
     except (Error, OSError, ValueError) as exc:
         return {"off": f"couldn't count them: {exc}"}
 
@@ -1545,7 +1554,7 @@ _LOOKED = 50  # Linux: scans while an orphan is there and none is found (each we
 
 def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | None, tag: str | None,
            port: int | None, kept: bool = False, *, held: Held,
-           group: pgroup.Group | None = None) -> dict[str, Any]:
+           group: pgroup.Group | None = None, cgroup: Any = None) -> dict[str, Any]:
     from . import tree
 
     if marked is not None and grants is not None:
@@ -1563,7 +1572,11 @@ def _count(adopting: str | None, helpers: Any, marked: Any, grants: Policy | Non
         return {"value": len(told), "names": [who.name for _, who in told[:5]],
                 **_stoppable([pid for pid, _ in told], group), "method": method}
     if adopting is not None:
-        return {"off": adopting}
+        if cgroup is None:
+            return {"off": adopting}
+        told = cgroup.members()  # no subreaper: the run's cgroup tells them (HL-118)
+        return {"value": len(told), "names": tree.names(told), **_stoppable([pid for pid, _ in told], group),
+                "method": f"the processes in the run's cgroup (no subreaper: {adopting})"}
     found = tree.members(os.getpid(), helpers)
     # One scan can pass between a chain's links: an orphan says look again (HL-89).
     for _ in range(_LOOKED if kept else 0):
