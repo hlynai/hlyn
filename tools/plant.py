@@ -22,7 +22,7 @@ this system is not expected to, one that doesn't exist is an error), may (tests
 the bug fails only in some runs, a race: allowed to fail, never counted as the
 catch) and, for a plant whose tests only one system runs, on ("linux" or
 "darwin"). Each plant
-runs in a fresh copy of src/, tests/, pyproject.toml and the built native
+runs in a fresh copy of src/, tests/, tools/, pyproject.toml and the built native
 libraries. Exit 0 when every plant is caught.
 
 `UNMANAGED = True` in a plants file runs its tests with no user manager to
@@ -44,6 +44,7 @@ the systemd bed, "missed" on Docker's, which has no user manager).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import runpy
@@ -55,7 +56,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-COPIED = ("src", "tests", "pyproject.toml")
+COPIED = ("src", "tests", "tools", "pyproject.toml")  # tools: tests of the tools load them from the tree
 # The native libraries, built in the tree (tools/linuxtest.sh builds them):
 # without them the copy can't confine, and every test that needs it skips.
 BUILT = ("native/target/release/libhlyn.so", "native/report/target/release/libhlyn_report.so")
@@ -251,13 +252,36 @@ def shown(result: Result) -> str:
     return row + (f"; {result.why}" if result.why else "")
 
 
+def unfit(root: str, system: str = sys.platform) -> str:
+    """Why this bed can't be trusted to show a plant caught, or "": with
+    nothing said in HLYN_BED_HAS, a missing feature skips its tests instead
+    of failing them; on Linux without the native libraries, every confined
+    test skips. Either way plants read `elsewhere` and the run passes."""
+    if "seal" not in bed():
+        return "HLYN_BED_HAS doesn't say seal: a bed that can't confine skips the tests that would catch"
+    if system == "linux":
+        gone = [part for part in BUILT if not os.path.exists(os.path.join(root, part))]
+        if gone:
+            return f"not built: {', '.join(gone)} (cargo build --release in native/ and native/report/)"
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Plant known bugs in a copy; the named tests must fail.")
     parser.add_argument("plants", help="a plants file defining ARGS and PLANTS")
     parser.add_argument("--root", default=ROOT, help="the tree to copy (default: this checkout)")
     parser.add_argument("--only", help="run only the plant with this name")
     parser.add_argument("--deadline", type=float, default=300, help="seconds each run may take")
+    parser.add_argument("--ci", action="store_true",
+                        help="refuse a bed that would pass by skipping: one that says nothing it has, or "
+                             "Linux without the native libraries")
+    parser.add_argument("--summary", help="write each plant's verdict here, as JSON")
     given = parser.parse_args(argv)
+    if given.ci:
+        missing = unfit(given.root)
+        if missing:
+            print(f"REFUSED  {missing}", file=sys.stderr)
+            return 2
     spec = runpy.run_path(given.plants)
     problems = audit(given.root, spec)
     if problems:  # stale: nothing run, every problem said
@@ -272,6 +296,11 @@ def main(argv: list[str] | None = None) -> int:
     results = run(given.root, list(spec["ARGS"]), plants, given.deadline, bool(spec.get("UNMANAGED")), needs)
     for result in results:
         print(shown(result), flush=True)
+    if given.summary:
+        verdicts = [{"name": r.name, "verdict": r.verdict, "why": r.why} for r in results]
+        with open(given.summary, "w") as fh:
+            json.dump({"file": os.path.basename(given.plants), "system": sys.platform, "bed": sorted(bed()),
+                       "results": verdicts}, fh)
     good = all(r.verdict in ("passes", "caught", "elsewhere") for r in results)
     good = good and len(results) == len(plants) + (0 if set(needs) - bed() else 1)
     return 0 if good else 1

@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Plants (tools/plant.py): each known bug planted in a copy, and the tests
+# named for it must fail, on both systems. A plant goes stale without
+# anyone touching it: a new test catching the bug too, a case added to a
+# test file, a bed that differs (three on 2026-12-03, found only by running
+# them by hand). tests/test_plants.py reads each one against the code on
+# every push; this runs them.
+#
+#   push      the plants files the push reaches (tools/plantpick.py): an
+#             early warning, not the whole check;
+#   weekly    and by hand (Actions > plants > Run workflow): every one.
+#
+# One job per plants file and system, so each says its own verdict and can
+# be run again alone. The runner's bed: Linux with a user manager (seal,
+# cgroup), macOS (seal). Plants whose tests need root, a quiet machine or
+# namespaces the runner can't make read `elsewhere` here; the `cover` job
+# lists them, run by hand on tools/sdtest.sh and tools/linuxtest.sh.
+#
+# Same pins as test.yml.
+
+name: plants
+
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 5 * * 3"  # Wednesdays 05:41 UTC, apart from deep.yml's Monday
+
+permissions:
+  contents: read
+
+jobs:
+  pick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      files: ${{ steps.pick.outputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the push's first commit's parent must be here to compare with
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: the plants files this run covers
+        id: pick
+        # A push: what it reaches. Weekly, by hand: no commit to compare
+        # with, so all (tools/plantpick.py says why on stderr).
+        env:
+          SINCE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          files=$(python tools/plantpick.py --since "$SINCE")
+          echo "$files"
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: pick
+    if: needs.pick.outputs.files != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: system packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libseccomp2 libseccomp-dev gcc libc6-dev
+      - name: native libraries, built once for every Linux job
+        run: |
+          (cd native && cargo build --release)
+          (cd native/report && cargo build --release)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native
+          path: |
+            native/target/release/libhlyn.so
+            native/report/target/release/libhlyn_report.so
+          if-no-files-found: error
+          retention-days: 3
+
+  linux:
+    needs: [pick, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.pick.outputs.files) }}
+    env:
+      HLYN_BED_HAS: seal,cgroup  # as test.yml's suite job: missing, the tests fail (tests/conftest.py)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: system packages and test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libseccomp2 gcc libc6-dev iproute2 procps
+          python -m pip install pytest pytest-timeout hypothesis aiohttp urllib3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native
+          path: native
+      - name: the plants
+        # --ci: refused where the bed would pass them by skipping (tools/plant.py `unfit`).
+        env:
+          FILE: ${{ matrix.file }}
+        run: python tools/plant.py --ci --summary "linux-$FILE.json" "tools/plants/$FILE.py"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plants-linux-${{ matrix.file }}
+          path: linux-${{ matrix.file }}.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  macos:
+    needs: pick
+    if: needs.pick.outputs.files != '[]'
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.pick.outputs.files) }}
+    env:
+      HLYN_BED_HAS: seal
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: test dependencies
+        run: python -m pip install pytest pytest-timeout hypothesis aiohttp urllib3
+      - name: the plants
+        env:
+          FILE: ${{ matrix.file }}
+        run: python tools/plant.py --ci --summary "macos-$FILE.json" "tools/plants/$FILE.py"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plants-macos-${{ matrix.file }}
+          path: macos-${{ matrix.file }}.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  cover:
+    # Every plant's verdict on both systems, and the plants neither ran.
+    needs: [pick, linux, macos]
+    if: always() && needs.pick.outputs.files != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: plants-*
+          path: summaries
+          merge-multiple: true
+      - name: what was covered
+        # A job that died before writing its summary is missing here: the
+        # count of summaries against the picked files says so.
+        env:
+          FILES: ${{ needs.pick.outputs.files }}
+        run: |
+          want=$(python -c "import json, os; print(2 * len(json.loads(os.environ['FILES'])))")
+          got=$(ls summaries/*.json 2>/dev/null | wc -l)
+          echo "summaries: $got of $want"
+          python tools/plantcover.py summaries/*.json
+          [ "$got" -eq "$want" ]
