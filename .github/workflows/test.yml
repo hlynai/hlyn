@@ -84,6 +84,11 @@ jobs:
           PYTHONPATH=src python -m hlyn.cli probe || true  # non-zero where the kernel is below the floor
       - name: tests
         run: python -m pytest -vv -rA -p no:cacheprovider
+      - name: what a run's own cgroup costs, and that none is left behind
+        # HL-116.2: every run here gets a cgroup to end it (a user manager
+        # runs); 20 clean runs with it and without, twice. Fails on a scope
+        # left behind, or a kind that isn't what it claims.
+        run: python tools/scopecost.py --runs 20
       - name: the root tests, as root (x86_64 here; tools/linuxtest.sh runs them on aarch64)
         # As an ordinary user they skip; a skip here fails the step
         # (tools/baseline_ran.py), so they can't pass by not running. Last:
