@@ -18,16 +18,27 @@ with a syntax error read as "caught", and a plant that hung the run. So here:
 A plants file defines ARGS (pytest arguments: the tests to run) and PLANTS:
 dicts of name, file (relative to the root), old, new, expect (the test
 names that must fail, as JUnit names them: `test_x[case]`; one skipped on
-this system is not expected to, one that doesn't exist is an error) and, for a plant
-whose tests only one system runs, on ("linux" or "darwin"). Each plant
+this system is not expected to, one that doesn't exist is an error), may (tests
+the bug fails only in some runs, a race: allowed to fail, never counted as the
+catch) and, for a plant whose tests only one system runs, on ("linux" or
+"darwin"). Each plant
 runs in a fresh copy of src/, tests/, pyproject.toml and the built native
 libraries. Exit 0 when every plant is caught.
+
+`UNMANAGED = True` in a plants file runs its tests with no user manager to
+ask (no XDG_RUNTIME_DIR or DBUS_SESSION_BUS_ADDRESS): where one runs, every
+run has a cgroup that ends it whole (HL-116.2), and a plant in a layer below
+it (the command's process group, the scans) is then caught by nothing and
+reads as missed, or worse, a test of it passes for the cgroup's sake. A
+lower layer's plants say so; the systemd bed then runs them as the root bed
+does (found 2026-12-02: pgroup's plants were masked there).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -68,7 +79,87 @@ def outcomes(report: str) -> tuple[list[str], list[str], list[str], list[str]]:
     return failed, errored, ran, skipped
 
 
-def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: float) -> Result:
+def audit(root: str, spec: dict) -> list[str]:
+    """What is wrong with a plants file against the tree as it is now,
+    without running a test: a test file in ARGS that isn't there; a plant
+    whose file isn't there, whose anchor doesn't match exactly once, whose
+    edit changes nothing, or whose `on` is no system; an expected test no
+    test file defines. Stale plants were found only by running them, three
+    times in a day (2026-12-02): tests/test_plants.py runs this on every
+    plants file, in CI and before a commit that touches src or the plants."""
+    problems: list[str] = []
+    tests_dir = os.path.join(root, "tests")
+    defined: set[str] = set()
+    cased: set[str] = set()  # parametrized: JUnit names only its cases, `test_x[case]`
+    whole: set[str] = set()  # defined somewhere unparametrized (two files may share a name)
+    for folder, _, names in os.walk(tests_dir):
+        for name in names:
+            if name.endswith(".py"):
+                with open(os.path.join(folder, name)) as fh:
+                    text = fh.read()
+                here = set(re.findall(r"^\s*(?:async\s+)?def (test_\w+)\(", text, re.MULTILINE))
+                decorated = r"^@pytest\.mark\.parametrize\((?:[^@]|@(?!pytest))*?^def (test_\w+)\("
+                split = set(re.findall(decorated, text, re.MULTILINE | re.DOTALL))
+                defined |= here
+                cased |= split
+                whole |= here - split
+    for arg in spec.get("ARGS", []):
+        if arg.endswith(".py") and not os.path.exists(os.path.join(root, arg)):
+            problems.append(f"ARGS names {arg}, which isn't there")
+    for plant in spec.get("PLANTS", []):
+        name, path = plant.get("name", "?"), os.path.join(root, plant.get("file", ""))
+        if not os.path.isfile(path):
+            problems.append(f"{name}: its file {plant.get('file')} isn't there")
+            continue
+        with open(path) as fh:
+            count = fh.read().count(plant["old"])
+        if count != 1:
+            problems.append(f"{name}: its anchor matches {count} times in {plant['file']}, not once")
+        if plant["old"] == plant["new"]:
+            problems.append(f"{name}: its edit changes nothing")
+        if plant.get("on", "linux") not in ("linux", "darwin"):
+            problems.append(f"{name}: on {plant.get('on')!r} is no system it knows")
+        for test in [*plant.get("expect", []), *plant.get("may", [])]:
+            if test.split("[")[0] not in defined:
+                problems.append(f"{name}: expects {test}, which no test file defines")
+            elif "[" not in test and test in cased and test not in whole:
+                problems.append(f"{name}: expects {test} whole, but it is parametrized: name each case")
+    return problems
+
+
+def judged(name: str, edit: dict, failed: list[str], ran: list[str], skipped: list[str]) -> Result:
+    """A planted run's verdict from what failed, ran and was skipped: caught
+    only when the expected tests that ran, and none but those and the `may`
+    ones, failed."""
+    named = [*edit.get("expect", []), *edit.get("may", [])]
+    unknown = [test for test in named if test not in ran + skipped]
+    if unknown:
+        return Result(name, "broken", failed, f"named tests that don't exist: {unknown}")
+    # A named test skipped here (another system's) is not expected to fail here.
+    expect = sorted(test for test in edit.get("expect", []) if test in ran)
+    if not expect and edit.get("expect"):  # every named test skipped here: nothing could catch it
+        return Result(name, "elsewhere", failed, "its tests were all skipped here")
+    if sorted(test for test in failed if test not in edit.get("may", [])) == expect:
+        return Result(name, "caught", failed)
+    return Result(name, "missed", failed, f"expected to fail: {expect}")
+
+
+UNMANAGING = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")  # no user manager can be asked without them
+
+
+def _environ(work: str, unmanaged: bool) -> dict[str, str]:
+    """The tests' environment: this one, the copy's source first; with
+    `unmanaged`, no user manager to ask, and the bed no longer saying it has
+    the cgroup tier (HLYN_BED_HAS, tests/conftest.py), which it then hasn't:
+    said, it failed the collection (found on the systemd bed, 2026-12-03)."""
+    env = {k: v for k, v in os.environ.items() if not (unmanaged and k in UNMANAGING)}
+    if unmanaged and "HLYN_BED_HAS" in env:
+        env["HLYN_BED_HAS"] = ",".join(w for w in env["HLYN_BED_HAS"].split(",") if w and w != "cgroup")
+    return {**env, "PYTHONPATH": work + "/src"}
+
+
+def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: float,
+            unmanaged: bool = False) -> Result:
     """One run in a fresh copy, with `edit` (file, old, new) applied if given."""
     work = tempfile.mkdtemp(prefix="hlyn-plant-")
     try:
@@ -98,7 +189,7 @@ def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: 
             done = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q",
                                    f"--junitxml={report}", *args], cwd=work, capture_output=True, text=True,
                                   timeout=deadline, check=False,
-                                  env={**os.environ, "PYTHONPATH": work + "/src"})
+                                  env=_environ(work, unmanaged))
         except subprocess.TimeoutExpired:
             return Result(name, "broken", why=f"the run passed its deadline ({deadline:.0f} s)")
         if not os.path.exists(report):
@@ -112,26 +203,18 @@ def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: 
         if edit is None:
             return Result(name, "passes" if not failed else "broken", failed,
                           "" if not failed else "the run with no plant fails")
-        unknown = [test for test in edit.get("expect", []) if test not in ran + skipped]
-        if unknown:
-            return Result(name, "broken", failed, f"named tests that don't exist: {unknown}")
-        # A named test skipped here (another system's) is not expected to fail here.
-        expect = sorted(test for test in edit.get("expect", []) if test in ran)
-        if not expect and edit.get("expect"):  # every named test skipped here: nothing could catch it
-            return Result(name, "elsewhere", failed, "its tests were all skipped here")
-        if sorted(failed) == expect:
-            return Result(name, "caught", failed)
-        return Result(name, "missed", failed, f"expected to fail: {expect}")
+        return judged(name, edit, failed, ran, skipped)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def run(root: str, args: list[str], plants: list[dict], deadline: float = 300) -> list[Result]:
+def run(root: str, args: list[str], plants: list[dict], deadline: float = 300,
+        unmanaged: bool = False) -> list[Result]:
     """The run with no plant, then each plant; the plants only if it passes."""
-    first = run_one(root, args, "no plant", None, deadline)
+    first = run_one(root, args, "no plant", None, deadline, unmanaged)
     if first.verdict != "passes":
         return [first]
-    return [first, *(run_one(root, args, plant["name"], plant, deadline)
+    return [first, *(run_one(root, args, plant["name"], plant, deadline, unmanaged)
                      if plant.get("on", sys.platform) == sys.platform
                      else Result(plant["name"], "elsewhere", why=f"its tests run on {plant['on']}")
                      for plant in plants)]
@@ -154,11 +237,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--deadline", type=float, default=300, help="seconds each run may take")
     given = parser.parse_args(argv)
     spec = runpy.run_path(given.plants)
+    problems = audit(given.root, spec)
+    if problems:  # stale: nothing run, every problem said
+        for problem in problems:
+            print(f"STALE    {problem}", file=sys.stderr)
+        return 2
     plants = [p for p in spec["PLANTS"] if given.only in (None, p["name"])]
     if given.only and not plants:
         print(f"no plant named {given.only!r}", file=sys.stderr)
         return 2
-    results = run(given.root, list(spec["ARGS"]), plants, given.deadline)
+    results = run(given.root, list(spec["ARGS"]), plants, given.deadline, bool(spec.get("UNMANAGED")))
     for result in results:
         print(shown(result), flush=True)
     good = all(r.verdict in ("passes", "caught", "elsewhere") for r in results)

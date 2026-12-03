@@ -13,6 +13,6 @@ CONTINUED = "test_json_says_what_became_of_the_record[continued]"
 PLANTS = [
     {"name": "the record unhooked when --log is given", "file": CLI,
      "old": ("        _log(plan)\n        usage.limits(chosen.rows())\n"
-             "    elif chosen.time is not None:\n"),
-     "new": "    elif chosen.time is not None:\n", "expect": [STOPPED, CONTINUED]},
+             "    elif chosen.time is not None or"),
+     "new": "    elif chosen.time is not None or", "expect": [STOPPED, CONTINUED]},
 ]

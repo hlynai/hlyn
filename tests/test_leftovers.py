@@ -430,6 +430,9 @@ BLIND = ("import sys\nfrom hlyn import cli, tree\n"
 
 def blind_run(*flags: str, leave: bool = False,
               environ: dict[str, str] | None = None) -> tuple[int, int, str, str, bool, bool]:
+    # `environ`: no user manager unless asked (HL-116.2): a blind run tests
+    # what is left once the scans see nothing, and every run's cgroup would
+    # end its chain for the layer under test. The cgroup's own tests pass env().
     """One run, its scans blind, in a process group it shares with a
     program of this test's (as a shell's job shares one with hlyn). Returns
     hlyn's status, the chain's beats 50 ms or more after hlyn returned, what
@@ -445,7 +448,7 @@ def blind_run(*flags: str, leave: bool = False,
             chain = [sys.executable, script, seconds, told, "slow", *(["leave"] if leave else [])]
             done = subprocess.run([sys.executable, "-c", BLIND, "run", "--no-log", "--write", out, *flags,
                                    "--", *chain], capture_output=True, text=True, timeout=60, check=False,
-                                  env=environ or env(), process_group=outsider.pid)
+                                  env=environ or unmanaged(), process_group=outsider.pid)
             returned = time.time()
             group = int(done.stdout.split()[0])
             time.sleep(0.3)
@@ -492,7 +495,7 @@ def test_a_chain_that_leaves_the_group_is_ended_by_the_runs_cgroup(flags):
     with no limit, the one every run has where the user's systemd makes it
     (HL-116.2). The stop's cgroup.kill ends it, setsid or not, and nothing
     of it beats once hlyn returns. The twin, with no cgroup: the test below."""
-    status, beats, said, why, survived, _ = blind_run(*flags, leave=True)
+    status, beats, said, why, survived, _ = blind_run(*flags, leave=True, environ=env())
     print(f"exit {status}; the chain beat {beats} times after hlyn returned; said {said!r}; "
           f"the chain said {why!r}; hlyn's group's program survived {survived}")
     assert status == 0 and beats == 0 and survived

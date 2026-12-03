@@ -12,8 +12,8 @@ PARENT = "test_a_parents_own_hlyn_limits_does_not_reach_the_command"
 
 PLANTS = [
     {"name": "the variable never set", "file": "src/hlyn/cli.py",
-     "old": "    where = jail._both(where, lambda _keep: {limits.ENV: limited})\n",
-     "new": "", "expect": [SEES, NONE, VALUES, PARENT]},
+     "old": "    where = jail._both(where, lambda _keep: {limits.ENV: limited,\n",
+     "new": "    where = jail._both(where, lambda _keep: {\n", "expect": [SEES, NONE, VALUES, PARENT]},
     {"name": "the deadline as a length, not a time", "file": LIMITS,
      "old": "        deadline = None if self.time is None else round(now + self.time, 3)\n",
      "new": "        deadline = None if self.time is None else self.time\n", "expect": [SEES]},

@@ -37,7 +37,8 @@ PLANTS = [
     # hlyn stopped on Ctrl-Z by itself, before the command (CI 2026-12-01).
     plant("hlyn stops on Ctrl-Z before the gate has", "src/hlyn/cli.py",
           "            restore.setdefault(signal.SIGTSTP, signal.signal(signal.SIGTSTP, forward))\n",
-          "            pass\n", "test_ctrl_z_sent_to_hlyn_alone_stops_the_whole_run", on="linux"),
+          "            pass\n", *(f"test_ctrl_z_sent_to_hlyn_alone_stops_the_whole_run[{case}]"
+                          for case in ("no-gate", "behind-a-gate")), on="linux"),
     plant("quiet after three scans", TREE, LOOP, LOOP.replace("quiet < 10", "quiet < 3"), MISSED),
     plant("quiet by count alone", TREE, LOOP,
           "        while quiet < 10 and time.monotonic() < deadline:", TIMED),

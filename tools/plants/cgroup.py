@@ -18,11 +18,12 @@ PLANTS = [
      "old": "    if owner != os.getuid() or not os.access(folder, os.W_OK):\n", "new": "    if False:\n",
      "expect": [HERE, INSIDE]},
     {"name": "any file taken for the user manager", "file": CGROUP,
-     "old": "        if stat.S_ISSOCK(os.stat(private).st_mode):\n",
-     "new": "        if os.path.exists(private):\n",
+     "old": "        return stat.S_ISSOCK(os.stat(path).st_mode)\n",  # `_socket`, which manager() asks
+     "new": "        return os.path.exists(path)\n",
      "expect": [MANAGER]},
     {"name": "the controllers asked for trusted", "file": CGROUP,
-     "old": "    missing = [name for name in WANTED if name not in controllers]\n",
+     "old": ("    missing = [name for name in wanted if not isinstance(controllers, list) "
+             "or name not in controllers]\n"),
      "new": "    missing = []\n",
      "expect": [COUNTS]},
 ]

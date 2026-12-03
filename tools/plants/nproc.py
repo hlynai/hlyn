@@ -59,6 +59,7 @@ PLANTS = [
      "old": "    return rows != [[\"0\", \"0\", \"4294967295\"]]\n", "new": "    return True\n",
      "expect": [OWN]},
     {"name": "root counted", "file": NPROC,
-     "old": "    if os.geteuid() == 0:\n        return \"hlyn runs as root",
+     "old": "    if os.geteuid() == 0:  # root: the kernel exempts uid 0 itself, capabilities or not\n"
+            "        return \"hlyn runs as root",
      "new": "    if False:\n        return \"hlyn runs as root", "expect": [ROOT], "on": "linux"},
 ]

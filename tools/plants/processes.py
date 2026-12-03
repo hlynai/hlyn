@@ -19,8 +19,8 @@ TIER = [CAPPED, UNDER, WHERE, OWN, OOM, FROZEN, NS, RECORD]
 
 PLANTS = [
     {"name": "the command never joins run/", "file": CLI,
-     "old": ("                        group.join()  # the command alone, before its seal: hlyn's own stay out"
-             " (T4)\n"),
+     "old": ("                        joined.join()  # the command alone, before its seal: "
+             "hlyn's own stay out (T4)\n"),
      "new": "                        pass\n", "expect": [CAPPED, WHERE, OWN, OOM, FROZEN, RECORD]},
     {"name": "hlyn joins run/, its gate and proxy with it", "file": CLI,
      "old": "        made.limit(\"pids.max\", str(chosen.processes))\n",

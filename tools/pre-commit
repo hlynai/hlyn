@@ -30,6 +30,13 @@ mypy=$(tool mypy) || exit 1
 # can't check the first (the design is a maintainer's file), so it is checked
 # here whenever a doc that carries them is staged: a README edit drifted from
 # the design for a day once, found only by a full local run (2026-11-29).
+# Every plant must still fit the code it plants into (tests/test_plants.py,
+# tools/plant.py `audit`): three went stale in one day unseen (2026-12-02),
+# found only when run on a bed. Read, not run: under a second.
+if git diff --cached --name-only | grep -qE '^(src/|tests/|tools/plants?)'; then
+    python3 -m pytest -q -p no:cacheprovider tests/test_plants.py \
+        || { echo "pre-commit: a plant no longer fits the code (tools/plant.py audit); the commit was not made." >&2; exit 1; }
+fi
 if git diff --cached --name-only | grep -qE '^(README\.md|SECURITY\.md|tests/promises\.py)$'; then
     python3 -m pytest -q -p no:cacheprovider tests/test_docs.py tests/test_promises.py \
         || { echo "pre-commit: the docs no longer match the design or a promise lost its tests; the commit was not made." >&2; exit 1; }

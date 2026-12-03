@@ -6,7 +6,8 @@ ARGS = ["tests/test_sweep.py", "tests/test_oslog_lifeline.py"]
 
 CANARY, CLI, OSLOG = "src/hlyn/canary.py", "src/hlyn/cli.py", "src/hlyn/core/oslog.py"
 ALIVE = "            if owner is not None and same(owner[0], owner[1], lib):\n"
-ENDS = "            ended = [f\"{who.name} (pid {pid})\" for pid, who in told if send(pid, who, 9, lib)]\n"
+ENDS = ("            ended = [f\"{who.name} (pid {pid})\" for pid, who in told\n"
+        "                     if send(pid, who, 9, lib, member=functools.partial(left.member, api=lib))]\n")
 WAITS = "            if owner is None:\n"
 STALE = "                    if time.time() - os.stat(folder).st_mtime < STALE:\n"
 NAMES = "        said += f\", ending {programs} left frozen: {', '.join(done[:5])}\"\n"

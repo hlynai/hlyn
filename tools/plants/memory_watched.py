@@ -20,7 +20,9 @@ PLANTS = [
      "old": "        if self.stopped is None and passed is not None:\n", "new": "        if False:\n",
      "expect": [REAL]},
     {"name": "the record's stopped row not written", "file": FULL,
-     "old": "            usage.stopped(\"memory\", cap, passed,",
-     "new": "            (lambda *_a: None)(\"memory\", cap, passed,",
+     # the row is written where every emergency stop writes it (`_end_now`)
+     "old": ("        print(said, file=sys.stderr)\n        usage.stopped(*row)\n"
+             "        self.stopped, self.reason, self.killed"),
+     "new": "        print(said, file=sys.stderr)\n        self.stopped, self.reason, self.killed",
      "expect": [REAL]},
 ]
