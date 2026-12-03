@@ -2,6 +2,8 @@
 """Plants for the agent going first out of memory (HL-17.20), Linux.
 Run: python3 tools/plant.py tools/plants/oom.py"""
 
+ON = "linux"  # its tests all run there only
+
 ARGS = ["tests/test_oom.py"]
 
 CLI, LIMITS = "src/hlyn/cli.py", "src/hlyn/limits.py"

@@ -40,6 +40,10 @@ bed its tests pass or fail for another reason, and a plant read there as
 missed is the bed, not the test (found 2026-12-04: ending.py, written for
 the systemd bed, "missed" on Docker's, which has no user manager).
 
+`ON = "linux"` or `"darwin"`: every plant's `on`, for a file whose tests
+all run on one system (a plant's own `on` wins). Where none applies, nothing
+runs; a run whose every test skips stays broken, never inferred `elsewhere`.
+
 `UNLESS = "why"`: computed in the plants file, a reason its plants can't be
 read here that no bed word says (waitid.py: a Python with its own
 os.waitid); non-empty, nothing runs and each plant is `elsewhere`, saying it.
@@ -141,7 +145,7 @@ def audit(root: str, spec: dict) -> list[str]:
                                 f"{exc.msg}, line {exc.lineno}")
         if plant["old"] == plant["new"]:
             problems.append(f"{name}: its edit changes nothing")
-        if plant.get("on", "linux") not in ("linux", "darwin"):
+        if plant.get("on", spec.get("ON", "linux")) not in ("linux", "darwin"):
             problems.append(f"{name}: on {plant.get('on')!r} is no system it knows")
         for test in [*plant.get("expect", []), *plant.get("may", [])]:
             if test.split("[")[0] not in defined:
@@ -227,10 +231,6 @@ def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: 
         failed, errored, ran, skipped = outcomes(report)
         if errored:
             return Result(name, "broken", failed, f"tests errored: {errored}")
-        if edit is None and done.returncode == 0 and not ran and skipped:
-            # Every test skips on this system or bed (another system's file:
-            # macOS's memory watcher on Linux): nothing here can catch.
-            return Result(name, "elsewhere", why=f"all {len(skipped)} of its tests skip here")
         if done.returncode not in (0, 1) or not ran:
             return Result(name, "broken", failed, f"exit {done.returncode}, {len(ran)} tests ran")
         if edit is None:
@@ -254,9 +254,11 @@ def run(root: str, args: list[str], plants: list[dict], deadline: float = 300,
     why = f"this bed hasn't {', '.join(lacking)} (HLYN_BED_HAS)" if lacking else unless
     if why:
         return [Result(plant["name"], "elsewhere", why=why) for plant in plants]
+    if plants and all(plant.get("on", sys.platform) != sys.platform for plant in plants):
+        # Said, not inferred from skips: a run whose every test skips is
+        # broken (a Linux copy without the native library read as passing).
+        return [Result(plant["name"], "elsewhere", why=f"its tests run on {plant['on']}") for plant in plants]
     first = run_one(root, args, "no plant", None, deadline, unmanaged)
-    if first.verdict == "elsewhere":
-        return [Result(plant["name"], "elsewhere", why=first.why) for plant in plants]
     if first.verdict != "passes":
         return [first]
     return [first, *(run_one(root, args, plant["name"], plant, deadline, unmanaged)
@@ -310,7 +312,8 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"STALE    {problem}", file=sys.stderr)
         return 2
-    plants = [p for p in spec["PLANTS"] if given.only in (None, p["name"])]
+    plants = [{"on": spec["ON"], **p} if "ON" in spec else p
+              for p in spec["PLANTS"] if given.only in (None, p["name"])]
     if given.only and not plants:
         print(f"no plant named {given.only!r}", file=sys.stderr)
         return 2

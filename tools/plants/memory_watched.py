@@ -3,6 +3,8 @@
 where there is no cgroup tier:
     tools/linuxtest.sh --sh 'python3 tools/plant.py tools/plants/memory_watched.py'"""
 
+ON = "linux"  # its tests all run there only
+
 ARGS = ["tests/test_memory_watched.py"]
 
 MEMORY, CLI, FULL = "src/hlyn/memory.py", "src/hlyn/cli.py", "src/hlyn/full.py"

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import pathlib
 import runpy
+import sys
 
 import pytest
 from conftest import SRC
@@ -111,25 +112,19 @@ def test_needs_names_only_what_a_bed_can_say():
     assert TOOL["audit"](ROOT, {"NEEDS": ("cgroup",), "ARGS": [], "PLANTS": []}) == []
 
 
-@pytest.mark.parametrize("skips", [True, False], ids=["every-test-skips", "a-test-runs"])
-def test_a_plants_file_whose_tests_all_skip_here_is_elsewhere_not_broken(tmp_path, skips):
-    """Another system's plants file (macOS's memory watcher on Linux): its
-    tests all skip, so its plants are `elsewhere`, said why, not one broken
-    run (the first CI plants run read 7 files so). The twin: with a test that
-    runs, the plants run."""
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "m.py").write_text("a = 1\n")
-    mark = "@pytest.mark.skip(reason='another system')\n" if skips else ""
-    (tmp_path / "tests" / "test_x.py").write_text(f"import pytest\n\n\n{mark}def test_a():\n    pass\n")
-    plants = [{"name": "p", "file": "src/m.py", "old": "a = 1", "new": "a = 2", "expect": ["test_a"]}]
-    got = TOOL["run"](str(tmp_path), ["tests/test_x.py"], plants, 60)
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_a_plants_file_for_another_system_runs_nothing(tmp_path, system):
+    """ON (or each plant's on): where no plant applies, nothing runs and
+    each is `elsewhere`, said, not inferred from every test skipping (that
+    run stays broken: tests/test_plant.py). The twin: on this system, the
+    runs start (an empty tree: the plant-free run breaks, proof it ran)."""
+    plants = [{"name": "p", "file": "m.py", "old": "a", "new": "b", "expect": ["test_a"], "on": system}]
+    got = TOOL["run"](str(tmp_path), ["tests"], plants, 60)
     print([TOOL["shown"](result) for result in got])
-    if skips:
-        said = [(r.name, r.verdict, r.why) for r in got]
-        assert said == [("p", "elsewhere", "all 1 of its tests skip here")]
+    if system == sys.platform:
+        assert [(r.name, r.verdict) for r in got] == [("no plant", "broken")]
     else:
-        assert [(r.name, r.verdict) for r in got] == [("no plant", "passes"), ("p", "missed")]
+        assert [(r.name, r.verdict, r.why) for r in got] == [("p", "elsewhere", f"its tests run on {system}")]
 
 
 def test_a_plants_file_that_says_why_not_here_runs_nothing():

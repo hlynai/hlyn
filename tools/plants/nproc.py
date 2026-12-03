@@ -8,6 +8,8 @@ and as root for the refusal:
 
 NEEDS = ("namespaces",)  # a user namespace of the run's own: GitHub's runner refuses them (AppArmor)
 
+ON = "linux"  # its tests all run there only
+
 ARGS = ["tests/test_nproc.py"]
 
 CLI, LIMITS, NPROC = "src/hlyn/cli.py", "src/hlyn/limits.py", "src/hlyn/nproc.py"

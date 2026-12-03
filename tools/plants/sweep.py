@@ -2,6 +2,8 @@
 """Plants for what a run killed outright leaves (HL-17.15, HL-86, HL-99), macOS.
 Run: python3 tools/plant.py tools/plants/sweep.py"""
 
+ON = "darwin"  # its tests all run there only
+
 ARGS = ["tests/test_sweep.py", "tests/test_oslog_lifeline.py"]
 
 CANARY, CLI, OSLOG = "src/hlyn/canary.py", "src/hlyn/cli.py", "src/hlyn/core/oslog.py"

@@ -4,6 +4,13 @@
 pointed at the --log file (FINDINGS).
 Run: python3 tools/plant.py tools/plants/log_full.py"""
 
+import os
+import sys
+
+# Its test writes to the small disk (tests/smalldisk.py): an image on macOS,
+# a tmpfs on Linux, which takes root (GitHub's runner: not; tools/linuxtest.sh).
+UNLESS = "the small disk on Linux needs root" if sys.platform == "linux" and os.geteuid() != 0 else ""
+
 ARGS = ["tests/test_record_full.py", "-k", "json_says_what_became_of_the_record"]
 
 CLI = "src/hlyn/cli.py"
