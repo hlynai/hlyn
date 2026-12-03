@@ -32,6 +32,13 @@ it (the command's process group, the scans) is then caught by nothing and
 reads as missed, or worse, a test of it passes for the cgroup's sake. A
 lower layer's plants say so; the systemd bed then runs them as the root bed
 does (found 2026-12-02: pgroup's plants were masked there).
+
+`NEEDS = ("cgroup", ...)`: what the bed must have for the expects to hold,
+as it says in HLYN_BED_HAS (tests/conftest.py fails a bed that says so and
+hasn't). Elsewhere nothing is run and each plant is `elsewhere`: on another
+bed its tests pass or fail for another reason, and a plant read there as
+missed is the bed, not the test (found 2026-12-04: ending.py, written for
+the systemd bed, "missed" on Docker's, which has no user manager).
 """
 
 from __future__ import annotations
@@ -52,6 +59,8 @@ COPIED = ("src", "tests", "pyproject.toml")
 # The native libraries, built in the tree (tools/linuxtest.sh builds them):
 # without them the copy can't confine, and every test that needs it skips.
 BUILT = ("native/target/release/libhlyn.so", "native/report/target/release/libhlyn_report.so")
+# What a bed may say it has (HLYN_BED_HAS), as tests/conftest.py's own.
+FEATURES = frozenset({"seal", "cgroup", "nproc", "namespaces", "quiet"})
 
 
 @dataclass
@@ -103,6 +112,9 @@ def audit(root: str, spec: dict) -> list[str]:
                 defined |= here
                 cased |= split
                 whole |= here - split
+    for word in spec.get("NEEDS", ()):
+        if word not in FEATURES:
+            problems.append(f"NEEDS names {word!r}, which no bed says (HLYN_BED_HAS: {sorted(FEATURES)})")
     for arg in spec.get("ARGS", []):
         if arg.endswith(".py") and not os.path.exists(os.path.join(root, arg)):
             problems.append(f"ARGS names {arg}, which isn't there")
@@ -208,9 +220,19 @@ def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: 
         shutil.rmtree(work, ignore_errors=True)
 
 
+def bed() -> frozenset[str]:
+    """What this bed says it has (HLYN_BED_HAS, as tests/conftest.py reads it)."""
+    return frozenset(word for word in os.environ.get("HLYN_BED_HAS", "").split(",") if word)
+
+
 def run(root: str, args: list[str], plants: list[dict], deadline: float = 300,
-        unmanaged: bool = False) -> list[Result]:
-    """The run with no plant, then each plant; the plants only if it passes."""
+        unmanaged: bool = False, needs: tuple[str, ...] = ()) -> list[Result]:
+    """The run with no plant, then each plant; the plants only if it passes.
+    Nothing where the bed lacks what the plants file `needs`."""
+    lacking = sorted(set(needs) - bed())
+    if lacking:
+        why = f"this bed hasn't {', '.join(lacking)} (HLYN_BED_HAS)"
+        return [Result(plant["name"], "elsewhere", why=why) for plant in plants]
     first = run_one(root, args, "no plant", None, deadline, unmanaged)
     if first.verdict != "passes":
         return [first]
@@ -246,11 +268,12 @@ def main(argv: list[str] | None = None) -> int:
     if given.only and not plants:
         print(f"no plant named {given.only!r}", file=sys.stderr)
         return 2
-    results = run(given.root, list(spec["ARGS"]), plants, given.deadline, bool(spec.get("UNMANAGED")))
+    needs = tuple(spec.get("NEEDS", ()))
+    results = run(given.root, list(spec["ARGS"]), plants, given.deadline, bool(spec.get("UNMANAGED")), needs)
     for result in results:
         print(shown(result), flush=True)
     good = all(r.verdict in ("passes", "caught", "elsewhere") for r in results)
-    good = good and len(results) == len(plants) + 1
+    good = good and len(results) == len(plants) + (0 if set(needs) - bed() else 1)
     return 0 if good else 1
 
 

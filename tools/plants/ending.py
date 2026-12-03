@@ -3,6 +3,8 @@
 The run tests need a user manager: tools/sdtest.sh, then
     python3 tools/plant.py tools/plants/ending.py"""
 
+NEEDS = ("cgroup",)  # a user manager to make the run's cgroup (tools/sdtest.sh, GitHub's runner)
+
 ARGS = ["tests/test_cgroup_units.py", "tests/test_leftovers.py", "tests/test_tree.py",
         "-k", "end_the_run or claim_too_much or ended_by_the_runs_cgroup or which_tier or refused_subreaper"]
 
@@ -40,7 +42,7 @@ PLANTS = [
      "old": "            if wanted:\n                group._enable(wanted)\n",
      "new": "            group._enable()\n", "expect": [QUICK]},
     {"name": "a tier named where nothing ends them", "file": CLI,
-     "old": "            if sys.platform == \"linux\" and (adopting is None or joined is not None):\n",
-     "new": "            if sys.platform == \"linux\":\n",
+     "old": "    if sys.platform != \"linux\" or (adopting is not None and joined is None):\n",
+     "new": "    if sys.platform != \"linux\":\n",
      "expect": ["test_a_refused_subreaper_is_said_not_counted_as_none[no-user-manager]"], "on": "linux"},
 ]

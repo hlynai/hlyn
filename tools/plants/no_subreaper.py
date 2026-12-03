@@ -3,6 +3,8 @@
 subreaper (HL-118, 2026-12-03). The units run anywhere; the run test needs a
 user manager: tools/sdtest.sh --sh 'python3 tools/plant.py tools/plants/no_subreaper.py'"""
 
+NEEDS = ("cgroup",)  # a user manager to make the run's cgroup (tools/sdtest.sh, GitHub's runner)
+
 ARGS = ["tests/test_cgroup_units.py", "tests/test_tree.py", "-k",
         "send_reaches or members_are or refused_subreaper"]
 

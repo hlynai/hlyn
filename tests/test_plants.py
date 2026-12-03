@@ -76,3 +76,34 @@ def test_a_may_test_can_fail_or_not_but_never_counts_as_the_catch(failed, verdic
     got = TOOL["judged"]("p", edit, failed, ["test_a", "test_racy", "test_other"], [])
     print(f"failed {failed}: {got.verdict} {got.why}")
     assert got.verdict == verdict
+
+
+@pytest.mark.parametrize(("has", "ran"), [("seal", False), ("seal,cgroup", True)], ids=["lacking", "has-it"])
+def test_a_bed_lacking_what_a_plants_file_needs_runs_nothing_and_says_why(monkeypatch, tmp_path, has, ran):
+    """NEEDS: on a bed without it, the expects can't hold, so no plant is
+    run and each is `elsewhere`, naming what the bed lacks. The twin: with
+    it, the runs start (here in an empty tree, so the plant-free run breaks:
+    proof that it ran)."""
+    monkeypatch.setenv("HLYN_BED_HAS", has)
+    plants = [{"name": "p", "file": "m.py", "old": "a", "new": "b", "expect": ["test_a"]}]
+    got = TOOL["run"](str(tmp_path), ["tests"], plants, 60, False, ("cgroup",))
+    print([TOOL["shown"](result) for result in got])
+    if ran:
+        assert [r.name for r in got] == ["no plant"] and got[0].verdict == "broken"
+    else:
+        said = [(r.name, r.verdict, r.why) for r in got]
+        assert said == [("p", "elsewhere", "this bed hasn't cgroup (HLYN_BED_HAS)")]
+
+
+def test_needs_names_only_what_a_bed_can_say():
+    """A word tests/conftest.py doesn't know would never be said, so the
+    plants file would never run anywhere: the audit names it. The features
+    are conftest's own."""
+    import conftest
+
+    assert TOOL["FEATURES"] == conftest.FEATURES
+    got = TOOL["audit"](ROOT, {"NEEDS": ("cgroups",), "ARGS": [], "PLANTS": []})
+    print(got)
+    assert got == ["NEEDS names 'cgroups', which no bed says (HLYN_BED_HAS: "
+                   "['cgroup', 'namespaces', 'nproc', 'quiet', 'seal'])"]
+    assert TOOL["audit"](ROOT, {"NEEDS": ("cgroup",), "ARGS": [], "PLANTS": []}) == []

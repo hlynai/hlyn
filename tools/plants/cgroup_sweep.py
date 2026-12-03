@@ -3,6 +3,8 @@
 Run on the systemd bed:
     tools/sdtest.sh --sh 'python3 tools/plant.py tools/plants/cgroup_sweep.py'"""
 
+NEEDS = ("cgroup",)  # a user manager to make the run's cgroup (tools/sdtest.sh, GitHub's runner)
+
 ARGS = ["tests/test_cgroup_sweep.py"]
 
 CGROUP, CLI = "src/hlyn/cgroup.py", "src/hlyn/cli.py"

@@ -3,6 +3,8 @@
 tier is (as an ordinary user):
     tools/sdtest.sh --sh 'python3 tools/plant.py tools/plants/memory.py'"""
 
+NEEDS = ("cgroup",)  # a user manager to make the run's cgroup (tools/sdtest.sh, GitHub's runner)
+
 ARGS = ["tests/test_memory.py"]
 
 MEMORY, CLI = "src/hlyn/memory.py", "src/hlyn/cli.py"

@@ -1351,6 +1351,32 @@ def test_the_ended_row_says_what_the_ending_ended(leftovers, want):
     assert rows == [want, "      Keep them with --keep-running"]
 
 
+SCANNED = ["      Found by scans, not a cgroup (no user session):",
+           "      a chain that leaves its group can outrun them. See: hlyn probe"]
+
+
+@pytest.mark.parametrize(("left", "more"), [
+    ({"ended_by": "cgroup"}, []),
+    ({"ended_by": "scans", "cgroup_why": "no user session"}, SCANNED),
+    ({"ended_by": "scans"}, [SCANNED[0].replace("no user session", "none here"), SCANNED[1]]),
+    ({}, []),
+    ({"ended_by": "scans", "cgroup_why": "no user session", "ended": 0}, None),
+], ids=["by-the-cgroup", "by-scans", "by-scans-no-reason", "macos", "none-ended"])
+def test_programs_ended_by_scans_say_a_chain_could_outrun_them(left, more):
+    """HL-116: what the scans ended, a chain leaving its group could have
+    outrun, and the row says so with why there was no cgroup; the cgroup
+    ends everything, so nothing more is said; nor where none were ended."""
+    report = Report(Policy())
+    report.leftovers = {"value": 1, "names": ["sleep"], "ended": 1, **left}
+    rows = report._left()
+    print(rows)
+    if more is None:
+        assert rows == []
+    else:
+        assert rows == ["hlyn: ended 1 program the command left running: sleep.",
+                        "      Keep them with --keep-running", *more]
+
+
 @pytest.mark.parametrize(("leftovers", "want"), [
     ({"value": 1, "names": ["daemon"], "pids": [4242], "kept": True}, ("kill 4242", "kill -KILL 4242")),
     ({"value": 3, "names": ["python3"] * 3, "pids": [], "group": 77, "kept": True},

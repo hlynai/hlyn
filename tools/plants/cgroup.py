@@ -3,6 +3,8 @@
 an ordinary user (the owner check is root's to skip):
     tools/sdtest.sh --sh 'python3 tools/plant.py tools/plants/cgroup.py'"""
 
+NEEDS = ("cgroup",)  # a user manager to make the run's cgroup (tools/sdtest.sh, GitHub's runner)
+
 ARGS = ["tests/test_cgroup.py"]
 
 CGROUP = "src/hlyn/cgroup.py"

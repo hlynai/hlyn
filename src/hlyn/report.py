@@ -1143,6 +1143,14 @@ class Report:
             said = f"{ended} program{'s' if ended != 1 else ''} the command left running"
             rows += [f"hlyn: ended {said}{': ' + which if which else ''}.",
                      "      Keep them with --keep-running"]
+            if got.get("ended_by") == "scans":
+                # Found by scanning, not by the run's cgroup: one that leaves
+                # the command's group in every new process can outrun the
+                # scans (HL-116, SECURITY.md). Said only when some were
+                # ended, with why there was no cgroup and where to look.
+                why = got.get("cgroup_why") or "none here"
+                rows += [f"      Found by scans, not a cgroup ({why}):",
+                         "      a chain that leaves its group can outrun them. See: hlyn probe"]
         if got.get("survivors"):
             rows += [f"hlyn: couldn't end: {', '.join(got['survivors'])}."]
         if got.get("unended"):

@@ -598,6 +598,31 @@ def test_the_record_says_which_tier_ends_the_runs_programs(tmp_path, flags, mana
         assert left["ended_by"] == "scans" and want in left["cgroup_why"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux's tiers; macOS has only the scans and its canary")
+@pytest.mark.parametrize("managed", [True, False], ids=["user-manager", "no-user-manager"])
+def test_programs_ended_by_scans_are_said_so_and_by_the_cgroup_not(managed):
+    """The report on what the command left: where the scans ended it (no
+    cgroup), a chain that leaves its group could have outrun them, so it says
+    so, with why there was no cgroup (HL-116); where the run's cgroup ended
+    it, everything was, and nothing more is said. Where no user manager runs
+    at all (Docker), both cases are the scans."""
+    from hlyn import cgroup
+
+    left = "import os, time\nif os.fork() == 0:\n    time.sleep(30)"  # a child the command leaves running
+    command = [sys.executable, "-m", "hlyn.cli", "run", "--no-log", "--", sys.executable, "-c", left]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False,
+                          env=env() if managed else unmanaged())
+    print(f"exit {done.returncode}; said:\n{done.stderr}")
+    assert done.returncode == 0
+    assert "hlyn: ended 1 program the command left running: python3." in done.stderr
+    if managed and cgroup_ok():
+        assert "Found by scans" not in done.stderr and "outrun" not in done.stderr
+    else:
+        why = cgroup.manager(unmanaged()) if not managed else cgroup.manager()
+        assert f"      Found by scans, not a cgroup ({why}):\n" in done.stderr
+        assert "      a chain that leaves its group can outrun them. See: hlyn probe" in done.stderr
+
+
 def _held_by_gate(hlyn: subprocess.Popen, within: float = 10.0) -> tuple[int, int]:
     """The chain's group (its first line on hlyn's output: the command's pid,
     which leads it) and the gate's pid, once the command has exited and the

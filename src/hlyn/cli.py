@@ -1431,7 +1431,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             before = _left(adopting, helpers, marked, grants, ear.tag, way, kept=chosen.keep_running,
                            held=held, group=grouped[0] if grouped else None, cgroup=joined)
             book.leftovers = {**before, "kept": True} if chosen.keep_running else {
-                **before, **_ended(ending(leftovers))}
+                **before, **_ended(ending(leftovers)), **_tier_said(adopting, joined, unended)}
         if estate:
             book.unlogged += 1  # its process died in the middle of handing it over
         for denial in ear.finish():
@@ -1464,12 +1464,7 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             spent.failed = failed
             spent.left = book.leftovers or _left(adopting, helpers, marked, grants, ear.tag, way, held=held,
                                                  cgroup=joined)
-            # Which tier ends the run's processes (HL-116.2); none where they
-            # can't be told at all (`adopting`: `unended` says why, and the
-            # cgroup isn't asked either, `ending`).
-            if sys.platform == "linux" and (adopting is None or joined is not None):
-                spent.left = {**spent.left, "ended_by": "cgroup" if joined is not None else "scans",
-                              **({"cgroup_why": unended} if joined is None and unended else {})}
+            spent.left = {**spent.left, **_tier_said(adopting, joined, unended)}
         return failed, status
     finally:
         if hold >= 0:  # released however this ends: else the gate, and the command's zombie, wait on
@@ -1529,6 +1524,19 @@ def _ended(done: Any) -> dict[str, Any]:
     if done.why:
         out["unended"] = done.why
     return out
+
+
+def _tier_said(adopting: str | None, joined: Any, unended: str) -> dict[str, Any]:
+    """Which tier ends the run's processes (HL-116.2), for the record and the
+    report: `cgroup` (all of them, whatever they did) or `scans` (a chain that
+    leaves the command's group can outrun them), and why there was no cgroup.
+    Linux only, and none where they can't be told at all (`adopting`:
+    `unended` says why, and the cgroup isn't asked either, `ending`)."""
+    if sys.platform != "linux" or (adopting is not None and joined is None):
+        return {}
+    if joined is not None:
+        return {"ended_by": "cgroup"}
+    return {"ended_by": "scans", **({"cgroup_why": unended} if unended else {})}
 
 
 def _left(adopting: str | None, helpers: Any, marked: Any = None, grants: Policy | None = None,
