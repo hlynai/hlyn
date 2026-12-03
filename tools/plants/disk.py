@@ -11,6 +11,7 @@ FAST = "test_a_fast_writer_is_stopped_at_the_floor"
 REAL = "test_on_the_real_disk_a_floor_just_under_what_is_free_stops_the_writer"
 HUNG = "test_a_filesystem_that_doesnt_answer_is_left_out_not_waited_on"
 DEV = "test_devices_and_dev_are_not_watched"
+EVERY = "test_every_filesystem_is_read_whatever_comes_first"
 
 PLANTS = [
     # T15: asked in the watcher's own thread, a hung mount blocks it.
@@ -19,10 +20,11 @@ PLANTS = [
              "            return self.answers.get(timeout=TIMEOUT)\n"),
      "new": ("        try:\n            got = os.statvfs(self.path)\n"
              "            return got.f_bavail * got.f_frsize\n"),
-     "expect": [HUNG]},
+     "expect": [HUNG, EVERY, "test_a_hung_filesystem_never_keeps_the_process_from_ending"]},
     {"name": "devices and /dev watched", "file": DISK,
      "old": "            if path == \"/dev\" or path.startswith(\"/dev/\"):", "new": "            if False:",
-     "expect": [DEV]},
+     # REAL as well once on GitHub's macOS runner (a /dev floor tripped first), not here.
+     "expect": [DEV, EVERY], "may": [REAL]},
     {"name": "falling below never acted on", "file": FULL,
      "old": "        if self.stopped is None and low is not None:\n", "new": "        if False:\n",
      "expect": [FAST, REAL]},

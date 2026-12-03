@@ -9,9 +9,7 @@ PROCNS, CLI, TMPFS = "src/hlyn/procns.py", "src/hlyn/cli.py", "src/hlyn/tmpfs.py
 PAST = "test_past_the_cap_writes_fail_by_bytes_and_by_files"
 UNDER = "test_under_the_cap_it_all_goes"
 AGAIN = "test_a_run_without_it_after_one_with_it_in_the_same_process_gets_no_tmpfs"
-NONS = ("test_where_it_cant_hold_it_is_refused_never_given_uncapped[flags0-False---scratch needs a mount "
-        "namespace of the run's own, and this machine can't give one.\\n      (Docker's stock profile and "
-        "Ubuntu's AppArmor rule refuse them to ordinary users.)\\n      Run without --scratch]")
+NONS = "test_where_it_cant_hold_it_is_refused_never_given_uncapped[no-namespace]"
 
 PLANTS = [
     {"name": "the tmpfs never mounted (an uncapped folder)", "file": PROCNS,

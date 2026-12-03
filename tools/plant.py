@@ -125,9 +125,16 @@ def audit(root: str, spec: dict) -> list[str]:
             problems.append(f"{name}: its file {plant.get('file')} isn't there")
             continue
         with open(path) as fh:
-            count = fh.read().count(plant["old"])
+            text = fh.read()
+        count = text.count(plant["old"])
         if count != 1:
             problems.append(f"{name}: its anchor matches {count} times in {plant['file']}, not once")
+        elif path.endswith(".py"):
+            try:  # planted, the module must still load: else every test of it errors, and that is the plant
+                compile(text.replace(plant["old"], plant["new"]), path, "exec")
+            except SyntaxError as exc:
+                problems.append(f"{name}: planted, {plant['file']} doesn't compile: "
+                                f"{exc.msg}, line {exc.lineno}")
         if plant["old"] == plant["new"]:
             problems.append(f"{name}: its edit changes nothing")
         if plant.get("on", "linux") not in ("linux", "darwin"):
@@ -137,6 +144,11 @@ def audit(root: str, spec: dict) -> list[str]:
                 problems.append(f"{name}: expects {test}, which no test file defines")
             elif "[" not in test and test in cased and test not in whole:
                 problems.append(f"{name}: expects {test} whole, but it is parametrized: name each case")
+            elif "[" in test and ("\\n" in test or len(test.split("[", 1)[1]) > 80):
+                # pytest names such a case by its text in one version and `said0` in another (8.3 and
+                # GitHub's, 2026-12-04): the expect then names a test that isn't there.
+                problems.append(f"{name}: expects a case named by its text, {test[:60]}...: "
+                                "give the cases ids")
     return problems
 
 
@@ -211,6 +223,10 @@ def run_one(root: str, args: list[str], name: str, edit: dict | None, deadline: 
         failed, errored, ran, skipped = outcomes(report)
         if errored:
             return Result(name, "broken", failed, f"tests errored: {errored}")
+        if edit is None and done.returncode == 0 and not ran and skipped:
+            # Every test skips on this system or bed (another system's file:
+            # macOS's memory watcher on Linux): nothing here can catch.
+            return Result(name, "elsewhere", why=f"all {len(skipped)} of its tests skip here")
         if done.returncode not in (0, 1) or not ran:
             return Result(name, "broken", failed, f"exit {done.returncode}, {len(ran)} tests ran")
         if edit is None:
@@ -235,6 +251,8 @@ def run(root: str, args: list[str], plants: list[dict], deadline: float = 300,
         why = f"this bed hasn't {', '.join(lacking)} (HLYN_BED_HAS)"
         return [Result(plant["name"], "elsewhere", why=why) for plant in plants]
     first = run_one(root, args, "no plant", None, deadline, unmanaged)
+    if first.verdict == "elsewhere":
+        return [Result(plant["name"], "elsewhere", why=first.why) for plant in plants]
     if first.verdict != "passes":
         return [first]
     return [first, *(run_one(root, args, plant["name"], plant, deadline, unmanaged)
@@ -302,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"file": os.path.basename(given.plants), "system": sys.platform, "bed": sorted(bed()),
                        "results": verdicts}, fh)
     good = all(r.verdict in ("passes", "caught", "elsewhere") for r in results)
-    good = good and len(results) == len(plants) + (0 if set(needs) - bed() else 1)
+    good = good and len([r for r in results if r.name != "no plant"]) == len(plants)  # each plant said
     return 0 if good else 1
 
 

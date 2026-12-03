@@ -30,6 +30,10 @@ on:
 permissions:
   contents: read
 
+concurrency:  # a newer push to the same branch replaces its run: ~90 jobs, macOS's 5 at a time
+  group: plants-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   pick:
     runs-on: ubuntu-24.04

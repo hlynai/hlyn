@@ -614,7 +614,8 @@ def test_programs_ended_by_scans_are_said_so_and_by_the_cgroup_not(managed):
                           env=env() if managed else unmanaged())
     print(f"exit {done.returncode}; said:\n{done.stderr}")
     assert done.returncode == 0
-    assert "hlyn: ended 1 program the command left running: python3." in done.stderr
+    name = os.path.basename(sys.executable)[:15]  # the kernel's name for it: `python` on GitHub's runner
+    assert f"hlyn: ended 1 program the command left running: {name}." in done.stderr
     if managed and cgroup_ok():
         assert "Found by scans" not in done.stderr and "outrun" not in done.stderr
     else:

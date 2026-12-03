@@ -18,7 +18,10 @@ PLANTS = [
      "old": "    if not path.endswith(\".scope\"):\n", "new": "    if False:\n", "expect": [HERE]},
     {"name": "a scope not checked to be the user's", "file": CGROUP,
      "old": "    if owner != os.getuid() or not os.access(folder, os.W_OK):\n", "new": "    if False:\n",
-     "expect": [HERE, INSIDE]},
+     # INSIDE's twin reaches the owner check only where the test's own process
+     # sits in a scope that isn't the user's (`docker exec` in /init.scope, the
+     # systemd bed); on GitHub's runner it is in no scope, refused before it.
+     "expect": [HERE], "may": [INSIDE]},
     {"name": "any file taken for the user manager", "file": CGROUP,
      "old": "        return stat.S_ISSOCK(os.stat(path).st_mode)\n",  # `_socket`, which manager() asks
      "new": "        return os.path.exists(path)\n",

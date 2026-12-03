@@ -9,7 +9,9 @@ SAID = "test_a_count_that_couldnt_be_made_is_said_in_the_record"
 
 PLANTS = [
     {"name": "why a count failed not kept", "file": CPU, "old": "            self.why = found\n",
-     "new": "            pass\n", "expect": [f"{SAID}[untold]"], "on": "darwin"},
+     "new": "            pass\n",
+     "expect": [f"{SAID}[untold]", "test_a_scan_that_cant_tell_is_said_and_reaped_time_is_added"],
+     "on": "darwin"},
     {"name": "a run never counted takes the command's own figure", "file": CLI,
      "old": "            elif full.cpu.why:  # never counted: said, not left to the command's own figure\n",
      "new": "            elif False:\n", "expect": [f"{SAID}[untold]"], "on": "darwin"},

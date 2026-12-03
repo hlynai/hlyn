@@ -182,7 +182,7 @@ class _Group:
 @pytest.mark.parametrize(("text", "want"), [
     ("usage_usec 2500000\nuser_usec 7\n", 2.5),
     ("nr_periods 7\nusage_usec 2500000\n", 2.5),  # read by name, not by place
-    ("usage_usec x\nuser_usec 7\n", None)])
+    ("usage_usec x\nuser_usec 7\n", None)], ids=["first", "not-first", "unreadable"])
 def test_the_cgroups_count_is_read_by_name(text, want):
     """Only usage_usec counts, wherever it stands; a line that isn't a
     number gives no count, not some other line's."""

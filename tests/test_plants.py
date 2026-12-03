@@ -49,6 +49,7 @@ def test_the_audit_finds_each_kind_of_staleness_and_passes_a_good_plant(tmp_path
         {**good, "name": "whole", "expect": ["test_cases"]},
         {**good, "name": "by-case", "expect": ["test_cases[1]"]},
         {**good, "name": "may-renamed", "may": ["test_gone_too"]},
+        {**good, "name": "no-compile", "file": "m.py", "new": "a = (\n"},
     ]}
     got = TOOL["audit"](str(tmp_path), spec)
     print("\n".join(got))
@@ -60,7 +61,8 @@ def test_the_audit_finds_each_kind_of_staleness_and_passes_a_good_plant(tmp_path
                    "renamed: expects test_gone, which no test file defines",
                    "system: on 'windows' is no system it knows",
                    "whole: expects test_cases whole, but it is parametrized: name each case",
-                   "may-renamed: expects test_gone_too, which no test file defines"]
+                   "may-renamed: expects test_gone_too, which no test file defines",
+                   "no-compile: planted, m.py doesn't compile: '(' was never closed, line 1"]
     assert TOOL["audit"](str(tmp_path), {"ARGS": [], "PLANTS": [good]}) == []
 
 
@@ -107,3 +109,24 @@ def test_needs_names_only_what_a_bed_can_say():
     assert got == ["NEEDS names 'cgroups', which no bed says (HLYN_BED_HAS: "
                    "['cgroup', 'namespaces', 'nproc', 'quiet', 'seal'])"]
     assert TOOL["audit"](ROOT, {"NEEDS": ("cgroup",), "ARGS": [], "PLANTS": []}) == []
+
+
+@pytest.mark.parametrize("skips", [True, False], ids=["every-test-skips", "a-test-runs"])
+def test_a_plants_file_whose_tests_all_skip_here_is_elsewhere_not_broken(tmp_path, skips):
+    """Another system's plants file (macOS's memory watcher on Linux): its
+    tests all skip, so its plants are `elsewhere`, said why, not one broken
+    run (the first CI plants run read 7 files so). The twin: with a test that
+    runs, the plants run."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "m.py").write_text("a = 1\n")
+    mark = "@pytest.mark.skip(reason='another system')\n" if skips else ""
+    (tmp_path / "tests" / "test_x.py").write_text(f"import pytest\n\n\n{mark}def test_a():\n    pass\n")
+    plants = [{"name": "p", "file": "src/m.py", "old": "a = 1", "new": "a = 2", "expect": ["test_a"]}]
+    got = TOOL["run"](str(tmp_path), ["tests/test_x.py"], plants, 60)
+    print([TOOL["shown"](result) for result in got])
+    if skips:
+        said = [(r.name, r.verdict, r.why) for r in got]
+        assert said == [("p", "elsewhere", "all 1 of its tests skip here")]
+    else:
+        assert [(r.name, r.verdict) for r in got] == [("no plant", "passes"), ("p", "missed")]

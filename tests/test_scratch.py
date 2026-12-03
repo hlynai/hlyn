@@ -104,7 +104,8 @@ def prepare(*flags: str, possible: bool = True, monkeypatch=None):
                                 "command: programs kept running would lose it.\n"
                                 "      Run without --keep-running"),
     (("--no-tmp",), True, "--scratch is capped inside the agent's own scratch folder, and this policy turns "
-                          "that off (tmp=False).\n      Run without --scratch, or with tmp on")])
+                          "that off (tmp=False).\n      Run without --scratch, or with tmp on")],
+    ids=["no-namespace", "keep-running", "no-tmp"])  # named, not by their text: pytest versions differ
 def test_where_it_cant_hold_it_is_refused_never_given_uncapped(monkeypatch, flags, possible, said):
     with pytest.raises(Invalid) as refused:
         prepare(*flags, possible=possible, monkeypatch=monkeypatch)

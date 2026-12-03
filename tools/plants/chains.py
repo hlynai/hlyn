@@ -27,5 +27,7 @@ PLANTS = [
     plant("an exited orphan, or one gone since listed, isn't counted", TREE,
           "        if got is None or not helpers.mine(kid, got[2], None):",
           "        if got is not None and got[1] != \"Z\" and not helpers.mine(kid, got[2], None):",
-          ADOPTED + "[an-exited-orphan]", ADOPTED + "[gone-since-listed]"),
+          ADOPTED + "[an-exited-orphan]", ADOPTED + "[gone-since-listed]",
+          # HL-118's test of the launcher's held child, an exited one too.
+          "test_adopted_leaves_out_the_launchers_held_child[only-the-held-child]"),
 ]

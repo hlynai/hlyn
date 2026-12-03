@@ -3,6 +3,14 @@
     python3 tools/plant.py tools/plants/watcher.py
     tools/linuxtest.sh --sh 'python3 tools/plant.py tools/plants/watcher.py'"""
 
+import os
+
+# Where the bed has the run's cgroup, --memory is the kernel's (memory.max),
+# not watched: a run with --memory alone has no watcher to end, and with
+# --disk-floor too its one watcher is the floor's (found by plants.yml on
+# GitHub's runner, 2026-12-04; the systemd bed the same).
+CGROUP = "cgroup" in os.environ.get("HLYN_BED_HAS", "").split(",")
+
 ARGS = ["tests/test_watcher.py"]
 
 WATCHER = "src/hlyn/watcher.py"
@@ -32,10 +40,12 @@ PLANTS = [
      "old": "            self.peak = max(self.peak, used)\n            if used > self.limit:\n",
      "new": "            first = self.peak <= self.limit\n            self.peak = max(self.peak, used)\n"
             "            if used > self.limit and not first:\n",
-     "expect": [OVER]},
+     # One read late is a few MB: past QUIET's bound on the systemd bed once, not on Docker's (timing).
+     "expect": [OVER], "may": [QUIET]},
     # Found 2026-11-28: closed only when --memory was set.
     {"name": "watchers ended only with --memory", "file": CLI, "old": CLOSE,
-     "new": "        if full is not None and full.memory is not None:\n", "expect": [f"{ENDS}[disk-floor]"]},
+     "new": "        if full is not None and full.memory is not None:\n",
+     "expect": [f"{ENDS}[disk-floor]", *([f"{ENDS}[both]"] if CGROUP else [])]},
     {"name": "watchers never ended", "file": CLI, "old": CLOSE, "new": "        if False:\n",
-     "expect": [f"{ENDS}[disk-floor]", f"{ENDS}[memory]", f"{ENDS}[both]"]},
+     "expect": [f"{ENDS}[disk-floor]", *([] if CGROUP else [f"{ENDS}[memory]"]), f"{ENDS}[both]"]},
 ]

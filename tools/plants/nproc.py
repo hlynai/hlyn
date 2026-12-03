@@ -6,6 +6,8 @@ systemd, so the cgroup isn't chosen):
 and as root for the refusal:
     tools/linuxtest.sh --sh 'python3 tools/plant.py tools/plants/nproc.py --only "root counted"'"""
 
+NEEDS = ("namespaces",)  # a user namespace of the run's own: GitHub's runner refuses them (AppArmor)
+
 ARGS = ["tests/test_nproc.py"]
 
 CLI, LIMITS, NPROC = "src/hlyn/cli.py", "src/hlyn/limits.py", "src/hlyn/nproc.py"
@@ -15,12 +17,11 @@ TRIED = "test_the_kernels_count_is_tried_not_read_from_its_version"
 ROOT = "test_root_without_a_cgroup_is_refused"
 ADVICE = ["test_a_failed_command_is_told_the_cap_it_may_have_reached[False]",
           "test_a_failed_command_is_told_the_cap_it_may_have_reached[True]"]
-WHY = ("test_where_neither_tier_exists_the_refusal_says_why_and_what_would_allow_it"
-       "[hlyn runs as root, which the kernel holds to no process count-running hlyn as an ordinary user]")
+WHY = "test_where_neither_tier_exists_the_refusal_says_why_and_what_would_allow_it[root]"
 KEEP = "test_keep_running_with_the_namespace_count_is_refused"
 CHOSEN = ("            return None, replace(chosen, nproc=nproc.cap(chosen.processes), "
           "nproc_why=made), True\n")
-OWN = "test_a_user_namespace_of_the_runs_own_is_told_from_the_machines[0 0 4294967295\\n-False]"
+OWN = "test_a_user_namespace_of_the_runs_own_is_told_from_the_machines[the-machines]"
 
 PLANTS = [
     # HL-17.30: every reason gets what would allow it, not one answer for all.

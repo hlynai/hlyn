@@ -221,7 +221,8 @@ def test_root_without_a_cgroup_is_refused():
 
 
 @pytest.mark.parametrize(("rows", "own"), [("0 0 4294967295\n", False), ("1000 1000 1\n", True),
-                                           ("0 1000 1\n", True)])
+                                           ("0 1000 1\n", True)],
+                         ids=["the-machines", "mapped-to-a-user", "root-mapped-to-a-user"])
 def test_a_user_namespace_of_the_runs_own_is_told_from_the_machines(tmp_path, monkeypatch, rows, own):
     """The cap is set only below the machine's namespace (its uid_map the
     whole range): above, it would meet the user's every process (T1)."""
@@ -244,7 +245,8 @@ def test_a_user_namespace_of_the_runs_own_is_told_from_the_machines(tmp_path, mo
      "                  (Docker's stock seccomp profile and Ubuntu's AppArmor rule refuse them)"),
     ("no pid namespace of the run's own here",
      "user namespaces for ordinary users\n"
-     "                  (Docker's stock seccomp profile and Ubuntu's AppArmor rule refuse them)")])
+     "                  (Docker's stock seccomp profile and Ubuntu's AppArmor rule refuse them)")],
+    ids=["root", "no-count-per-namespace", "no-user-namespace", "no-pid-namespace"])
 def test_where_neither_tier_exists_the_refusal_says_why_and_what_would_allow_it(monkeypatch, why, allowed):
     """HL-17.30: Docker without systemd, Ubuntu without namespaces, root:
     each reason, and what would allow it, before anything runs. The twin:
