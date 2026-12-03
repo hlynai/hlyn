@@ -157,9 +157,37 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  macos-oldest:
+    # waitid.py's plants are of the C library's waitid, which Python takes
+    # only where it has no os.waitid of its own: macOS before 3.13 (HL-117).
+    needs: pick
+    if: contains(fromJSON(needs.pick.outputs.files), 'waitid')
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HLYN_BED_HAS: seal
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+      - name: test dependencies
+        run: python -m pip install pytest pytest-timeout hypothesis aiohttp urllib3
+      - name: the plants of the C library's waitid
+        run: python tools/plant.py --ci --summary macos-oldest-waitid.json tools/plants/waitid.py
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plants-macos-oldest-waitid
+          path: macos-oldest-waitid.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   cover:
     # Every plant's verdict on both systems, and the plants neither ran.
-    needs: [pick, linux, macos]
+    needs: [pick, linux, macos, macos-oldest]
     if: always() && needs.pick.outputs.files != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -181,7 +209,7 @@ jobs:
         env:
           FILES: ${{ needs.pick.outputs.files }}
         run: |
-          want=$(python -c "import json, os; print(2 * len(json.loads(os.environ['FILES'])))")
+          want=$(python -c "import json, os; f = json.loads(os.environ['FILES']); print(2 * len(f) + ('waitid' in f))")
           got=$(ls summaries/*.json 2>/dev/null | wc -l)
           echo "summaries: $got of $want"
           python tools/plantcover.py summaries/*.json

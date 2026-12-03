@@ -130,3 +130,14 @@ def test_a_plants_file_whose_tests_all_skip_here_is_elsewhere_not_broken(tmp_pat
         assert said == [("p", "elsewhere", "all 1 of its tests skip here")]
     else:
         assert [(r.name, r.verdict) for r in got] == [("no plant", "passes"), ("p", "missed")]
+
+
+def test_a_plants_file_that_says_why_not_here_runs_nothing():
+    """UNLESS: a reason no bed word says (a Python with its own os.waitid):
+    nothing runs, each plant `elsewhere` with it. The twin, empty: the
+    lacking-bed test above shows the runs starting."""
+    plants = [{"name": "p", "file": "m.py", "old": "a", "new": "b", "expect": ["test_a"]}]
+    got = TOOL["run"]("/nonexistent", ["tests"], plants, 60, False, (), "a Python with its own os.waitid")
+    print([TOOL["shown"](result) for result in got])
+    said = [(r.name, r.verdict, r.why) for r in got]
+    assert said == [("p", "elsewhere", "a Python with its own os.waitid")]

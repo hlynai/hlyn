@@ -3,6 +3,15 @@
 on macOS with a Python before 3.13, where the C library's is the only one:
     python3.12 tools/plant.py tools/plants/waitid.py"""
 
+import os
+
+# With its own os.waitid (Linux; macOS from 3.13) Python never takes the C
+# library's, and these expects were measured without it: on 3.14 four of
+# five read missed (plants.yml's first run, 2026-12-04). plants.yml runs
+# this file on macOS with 3.11, as test.yml's macos-oldest.
+OWN = hasattr(os, "waitid")
+UNLESS = "this Python has its own os.waitid: run with one before 3.13, on macOS" if OWN else ""
+
 ARGS = ["tests/test_waitid.py", "tests/test_pgroup.py", "tests/test_waits.py"]
 
 WAITID, PGROUP = "src/hlyn/waitid.py", "src/hlyn/pgroup.py"

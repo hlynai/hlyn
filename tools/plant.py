@@ -39,6 +39,10 @@ hasn't). Elsewhere nothing is run and each plant is `elsewhere`: on another
 bed its tests pass or fail for another reason, and a plant read there as
 missed is the bed, not the test (found 2026-12-04: ending.py, written for
 the systemd bed, "missed" on Docker's, which has no user manager).
+
+`UNLESS = "why"`: computed in the plants file, a reason its plants can't be
+read here that no bed word says (waitid.py: a Python with its own
+os.waitid); non-empty, nothing runs and each plant is `elsewhere`, saying it.
 """
 
 from __future__ import annotations
@@ -243,12 +247,12 @@ def bed() -> frozenset[str]:
 
 
 def run(root: str, args: list[str], plants: list[dict], deadline: float = 300,
-        unmanaged: bool = False, needs: tuple[str, ...] = ()) -> list[Result]:
+        unmanaged: bool = False, needs: tuple[str, ...] = (), unless: str = "") -> list[Result]:
     """The run with no plant, then each plant; the plants only if it passes.
-    Nothing where the bed lacks what the plants file `needs`."""
+    Nothing where the bed lacks what the plants file `needs`, or `unless`."""
     lacking = sorted(set(needs) - bed())
-    if lacking:
-        why = f"this bed hasn't {', '.join(lacking)} (HLYN_BED_HAS)"
+    why = f"this bed hasn't {', '.join(lacking)} (HLYN_BED_HAS)" if lacking else unless
+    if why:
         return [Result(plant["name"], "elsewhere", why=why) for plant in plants]
     first = run_one(root, args, "no plant", None, deadline, unmanaged)
     if first.verdict == "elsewhere":
@@ -311,13 +315,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no plant named {given.only!r}", file=sys.stderr)
         return 2
     needs = tuple(spec.get("NEEDS", ()))
-    results = run(given.root, list(spec["ARGS"]), plants, given.deadline, bool(spec.get("UNMANAGED")), needs)
+    results = run(given.root, list(spec["ARGS"]), plants, given.deadline, bool(spec.get("UNMANAGED")), needs,
+                  str(spec.get("UNLESS", "")))
     for result in results:
         print(shown(result), flush=True)
     if given.summary:
         verdicts = [{"name": r.name, "verdict": r.verdict, "why": r.why} for r in results]
         with open(given.summary, "w") as fh:
-            json.dump({"file": os.path.basename(given.plants), "system": sys.platform, "bed": sorted(bed()),
+            system = f"{sys.platform} {sys.version_info.major}.{sys.version_info.minor}"
+            json.dump({"file": os.path.basename(given.plants), "system": system, "bed": sorted(bed()),
                        "results": verdicts}, fh)
     good = all(r.verdict in ("passes", "caught", "elsewhere") for r in results)
     good = good and len([r for r in results if r.name != "no plant"]) == len(plants)  # each plant said
