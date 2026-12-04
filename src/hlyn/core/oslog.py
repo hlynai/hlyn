@@ -9,9 +9,10 @@ process, the operation and the path:
 Four things about reading it were found by measurement, not documentation
 (see FINDINGS.md):
 
-- **Only a live stream has them.** `log show` never returns these entries;
-  `log stream` does, without root. So the stream is started before the
-  command and read while it runs.
+- **Only a live stream has them in time.** `log show` returns them only
+  seconds later, a few at a time (measured 2026-12-04; once it returned none);
+  `log stream` has them as they come, without root. So the stream is started
+  before the command and read while it runs.
 - **The stream says it is ready before it is.** It prints its header and then
   misses whatever happens in the next moments. So readiness is proven by
   writing a marker to the log and waiting to see it come back; the same
@@ -25,6 +26,13 @@ Four things about reading it were found by measurement, not documentation
 - **It is best-effort.** A few percent of reports never arrive, more when the
   log daemon is busy. When the end marker is late, the report says the list
   may be incomplete; a report that simply went missing cannot be detected.
+- **A burst loses most of them, silently.** The system log passes Seatbelt's
+  reports on at about 100 in 10 ms; past that it drops them with no notice,
+  no loss event, and the same ones for every reader (two streams side by
+  side heard the same 554 of 3000; HL-91). What does arrive comes crowded at
+  that rate, so a run that crowds `BURST` reports into `WINDOW` says its list
+  may be incomplete. `log show` is no remedy: it fills in for more than 10 s
+  after the run (36 of 300 at +0.8 s, 222 at +10.8 s).
 """
 
 from __future__ import annotations
@@ -39,11 +47,12 @@ import signal
 import subprocess
 import time
 from collections.abc import Mapping
+from datetime import datetime
 
 from ..policy import Policy
 from ..report import Denial
 
-__all__ = ["Listener", "parse"]
+__all__ = ["Listener", "burst", "crowded", "parse", "when"]
 
 LOG = "/usr/bin/log"
 LOGGER = "/usr/bin/logger"
@@ -58,6 +67,13 @@ CAUGHT = 2.0  # seconds to wait for it to catch up after the command exits
 # idle and with the CPU saturated, no run missed a refusal the system log
 # carried (54 runs); 150 ms cost 195 ms at the end of every run, 50 ms 83.
 SETTLE = 0.05
+# A burst: this many of the run's reports within WINDOW seconds of each other
+# (the kernel's own times). Measured 2026-12-04, macOS 27 arm64, 500 refusals
+# at each spacing: 500 us apart or more, none lost and at most 21 in 10 ms;
+# 200 us, 0-3 lost and 51 in 10 ms; closer, up to 381 lost and 80-114 (CPU
+# saturated: 416). Between the two, so a run that lost none is rarely told so.
+BURST = 40
+WINDOW = 0.01
 
 # The kernel writes `Sandbox: NAME(PID) deny(N) OP TARGET`, and the agent picks
 # both NAME (any program it can run) and TARGET (any path it tries). So the
@@ -153,6 +169,34 @@ def parse(line: str, tag: str) -> Denial | None:
 # output, so hlyn still sees end-of-file when the stream itself exits.
 LIFELINE = 'exec 3<&0 0</dev/null; "$0" "$@" & stream=$!; exec >&-; read -r _ <&3; kill "$stream" 2>/dev/null'
 
+def when(line: str) -> float | None:
+    """The time the system log gave one event, in seconds, or None."""
+    try:
+        stamp = json.loads(line).get("timestamp")
+        return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f%z").timestamp()
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def crowded(times: list[float]) -> int:
+    """The most of `times` within `WINDOW` seconds of each other."""
+    ordered, most, first = sorted(times), 0, 0
+    for last, at in enumerate(ordered):
+        while at - ordered[first] >= WINDOW:
+            first += 1
+        most = max(most, last - first + 1)
+    return most
+
+
+def burst(times: list[float]) -> str | None:
+    """Why a list of refusals heard at `times` may be incomplete, or None."""
+    most = crowded(times)
+    if most < BURST:
+        return None
+    return (f"refusals came faster than macOS reports them ({most} in {WINDOW * 1000:.0f} ms), "
+            "and it drops the rest without saying")
+
+
 class Listener:
     """Streams Seatbelt's reports for one tagged run."""
 
@@ -166,6 +210,7 @@ class Listener:
         self._rest = b""
         self._held: list[Denial] = []
         self._writers: set[int] = set()  # the processes that wrote our markers
+        self._times: list[float] = []  # when each refusal heard was made: a burst loses some (`BURST`)
         if not (os.access(LOG, os.X_OK) and os.access(LOGGER, os.X_OK)):
             self.why = "the system log tools are missing"
             self.tag = None
@@ -252,7 +297,7 @@ class Listener:
             for line in self._lines(0.01):
                 if self._ours(line, want):
                     return True
-                found = parse(line, self.tag or "")
+                found = self._take(line)
                 if found is not None:
                     self._held.append(found)
         return False
@@ -302,10 +347,19 @@ class Listener:
     def read(self) -> list[Denial]:
         out, self._held = self._held, []
         for line in self._lines(0):
-            found = parse(line, self.tag or "")
+            found = self._take(line)
             if found is not None:
                 out.append(found)
         return out
+
+    def _take(self, line: str) -> Denial | None:
+        """One refusal from `line`, its time kept to tell a burst."""
+        found = parse(line, self.tag or "")
+        if found is not None:
+            at = when(line)
+            if at is not None:
+                self._times.append(at)
+        return found
 
     def finish(self) -> list[Denial]:
         if self._stream is None:
@@ -314,6 +368,8 @@ class Listener:
         end = time.monotonic() + CAUGHT
         if not self._wait("end", CAUGHT, again=False) or not self._settle(end):
             self.why = "the system log fell behind"
+        if self.why is None:
+            self.why = burst(self._times)
         out.extend(self._held)
         self._held = []
         self._kill()
@@ -327,7 +383,7 @@ class Listener:
             if time.monotonic() >= end:
                 return False
             for line in self._lines(0.02):
-                found = parse(line, self.tag or "")
+                found = self._take(line)
                 if found is not None:
                     self._held.append(found)
                     quiet = time.monotonic() + SETTLE

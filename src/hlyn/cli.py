@@ -760,6 +760,7 @@ def _launch(cmd: list[str], plan: Policy, quiet: bool = False, as_json: bool = F
             book.locks = locks.left(plan.write if isinstance(plan.write, tuple) else (os.getcwd(),), began)
         if spent is not None:
             spent.stopped = stopped
+            spent.unlisted = ear.why or _deaf(ear, cmd)  # the record says it too, as the report does (HL-91)
             spent.write(*((book.refusals(), book.unlogged) if book is not None else (0, 0)))
         lost, sealed = _sealed(plan, ticker, book.unlogged if book is not None else 0, hint=not stopped)
         if isinstance(plan.log, str):  # written and sealed: its descriptor isn't kept for the next run

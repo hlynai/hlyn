@@ -57,6 +57,7 @@ class Run:
         self.processes: dict[str, Any] | None = None  # --processes: peak and refusals (`cli._capped`)
         self.memory: dict[str, Any] | None = None  # --memory: the whole run's peak (`cli._capped`)
         self.run_cpu: dict[str, Any] | None = None  # --cpu: the whole run's CPU, as it was counted
+        self.unlisted: str | None = None  # why `refusals` may be short of what was refused
 
     def ended(self, status: int, spent: resource.struct_rusage) -> None:
         self.status, self.spent = status, spent
@@ -84,6 +85,8 @@ class Run:
             method = "the run's cgroup: pids.peak, and pids.events for those refused"
             row["processes_peak"] = {"method": method, **self.processes}  # its own method where it has one
         row["refusals"], row["unwritten"] = refusals, unwritten
+        if self.unlisted:
+            row["refusals_incomplete"] = self.unlisted
         return row
 
     def write(self, refusals: int, unlogged: int) -> None:
