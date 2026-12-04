@@ -26,6 +26,11 @@ Four things about reading it were found by measurement, not documentation
 - **It is best-effort.** A few percent of reports never arrive, more when the
   log daemon is busy. When the end marker is late, the report says the list
   may be incomplete; a report that simply went missing cannot be detected.
+- **A program can go unreported whole.** Every program starting under the
+  profile is refused /dev/dtracehelper (90 runs of 90: Python, Rust, C), so
+  every run hears from the command at least once; a program just built, run
+  the first time, was heard from not at all, three runs in a row (HL-109).
+  `cli` says so when the command's pid is not in `heard`.
 - **A burst loses most of them, silently.** The system log passes Seatbelt's
   reports on at about 100 in 10 ms; past that it drops them with no notice,
   no loss event, and the same ones for every reader (two streams side by
@@ -211,6 +216,7 @@ class Listener:
         self._held: list[Denial] = []
         self._writers: set[int] = set()  # the processes that wrote our markers
         self._times: list[float] = []  # when each refusal heard was made: a burst loses some (`BURST`)
+        self.heard: set[int] = set()  # the processes any report came from (`cli`: the command among them)
         if not (os.access(LOG, os.X_OK) and os.access(LOGGER, os.X_OK)):
             self.why = "the system log tools are missing"
             self.tag = None
@@ -356,6 +362,7 @@ class Listener:
         """One refusal from `line`, its time kept to tell a burst."""
         found = parse(line, self.tag or "")
         if found is not None:
+            self.heard.add(found.pid)
             at = when(line)
             if at is not None:
                 self._times.append(at)

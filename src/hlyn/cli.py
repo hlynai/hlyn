@@ -1448,6 +1448,14 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
             book.unlogged += 1  # its process died in the middle of handing it over
         for denial in ear.finish():
             _file(book, denial)
+        if ear.source == "kernel" and ear.tag and not ear.why and not failed and command is not None \
+                and command not in ear.heard:
+            # Seatbelt reports every program's start (/dev/dtracehelper), so
+            # nothing at all from the command means its reports were lost,
+            # not that it was refused nothing (HL-109: a program just built).
+            ear.why = (f"macOS reported nothing from {os.path.basename(cmd[0])}, not even its start, "
+                       "so what it was refused may be missing (seen for a program just built)")
+            book.unheard = True
         _settled(way)
         if heard >= 0:
             _proxied(heard, proxied, book, helpers)

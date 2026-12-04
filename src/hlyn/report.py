@@ -540,6 +540,7 @@ class Report:
         self.waits: dict[str, float] = {}  # helper -> seconds its oldest log line has waited (`full.py`)
         self.unlogged = 0  # log records a helper couldn't write (its log was full)
         self.why: str | None = None  # set when listening was degraded
+        self.unheard = False  # nothing at all came from the command: said even when it succeeded (HL-109)
         # --no-report: the person asked for no list of what was blocked. The
         # kernel's listener is off, but hlyn's proxy and gate still report
         # refusals, so the list is held back here; `json` keeps all of it.
@@ -1070,6 +1071,10 @@ class Report:
                     f"hlyn: the command finished, but hlyn blocked {things} it may have worked around:"
                 )
             out.extend(self._listed(items, cmd))
+        elif not code and self.unheard and self.why:
+            # Nothing heard, yet a program always is (its start): it may have
+            # worked around refusals no one will see.
+            out.append(f"hlyn: the command finished, but what hlyn blocked could not be listed: {self.why}.")
         elif code and not self.stopped:  # stopped by hlyn: said when it was
             said = f"signal {-code}" if code < 0 else f"code {code}"
             out.append(f"hlyn: the command exited with {said}.")
