@@ -563,6 +563,39 @@ def test_a_command_that_cannot_start_gets_one_message_not_a_hint():
     assert "Allow it with" not in done.stderr
 
 
+# hlyn with its wait loop's first look made stale: nothing ready, taken before
+# the start failed. Its exit is then seen before its word is read, every time.
+STALE = """
+import select, sys, time
+real, first = select.select, [True]
+def stale(*args):
+    if first[0] and sys._getframe(1).f_code.co_name == "_wait":
+        first[0] = False
+        time.sleep(0.3)  # the start fails and exits meanwhile
+        return [], [], []
+    return real(*args)
+select.select = stale
+from hlyn.cli import main
+raise SystemExit(main())
+"""
+
+
+def test_a_start_that_fails_is_told_even_when_its_exit_is_seen_first():
+    """The word from a failed start was read only when the loop saw it ready
+    before the exit: otherwise the missing program got the run's "Allow it
+    with" hint and exit 1 as the command's own (13 runs in 20 on Python
+    3.11, 1 in 20 on 3.14; CI's macos-oldest job, 2026-12-04)."""
+    env = {"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin:/usr/local/bin",
+           **({"HLYN_SHIM": os.environ["HLYN_SHIM"]} if os.environ.get("HLYN_SHIM") else {})}
+    done = subprocess.run([sys.executable, "-c", STALE, "run", "--no-log", "--", "no-such-program-hlyn"],
+                          capture_output=True, text=True, timeout=120, env=env, check=False)
+    skip_if_too_old(done)
+    print(f"exit {done.returncode}; stderr {done.stderr!r}")
+    assert done.returncode == 1
+    assert "was not found" in done.stderr
+    assert "Allow it with" not in done.stderr and "exited with code" not in done.stderr
+
+
 @here
 def test_a_detached_child_kept_running_outlives_the_command_and_stays_confined(tmp_path):
     # With --keep-running (DESIGN-host-allowlisting.md 5.2, "Lifetimes"): hlyn

@@ -1408,6 +1408,17 @@ def _wait(cmd: list[str], grants: Policy, ear: Any, book: Any, plan: Policy,
                     pgroup.wake(pid, grouped[0] if grouped else None, tty)
                 elif event != "stop":
                     event = None  # resumed by the shell; or it exited: seen above next time
+        if r >= 0:
+            # Its exit seen in the same pass as its word, before the word was
+            # read: a start that failed writes before it exits, so the word is
+            # there now (1 run in 20 on 3.14, 13 in 20 on 3.11 before: the
+            # missing program got the "Allow it with" hint). Never blocks: the
+            # writer has exited, and no exec inherits `w`.
+            os.set_blocking(r, False)
+            with contextlib.suppress(BlockingIOError):
+                failed = bool(os.read(r, 1))
+            os.close(r)
+            r = -1
         if tty is not None:
             pgroup.give(tty, os.getpgrp())  # the terminal back, for the report and the shell
         while left >= 0:  # a command that ended before its last word was read
