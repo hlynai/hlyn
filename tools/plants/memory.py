@@ -16,7 +16,8 @@ PLANTS = [
     # AC2: with swap on, 160 MB fits under 64 MB (FINDINGS "Trap: swap").
     {"name": "swap left on", "file": MEMORY,
      "old": "        group.limit(\"memory.swap.max\", \"0\")\n", "new": "        pass\n",
-     "expect": [OVER, f"{WRIT}[swap stays, swapping]", f"{WRIT}[all written]"]},
+     # OVER only where the machine has swap to fall into: GitHub's runner has none.
+     "expect": [f"{WRIT}[swap stays, swapping]", f"{WRIT}[all written]"], "may": [OVER]},
     {"name": "only the largest killed (no oom.group)", "file": MEMORY,
      "old": "        group.limit(\"memory.oom.group\", \"1\")\n", "new": "",
      "expect": [OVER, f"{WRIT}[cap refused]", f"{WRIT}[all written]"]},

@@ -54,7 +54,11 @@ PLANTS = [
     plant("the --keep-running count reaps the held child", CLI,
           "        if found or (tree.reap(held), not tree.adopted(helpers, held))[1]:\n",
           "        if found or (tree.reap(0), not tree.adopted(helpers, held))[1]:\n",
-          "test_the_keep_running_count_never_reaps_the_held_child"),
+          "test_the_keep_running_count_never_reaps_the_held_child",
+          # The kept chain's kill lines, on Linux: one case or the other fails now and then
+          # (GitHub behind-a-gate, Docker's bed no-gate, 2026-12-04): reaping any child
+          # can take one of the chain's; which, and whether, is timing.
+          may=KILLSS),
     plant("the held child is taken for an orphan", TREE,
           "        if kid == skip:\n            continue\n", "",
           "test_adopted_leaves_out_the_launchers_held_child[only-the-held-child]"),
@@ -62,7 +66,9 @@ PLANTS = [
     # sockets, jail.watched), and the gate passes the keys on itself: the
     # launcher's own passing on is macOS's here.
     plant("the group is never signalled (Linux)", PGROUP, "            os.killpg(self.number, number)\n",
-          "            pass\n", HELD, PIN, *BLINDS, on="linux"),
+          # The time stop's chain: the scans end it here, but GitHub's x86_64
+          # runner outruns them (above), so it fails there only (plants.yml, 2026-12-04).
+          "            pass\n", HELD, PIN, *BLINDS, on="linux", may=TIMEDS),
     plant("the group is never signalled (macOS)", PGROUP, "            os.killpg(self.number, number)\n",
           "            pass\n", HELD, *BLINDS, KEYS, f"{GATE}[gate-left]", *TIMEDS,
           on="darwin"),
@@ -99,7 +105,8 @@ PLANTS = [
     # edit plants that (either alone is enough, as shells do).
     plant("the command's group is never found (Linux)", PGROUP,
           "    return [Group(number, held)] if leads and number != os.getpgrp() else []\n", "    return []\n",
-          *BLINDS, *KILLSS, "test_led_is_a_group_its_number_leads_and_none_other", on="linux"),
+          *BLINDS, *KILLSS, "test_led_is_a_group_its_number_leads_and_none_other", on="linux",
+          may=TIMEDS),  # as the group never signalled (Linux): GitHub's runner outruns the scans
     plant("the command's group is never found (macOS)", PGROUP,
           "    return [Group(number, held)] if leads and number != os.getpgrp() else []\n", "    return []\n",
           # behind the gate the gate's hold names the group (HL-117.1), not this

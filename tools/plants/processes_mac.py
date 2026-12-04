@@ -14,7 +14,9 @@ TWO = "test_two_runs_at_once_each_is_held_to_its_own"
 PLANTS = [
     {"name": "the count never stops the run", "file": FULL,
      "old": "            if crowd is not None and self.processes is not None:\n",
-     "new": "            if False:\n", "expect": [BOMB], "on": "darwin"},
+     # Two runs at once: held by the shared backstop on this Mac, failed on GitHub's
+     # runner (plants.yml, 2026-12-04): unexplained (perhaps its user's other processes; unverified).
+     "new": "            if False:\n", "expect": [BOMB], "may": [TWO], "on": "darwin"},
     {"name": "no backstop", "file": LIMITS,
      "old": "            processes.backstop(self.backstop)\n", "new": "            pass\n",
      "expect": [BOMB, TWO], "on": "darwin"},

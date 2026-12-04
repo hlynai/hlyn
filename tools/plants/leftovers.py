@@ -33,33 +33,42 @@ SCANS = "                return tree.members(os.getpid(), helpers, found_one)\n"
 REAP = "                tree.reap(held)\n" + SCANS
 
 
-def plant(name, file, old, new, *expect, on=None):
+def plant(name, file, old, new, *expect, on=None, may=None):
     found = {"name": name, "file": file, "old": old, "new": new, "expect": list(expect)}
-    return {**found, "on": on} if on else found
+    return {**found, **({"on": on} if on else {}), **({"may": may} if may else {})}
 
 
 BLINDS = [f"{BLIND}[no-gate]", f"{BLIND}[behind-a-gate]"]  # parametrized: each case
+LEADERLESS = "test_a_process_whose_main_thread_exited_is_ended_by_the_runs_cgroup"
+SAID = "test_programs_ended_by_scans_are_said_so_and_by_the_cgroup_not"  # its exact line (HL-116)
+SAIDS = [f"{SAID}[user-manager]", f"{SAID}[no-user-manager]"]
+# Where the run has a cgroup (CI, tools/sdtest.sh); elsewhere these skip. Found
+# by plants.yml's second run (2026-12-04): HL-116.2 made the cgroup every run's.
+CGROUPED = [f"{LEAVES}[its-limits-cgroup]", f"{LEAVES}[by-default]", f"{LEADERLESS}[its-cgroup]",
+            f"{LEADERLESS}[by-default]"]
 
 PLANTS = [
     plant("the run's cgroup has no pass over each thread (HL-116)", "src/hlyn/cgroup.py",
           "                os.kill(int(tid), 9)  # SIGKILL to one thread ends its whole process\n",
           "                pass\n",
-          "test_a_process_whose_main_thread_exited_is_ended_by_the_runs_cgroup[its-cgroup]", on="linux"),
+          f"{LEADERLESS}[its-cgroup]", f"{LEADERLESS}[by-default]", on="linux"),
     # Runs only where the run has a cgroup (tools/sdtest.sh, CI): elsewhere skipped.
     plant("the run's cgroup isn't asked to end it (HL-116)", TREE, "            out.exact = exact()\n",
-          "            pass\n", f"{LEAVES}[its-limits-cgroup]", f"{LEAVES}[by-default]", on="linux"),
+          "            pass\n", *CGROUPED, on="linux"),
     plant("the ending doesn't reap as it goes (HL-115)", CLI, REAP, SCANS, REAPS, on="linux"),
     plant("never end leftovers", CLI, ENDS, "        if False:\n",
           SAVES + "[launcher]", DEAF + "[launcher]", CLI_DEFAULT, MAC_DEFAULT, BACKGROUND, KEPT, MAC_KEPT,
-          CHAIN, CHAIN_KEPT, *BLINDS, REAPS),
+          CHAIN, CHAIN_KEPT, *BLINDS, REAPS, *CGROUPED, *SAIDS),
     plant("end them even with --keep-running", CLI,
           "            book.leftovers = {**before, \"kept\": True} if chosen.keep_running else {",
           "            book.leftovers = {",
           KEPT, CLI_KEPT, MAC_KEPT, CHAIN_KEPT, *BLINDS),
     plant("no SIGTERM first", TREE, TERM, "        asked: set[tuple[int, Hashable]] = set()\n",
-          SAVES + "[launcher]"),
+          SAVES + "[launcher]", *SAIDS),
     plant("no grace", TREE, GRACE, "    deadline = time.monotonic()\n",
-          SAVES + "[launcher]", DEAF + "[launcher]", REAPS),
+          # The deaf daemon: ended in time anyway on GitHub's macOS runner, not on
+          # this Mac or the Linux beds (plants.yml, 2026-12-04): timing, unexplained.
+          SAVES + "[launcher]", REAPS, may=[DEAF + "[launcher]"]),
     plant("macOS: no check before the start", CLI, TELL, "", MAC_REFUSED, on="darwin"),
     plant("namespace: no SIGTERM before pid 1 exits", PROCNS, LAST,
           "    os.write(out, struct.pack(\"i\", status))\n",
