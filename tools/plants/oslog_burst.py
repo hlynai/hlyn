@@ -24,7 +24,9 @@ PLANTS = [
      "expect": [COUNTED]},
     {"name": "every run called a burst", "file": OSLOG,
      "old": "    if most < BURST:\n", "new": "    if most < 1:\n",
-     "expect": [SAID, TWIN], "on": "darwin"},
+     # The burst test failed too on GitHub's macOS runner (plants.yml, 2026-12-04), not here:
+     # unexplained (HL-119: does a burst there trip "fell behind" first?).
+     "expect": [SAID, TWIN], "may": [BURST], "on": "darwin"},
     {"name": "the record not told", "file": USAGE,
      "old": "            row[\"refusals_incomplete\"] = self.unlisted\n", "new": "            pass\n",
      "expect": [RECORD, BURST], "on": "darwin"},

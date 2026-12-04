@@ -12,7 +12,9 @@ PLANTS = [
     {"name": "the word left unread when the exit is seen first", "file": CLI,
      "old": ("            with contextlib.suppress(BlockingIOError):\n"
              "                failed = bool(os.read(r, 1))\n"),
-     "new": "            pass\n", "expect": [SEEN_FIRST]},
+     # The older test sees the race only sometimes (13 in 20 on 3.11, 1 in 20 on 3.14): may.
+     "new": "            pass\n", "expect": [SEEN_FIRST],
+     "may": ["test_a_command_that_cannot_start_gets_one_message_not_a_hint"]},
     {"name": "a failed start never says so", "file": CLI,
      "old": "                os.write(w, b\"x\")\n", "new": "                pass\n",
      "expect": [SEEN_FIRST, "test_a_command_that_cannot_start_gets_one_message_not_a_hint"]},
