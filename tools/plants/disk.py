@@ -20,7 +20,10 @@ PLANTS = [
              "            return self.answers.get(timeout=TIMEOUT)\n"),
      "new": ("        try:\n            got = os.statvfs(self.path)\n"
              "            return got.f_bavail * got.f_frsize\n"),
-     "expect": [HUNG, EVERY, "test_a_hung_filesystem_never_keeps_the_process_from_ending"]},
+     "expect": [HUNG, EVERY, "test_a_hung_filesystem_never_keeps_the_process_from_ending"],
+     # The real disk's floor: missed on GitHub's macOS runner only (plants.yml, 2026-12-04), as
+     # the watcher asks every disk itself, in turn: timing there, unexplained.
+     "may": [REAL]},
     {"name": "devices and /dev watched", "file": DISK,
      "old": "            if path == \"/dev\" or path.startswith(\"/dev/\"):", "new": "            if False:",
      # REAL as well once on GitHub's macOS runner (a /dev floor tripped first), not here.
